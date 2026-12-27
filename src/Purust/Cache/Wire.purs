@@ -98,6 +98,7 @@ type CachedFfiDirectEff =
   , effName :: String
   , argTypes :: Array ExprType
   , isST :: Boolean
+  , borrowedRefParams :: Set Int
   }
 
 type CachedMeta =
@@ -127,6 +128,7 @@ type CachedMeta =
   , stWorkers :: Map String STWorkerSpec
   , stringIntoFns :: Map String StringIntoSpec
   , strBuilderWorkers :: Map String StrBuilderWorkerSpec
+  , valBorrowFns :: Map String (Set Int)
   , monoSigHash :: String
   , recordTypesHash :: String
   , coreUsageTokens :: Array String
@@ -258,6 +260,7 @@ writeFfiDirectEff w eff = do
   writeStr w eff.effName
   writeArray w writeExprType eff.argTypes
   writeBool w eff.isST
+  writeSet w writeVarInt eff.borrowedRefParams
 
 readFfiDirectEff :: WireReader -> Effect CachedFfiDirectEff
 readFfiDirectEff wr = do
@@ -265,7 +268,8 @@ readFfiDirectEff wr = do
   effName <- readStr wr.r
   argTypes <- readArray wr.r (\_ -> readExprType wr)
   isST <- readBool wr.r
-  pure { name, effName, argTypes, isST }
+  borrowedRefParams <- readSet wr.r readVarInt
+  pure { name, effName, argTypes, isST, borrowedRefParams }
 
 writeClassFields :: BinWriter -> Map String (Array (Tuple String ExprType)) -> Effect Unit
 writeClassFields w = writeMap w writeStr \w' fs ->
@@ -355,8 +359,9 @@ hashInterface
   -> Map String STWorkerSpec
   -> Map String StringIntoSpec
   -> Map String StrBuilderWorkerSpec
+  -> Map String (Set Int)
   -> Effect String
-hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs pureDirectEffs ffiPborrowFns rcPborrowFns unboxedRetFns pureFns gpuExport stWorkers stringIntoFns strBuilderWorkers = do
+hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs pureDirectEffs ffiPborrowFns rcPborrowFns unboxedRetFns pureFns gpuExport stWorkers stringIntoFns strBuilderWorkers valBorrowFns = do
   tc <- newTypeHashCache
   w <- newHashWriter tc
   writeMap w writeStr writeExprType arities
@@ -375,6 +380,7 @@ hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFu
   writeSTWorkers w stWorkers
   writeStringIntoFns w stringIntoFns
   writeStrBuilderWorkers w strBuilderWorkers
+  writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) valBorrowFns
   sha256BinBytes <$> finishWriter w
 
 writeValueRef :: BinWriter -> ValueRef -> Effect Unit
@@ -461,6 +467,7 @@ encodeMeta m = do
   writeSTWorkers w m.stWorkers
   writeStringIntoFns w m.stringIntoFns
   writeStrBuilderWorkers w m.strBuilderWorkers
+  writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.valBorrowFns
   writeStr w m.monoSigHash
   writeStr w m.recordTypesHash
   writeArray w writeStr m.coreUsageTokens
@@ -512,6 +519,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     stWorkers <- readSTWorkers wr
     stringIntoFns <- readStringIntoFns r
     strBuilderWorkers <- readStrBuilderWorkers r
+    valBorrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     monoSigHash <- readStr r
     recordTypesHash <- readStr r
     coreUsageTokens <- readArray r readStr
@@ -549,7 +557,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
       { moduleName, exports, imports, ffiThreadingReason, reachability, ffiRecordStructs
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
       , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, pureDirectEffs, ffiPborrowFns, rcPborrowFns, unboxedRetFns
-      , pureFns, gpuExport, stWorkers, stringIntoFns, strBuilderWorkers
+      , pureFns, gpuExport, stWorkers, stringIntoFns, strBuilderWorkers, valBorrowFns
       , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, directDeps, codeSize, cargo
       , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
       , globalLayoutHash, directives, implHashes, readImpls, readDirectives

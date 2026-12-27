@@ -2,6 +2,7 @@
 module Purust.CodeGen.Array.STWorkerHelpers
   ( wrapSTWorkerLockBlock
   , wrapSTWorkerLockBlockWithByte
+  , wrapSTWorkerLockBlockWithModes
   , hoistUntouchedPropsForBoxedPoke
   , matchActiveSTWorkerCall
   , inferEffectScalarLeafTyWith
@@ -30,7 +31,8 @@ import Data.Set as Set
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
+import Purust.CodeGen.Types (DirectEffFnInfo, FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
+import Purust.CodeGen.Loop.EffBorrow (isBorrowedRefParamInEffBody)
 import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, effectResultType, extractPartialPeekCall, extractPeekImplCall, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
@@ -67,6 +69,24 @@ wrapSTWorkerLockBlockWithByte
   -> String
   -> String
 wrapSTWorkerLockBlockWithByte typedLayouts renames valueEnums globalClassFields currentMod workerName hasByteWorker retKind capNames paramNames stParams fallbackBody =
+  wrapSTWorkerLockBlockWithModes typedLayouts renames valueEnums globalClassFields currentMod workerName hasByteWorker false retKind capNames paramNames stParams fallbackBody
+
+wrapSTWorkerLockBlockWithModes
+  :: TypedRecordLayouts
+  -> Map.Map String String
+  -> ValueEnums
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> String
+  -> String
+  -> Boolean
+  -> Boolean
+  -> STWorkerRetKind
+  -> Array String
+  -> Array String
+  -> Array STWorkerParam
+  -> String
+  -> String
+wrapSTWorkerLockBlockWithModes typedLayouts renames valueEnums globalClassFields currentMod workerName hasByteWorker hasByteGuardWorker retKind capNames paramNames stParams fallbackBody =
   if Array.any (\sp -> case sp.elemKind of
     STArrAdt _ _ _ -> true
     _ -> false) stParams then
@@ -100,7 +120,7 @@ wrapSTWorkerLockBlockWithByte typedLayouts renames valueEnums globalClassFields 
           true, STArrNumber -> g <> ".as_slice_numbers()"
           true, STArrBool -> g <> ".as_slice_bools()"
           true, _ -> g <> ".as_slice_boxed()"
-          false, STArrInt -> if byteMode then g <> ".try_mut_bytes()" else if hasByteWorker then g <> ".try_mut_int32s_or_empty()" else g <> ".ensure_mut_int32s()"
+          false, STArrInt -> if byteMode then g <> ".try_mut_bytes()" else if hasByteWorker || hasByteGuardWorker then g <> ".try_mut_int32s_or_empty()" else g <> ".ensure_mut_int32s()"
           false, STArrNumber -> g <> ".ensure_mut_numbers()"
           false, STArrBool -> g <> ".ensure_mut_bools()"
           false, _ -> g <> ".ensure_mut_boxed()"
@@ -115,8 +135,11 @@ wrapSTWorkerLockBlockWithByte typedLayouts renames valueEnums globalClassFields 
       ) paramNames
       mkCall wNm = boxSTWorkerRet typedLayouts renames valueEnums globalClassFields currentMod retKind (wNm <> "(" <> String.joinWith ", " callArgs <> ")")
       byteBranch =
-        if not hasByteWorker then ""
-        else "        if let " <> patStr <> " = " <> mkValStr true <> " {\n            break " <> blkLabel <> " " <> mkCall (workerName <> "b") <> ";\n        }\n"
+        if hasByteWorker then
+          "        if let " <> patStr <> " = " <> mkValStr true <> " {\n            break " <> blkLabel <> " " <> mkCall (workerName <> "b") <> ";\n        }\n"
+        else if hasByteGuardWorker && n == 1 then
+          "        if let std::option::Option::Some(mut __purust_starr_vec_" <> (fromMaybe "0" (map _.varName (Array.head arrSpecs))) <> ") = (*__st_g_0).try_byte_guard() {\n            break " <> blkLabel <> " " <> mkCall (workerName <> "g") <> ";\n        }\n"
+        else ""
       lockedInner =
         guardDecls <>
         byteBranch <>
@@ -585,6 +608,7 @@ inferSTWorkerBorrowedRefParams
   :: forall r1 r2 r3
    . ValueEnums
   -> String
+  -> Map String DirectEffFnInfo
   -> Map String STWorkerSpec
   -> Maybe Int
   -> { ch :: { name :: String | r1 }
@@ -593,67 +617,27 @@ inferSTWorkerBorrowedRefParams
      | r3
      }
   -> Set.Set Int
-inferSTWorkerBorrowedRefParams valueEnums currentMod existingSpecs mbBorrowedAdtIdx b =
-  let identOf mbId lvl = case mbId of
-        Just (Ident n) -> sanitizeIdent n
-        Nothing -> "lvl_" <> show (unwrap lvl)
-      calleeNameOf fn = case localVarName fn of
-        Just nm -> Just nm
-        Nothing -> directCallName currentMod fn
+inferSTWorkerBorrowedRefParams valueEnums currentMod directEffFns existingSpecs mbBorrowedAdtIdx b =
+  let directBorrows = map (\info -> { arity: Array.length info.argTypes, borrowedRefParams: info.borrowedRefParams }) directEffFns
       paramPairs = Array.zip b.it.params b.it.argTypes
       arity = Array.length b.it.params
-      onlyBorrowingParam pIdx pSan = go
-        where
-        checkCall fn argsArr =
-          let cNm = calleeNameOf fn
-          in if cNm == Just b.ch.name && Array.length argsArr == arity then
-               Array.all identity (Array.mapWithIndex (\idx a ->
-                 if idx == pIdx then localVarName a == Just pSan else go a
-               ) argsArr)
-             else case cNm, argsArr of
-               Just "Data_Array_length", [ a0 ] | localVarName a0 == Just pSan -> true
-               Just "Data_Array_unsafeIndexImpl", [ a0, idxE ] | localVarName a0 == Just pSan -> go idxE
-               Just nm, _ | Just spec <- Map.lookup nm existingSpecs, spec.arity == Array.length argsArr ->
-                 Array.all identity (Array.mapWithIndex (\idx a ->
-                   if localVarName a == Just pSan && (Set.member idx spec.borrowedRefParams || map _.paramIdx spec.borrowedAdtParam == Just idx)
-                   then true
-                   else go a
-                 ) argsArr)
-               _, _ -> Array.all go argsArr
-        go e@(NeutralExpr syn') = case matchFusedOptCall currentMod e of
-          Just (OptArrayIndex arrE idxE) | localVarName arrE == Just pSan -> go idxE
-          _ -> case syn' of
-            Typed _ inner -> go inner
-            Syn.TypeApp inner _ -> go inner
-            EffectDefer inner -> go inner
-            Accessor base (GetProp _) | localVarName base == Just pSan -> true
-            Accessor base (GetIndex idx) | idx >= 0 && localVarName base == Just pSan -> true
-            PrimOp (Op1 OpArrayLength a) | localVarName a == Just pSan -> true
-            PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just pSan -> true
-            PrimOp (Op2 OpArrayIndex arrE idxE) | localVarName arrE == Just pSan -> go idxE
-            App fn args -> checkCall fn (NonEmptyArray.toArray args)
-            UncurriedApp fn args -> checkCall fn args
-            Local mbId lvl ->
-              let nm = identOf mbId lvl
-              in nm /= pSan && nm /= b.ch.name
-            Let mbId lvl val body ->
-              let lNm = identOf mbId lvl
-              in go val && (lNm == pSan || go body)
-            EffectBind mbId lvl val cont ->
-              let lNm = identOf mbId lvl
-              in go val && (lNm == pSan || go cont)
-            Abs _ _ -> not (Set.member pSan (freeVariables e)) && not (Set.member b.ch.name (freeVariables e))
-            UncurriedAbs _ _ -> not (Set.member pSan (freeVariables e)) && not (Set.member b.ch.name (freeVariables e))
-            UncurriedEffectAbs _ _ -> not (Set.member pSan (freeVariables e)) && not (Set.member b.ch.name (freeVariables e))
-            LetRec _ _ _ -> not (Set.member pSan (freeVariables e)) && not (Set.member b.ch.name (freeVariables e))
-            _ -> Array.all go (exprChildren e)
       eligible = Array.catMaybes (Array.mapWithIndex (\i (Tuple pSan pTy) ->
         if pSan /= "_"
           && not (Set.member i b.stParamIdxSet)
           && mbBorrowedAdtIdx /= Just i
           && codegenExprTypeWithValueEnums valueEnums currentMod false pTy == "crate::UnknownType"
           && Set.member pSan (freeVariables b.it.body)
-          && onlyBorrowingParam i pSan b.it.body
+          && isBorrowedRefParamInEffBody
+               { currentMod
+               , selfName: b.ch.name
+               , selfArity: arity
+               , selfParamIdx: i
+               , pSan
+               , directEffBorrows: directBorrows
+               , stWorkerSpecs: existingSpecs
+               , valBorrowFns: Map.empty
+               }
+               b.it.body
         then Just i
         else Nothing
       ) paramPairs)

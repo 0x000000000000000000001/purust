@@ -6,6 +6,7 @@ module Purust.Opt.STStringBuilderCross
   , matchJoinWithLit
   , checkOtherStArgs
   , computeModuleSTStringBuilderWorkers
+  , computeModuleSTStringBuilderWorkersWithExports
   , computeModuleExportedSTStringBuilderWorkers
   ) where
 
@@ -26,15 +27,16 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup, BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Literal(..), Module(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Array.STWorkerCross (computeModuleSTWorkersWithExternal)
-import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, matchFusedOptCall, stripEffectLambda)
+import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, stripEffectLambda)
 import Purust.CodeGen.Ir.Core (dedupArgs, effectResultType, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
+import Purust.CodeGen.Loop.EffBorrow (isBorrowedRefParamInEffBody)
 import Purust.CodeGen.Loop.Ownership (computeDirectEffFns)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractFinalRetType, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (DirectEffFnInfo, FusedOptCall(..), InlineEffectLoop(..), STArrElemKind, STWorkerParam, STWorkerSpec, StrBuilderWorkerSpec, UnboxedRetKind)
+import Purust.CodeGen.Types (DirectEffFnInfo, InlineEffectLoop(..), STArrElemKind, STWorkerParam, STWorkerSpec, StrBuilderWorkerSpec, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 
 matchSTPush :: String -> NeutralExpr -> Maybe { valE :: NeutralExpr, arrE :: NeutralExpr }
@@ -242,6 +244,20 @@ computeModuleSTStringBuilderWorkers
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map String StrBuilderWorkerSpec
 computeModuleSTStringBuilderWorkers valueEnums modNameStr globalArities globalClassFields directEffFns moduleStWorkers externalWorkers namedGroups =
+  computeModuleSTStringBuilderWorkersWithExports valueEnums modNameStr globalArities globalClassFields Set.empty directEffFns moduleStWorkers externalWorkers namedGroups
+
+computeModuleSTStringBuilderWorkersWithExports
+  :: ValueEnums
+  -> String
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Set String
+  -> Map String DirectEffFnInfo
+  -> Map String STWorkerSpec
+  -> Map String StrBuilderWorkerSpec
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map String StrBuilderWorkerSpec
+computeModuleSTStringBuilderWorkersWithExports valueEnums modNameStr globalArities globalClassFields exportedNames directEffFns moduleStWorkers externalWorkers namedGroups =
   let
     decls = Array.concatMap (\g ->
       Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
@@ -430,79 +446,25 @@ computeModuleSTStringBuilderWorkers valueEnums modNameStr globalArities globalCl
             ) cur
         in if Map.size next == Map.size cur then cur else fixAdt (fuel - 1) next
     borrowedAdtMap = fixAdt (Array.length groundedDecls + 2) initAdtCands
-    checkSbRefCand curRefMap g pSan = go true g.d.body
-      where
-      sbNm = fromMaybe "_" (Array.index g.d.params g.cand.sbParamIdx)
-      myStEnv = Map.fromFoldable $ Array.mapMaybe (\sp ->
-        Array.index g.d.params sp.paramIdx <#> \nm -> Tuple nm { elemKind: sp.elemKind, readOnly: sp.readOnly }
-      ) g.cand.otherStParams
-      checkSbCall fnE argsArr = case directCallName modNameStr fnE of
-        Just cNm
-          | Just cg <- Map.lookup cNm groundedByName
-          , Just rSet <- Map.lookup cNm curRefMap
-          , Array.length argsArr == cg.cand.arity
-          , (Array.index argsArr cg.cand.sbParamIdx >>= localVarName) == Just sbNm
-          , checkOtherStArgs myStEnv cg.cand.sbParamIdx cg.cand.otherStParams argsArr -> rSet
-        _ -> Set.empty
-      checkCall inEff fnE argsArr =
-        case (if inEff then inlineEffectLoopCall modNameStr fnE argsArr else Nothing) of
-          Just (InlineForLoop false lo hi lpBody) ->
-            go false lo && go false hi && case stripCodegenWrappers lpBody of
-              NeutralExpr (Abs ps inner) ->
-                Array.any (\(Tuple m l) -> localIdentOf m l == pSan) (NonEmptyArray.toArray ps) || go true (stripEffectLambda inner)
-              _ -> not (Set.member pSan (freeVariables lpBody))
-          Just (InlineWhileLoop false cond lpBody) ->
-            go true (stripEffectLambda cond) && go true (stripEffectLambda lpBody)
-          Just (InlineUntilLoop false cond) ->
-            go true (stripEffectLambda cond)
-          Just (InlineForeachLoop false arr lpBody) ->
-            go false arr && case stripCodegenWrappers lpBody of
-              NeutralExpr (Abs ps inner) ->
-                Array.any (\(Tuple m l) -> localIdentOf m l == pSan) (NonEmptyArray.toArray ps) || go true (stripEffectLambda inner)
-              _ -> not (Set.member pSan (freeVariables lpBody))
-          _ -> case directCallName modNameStr fnE, argsArr of
-            Just "Data_Array_length", [ a0 ] | localVarName a0 == Just pSan -> true
-            Just "Data_Array_unsafeIndexImpl", [ a0, idxE ] | localVarName a0 == Just pSan -> go false idxE
-            Just "Control_Monad_ST_Internal_read", [ rE ] | localVarName rE == Just pSan -> true
-            Just "Effect_Ref_read", [ rE ] | localVarName rE == Just pSan -> true
-            Just "Control_Monad_ST_Internal_write", [ vE, rE ] | localVarName rE == Just pSan -> go false vE
-            Just "Effect_Ref_write", [ vE, rE ] | localVarName rE == Just pSan -> go false vE
-            _, _ ->
-              let rSet = checkSbCall fnE argsArr
-              in not (Set.member pSan (freeVariables fnE))
-                && Array.all (\(Tuple idx a) ->
-                     (Set.member idx rSet && localVarName a == Just pSan) || go false a
-                   ) (Array.mapWithIndex Tuple argsArr)
-      go inEff e@(NeutralExpr syn') =
-        if not (Set.member pSan (freeVariables e)) then true
-        else case matchFusedOptCall modNameStr e of
-          Just (OptArrayIndex arrE idxE) | localVarName arrE == Just pSan -> go false idxE
-          _ -> case syn' of
-            Typed _ inner -> go inEff inner
-            Syn.TypeApp inner _ -> go inEff inner
-            EffectDefer inner -> if inEff then go true inner else false
-            UncurriedEffectAbs [] inner -> if inEff then go true inner else false
-            EffectPure inner -> go false inner
-            PrimEffect (EffectRefRead rE) | localVarName rE == Just pSan -> true
-            PrimEffect (EffectRefWrite rE vE) | localVarName rE == Just pSan -> go false vE
-            Accessor base (GetProp _) | localVarName base == Just pSan -> true
-            Accessor base (GetIndex idx) | idx >= 0 && localVarName base == Just pSan -> true
-            PrimOp (Op1 OpArrayLength a) | localVarName a == Just pSan -> true
-            PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just pSan -> true
-            PrimOp (Op2 OpArrayIndex arrE idxE) | localVarName arrE == Just pSan -> go false idxE
-            App fnE args -> checkCall inEff fnE (NonEmptyArray.toArray args)
-            UncurriedApp fnE args -> checkCall false fnE args
-            UncurriedEffectApp fnE args -> checkCall inEff fnE args
-            Branch pairs def ->
-              Array.all (\(Pair c a) -> go false c && go inEff a) (NonEmptyArray.toArray pairs) && go inEff def
-            Local _ _ -> localVarName e /= Just pSan
-            Let mbId lvl val rest -> go false val && (localIdentOf mbId lvl == pSan || go inEff rest)
-            EffectBind mbId lvl val rest -> go true val && (localIdentOf mbId lvl == pSan || go true rest)
-            Abs _ _ -> false
-            UncurriedAbs _ _ -> false
-            UncurriedEffectAbs _ _ -> false
-            LetRec _ _ _ -> false
-            _ -> Array.all (go false) (exprChildren e)
+    checkSbRefCand curRefMap g pSan =
+      let isLocal k = String.indexOf (Pattern (modNameStr <> "_")) k == Just 0
+          expFilter :: forall a. Map String a -> Map String a
+          expFilter m = if Set.member g.d.name exportedNames then Map.filterWithKey (\k _ -> not (isLocal k) || Set.member k exportedNames) m else m
+          sbBorrows = expFilter $ Map.fromFoldable $ Array.mapMaybe (\(Tuple cNm rSet) ->
+            Map.lookup cNm groundedByName <#> \cg -> Tuple cNm { arity: cg.cand.arity, borrowedRefParams: rSet }
+          ) (Map.toUnfoldable curRefMap :: Array (Tuple String (Set Int)))
+          directBorrows = Map.union sbBorrows (expFilter (map (\info -> { arity: Array.length info.argTypes, borrowedRefParams: info.borrowedRefParams }) directEffFns))
+          selfParamIdx = fromMaybe (-1) (Array.findIndex (_ == pSan) g.d.params)
+      in isBorrowedRefParamInEffBody
+        { currentMod: modNameStr
+        , selfName: g.d.name
+        , selfArity: g.cand.arity
+        , selfParamIdx
+        , pSan
+        , directEffBorrows: directBorrows
+        , stWorkerSpecs: expFilter moduleStWorkers
+        , valBorrowFns: Map.empty
+        } g.d.body
     initRefCands = Map.fromFoldable $ Array.mapMaybe (\g ->
       let stIdxs = Set.fromFoldable (map _.paramIdx g.cand.otherStParams)
           adtIdx = map _.paramIdx (Map.lookup g.d.name borrowedAdtMap)
@@ -578,7 +540,7 @@ computeModuleExportedSTStringBuilderWorkers valueEnums globalAritiesMap globalCl
            localFullEff = computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields Set.empty false false false externalDirectEffs backendMod.bindings
            allEff = Map.union localFullEff externalDirectEffs
            modStW = computeModuleSTWorkersWithExternal valueEnums modNameStr globalAritiesMap globalClassFields allEff externalSTWorkers backendMod.bindings
-           computed = computeModuleSTStringBuilderWorkers valueEnums modNameStr globalAritiesMap globalClassFields allEff modStW externalSBWorkers backendMod.bindings
+           computed = computeModuleSTStringBuilderWorkersWithExports valueEnums modNameStr globalAritiesMap globalClassFields exportedNames allEff modStW externalSBWorkers backendMod.bindings
            keep k spec =
              if not (Set.member k exportedNames)
                || Map.member k externalSBWorkers
@@ -588,7 +550,6 @@ computeModuleExportedSTStringBuilderWorkers valueEnums globalAritiesMap globalCl
                || not (Array.null spec.captures)
                || not (Array.null spec.otherStParams)
                || isJust spec.borrowedAdtParam
-               || not (Set.isEmpty spec.borrowedRefParams)
              then Nothing
              else case Map.lookup k modEff of
                Just effInfo

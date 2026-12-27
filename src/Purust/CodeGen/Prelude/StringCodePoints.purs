@@ -91,14 +91,13 @@ stringCodePointsRuntimeSource =
   "        }\n" <>
   "        return purust_from_code_point_i32_slow(slice);\n" <>
   "    }\n" <>
-  "    let mut acc = 0u32;\n" <>
-  "    for &x in slice { acc |= x as u32; }\n" <>
-  "    if acc < 0x80 {\n" <>
-  "        let mut out: Vec<u8> = Vec::with_capacity(len);\n" <>
-  "        out.extend(slice.iter().map(|&x| x as u8));\n" <>
-  "        return PursString::from_ascii_owned(unsafe { String::from_utf8_unchecked(out) });\n" <>
+  "    let mut out: String = String::with_capacity(len);\n" <>
+  "    purust_from_code_point_i32_into(&mut out, slice);\n" <>
+  "    if out.len() == len {\n" <>
+  "        PursString::from_ascii_owned(out)\n" <>
+  "    } else {\n" <>
+  "        PursString::from_std_string(out)\n" <>
   "    }\n" <>
-  "    purust_from_code_point_i32_slow(slice)\n" <>
   "}\n\n" <>
   "#[cold]\n#[inline(never)]\n" <>
   "fn purust_from_code_point_i64_slow(slice: &[i64]) -> PursString {\n" <>
@@ -316,27 +315,7 @@ stringCodePointsRuntimeSource =
   "pub fn purust_from_code_point_array_into(out: &mut String, arr: &Value) {\n" <>
   "    match IntItemsRef::from(arr) {\n" <>
   "        IntItemsRef::Bytes(b) => purust_from_code_point_u8_into(out, b.as_slice()),\n" <>
-  "        IntItemsRef::Ints32(ints) => {\n" <>
-  "            let slice = ints.as_slice();\n" <>
-  "            if slice.is_empty() { return; }\n" <>
-  "            let mut acc = 0u32;\n" <>
-  "            for &x in slice { acc |= x as u32; }\n" <>
-  "            let vec = unsafe { out.as_mut_vec() };\n" <>
-  "            if acc < 0x80 {\n" <>
-  "                vec.reserve(slice.len());\n" <>
-  "                vec.extend(slice.iter().map(|&x| x as u8));\n" <>
-  "                return;\n" <>
-  "            }\n" <>
-  "            for chunk in slice.chunks(1024) {\n" <>
-  "                vec.reserve(chunk.len() * 6);\n" <>
-  "                unsafe {\n" <>
-  "                    let base = vec.as_mut_ptr().add(vec.len());\n" <>
-  "                    let mut dst = base;\n" <>
-  "                    for &point in chunk { purust_write_code_point_unchecked(&mut dst, point as i64); }\n" <>
-  "                    vec.set_len(vec.len() + dst.offset_from(base) as usize);\n" <>
-  "                }\n" <>
-  "            }\n" <>
-  "        }\n" <>
+  "        IntItemsRef::Ints32(ints) => purust_from_code_point_i32_into(out, ints.as_slice()),\n" <>
   "        IntItemsRef::Ints(ints) => {\n" <>
   "            let slice = ints.as_slice();\n" <>
   "            if slice.is_empty() { return; }\n" <>
@@ -361,32 +340,36 @@ stringCodePointsRuntimeSource =
   "fn purust_str_to_code_point_array_slow(bytes: &[u8]) -> Value {\n" <>
   "    let len = bytes.len();\n" <>
   "    let mut out: Vec<i32> = Vec::with_capacity(len);\n" <>
+  "    let out_ptr = out.as_mut_ptr();\n" <>
+  "    let mut out_len = 0usize;\n" <>
   "    let mut pos = 0usize;\n" <>
   "    while pos < len {\n" <>
-  "        while pos + 8 <= len {\n" <>
-  "            let chunk = u64::from_ne_bytes(unsafe { *(bytes.as_ptr().add(pos) as *const [u8; 8]) });\n" <>
-  "            if (chunk & 0x8080_8080_8080_8080) != 0 { break; }\n" <>
+  "        while pos + 16 <= len {\n" <>
+  "            let src = unsafe { bytes.as_ptr().add(pos) };\n" <>
+  "            let c0 = u64::from_ne_bytes(unsafe { *(src as *const [u8; 8]) });\n" <>
+  "            let c1 = u64::from_ne_bytes(unsafe { *(src.add(8) as *const [u8; 8]) });\n" <>
+  "            if ((c0 | c1) & 0x8080_8080_8080_8080) != 0 { break; }\n" <>
   "            unsafe {\n" <>
-  "                let dst = out.as_mut_ptr().add(out.len());\n" <>
-  "                let src = bytes.as_ptr().add(pos);\n" <>
-  "                for k in 0..8 {\n" <>
-  "                    *dst.add(k) = *src.add(k) as i32;\n" <>
-  "                }\n" <>
-  "                out.set_len(out.len() + 8);\n" <>
+  "                let dst = out_ptr.add(out_len);\n" <>
+  "                for k in 0..16 { *dst.add(k) = *src.add(k) as i32; }\n" <>
   "            }\n" <>
-  "            pos += 8;\n" <>
+  "            out_len += 16;\n" <>
+  "            pos += 16;\n" <>
   "        }\n" <>
   "        if pos >= len { break; }\n" <>
   "        let b = unsafe { *bytes.get_unchecked(pos) };\n" <>
   "        if b < 0x80 {\n" <>
-  "            out.push(b as i32);\n" <>
+  "            unsafe { *out_ptr.add(out_len) = b as i32; }\n" <>
+  "            out_len += 1;\n" <>
   "            pos += 1;\n" <>
   "        } else if let Some(cp) = purust_decode_code_point_bytes(bytes, &mut pos) {\n" <>
-  "            out.push(cp as i32);\n" <>
+  "            unsafe { *out_ptr.add(out_len) = cp as i32; }\n" <>
+  "            out_len += 1;\n" <>
   "        } else {\n" <>
   "            break;\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    unsafe { out.set_len(out_len); }\n" <>
   "    mk_int32_array(out)\n" <>
   "}\n\n" <>
   "#[inline]\n" <>

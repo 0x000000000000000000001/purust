@@ -41,7 +41,7 @@ import Purust.DataLayout (ValueEnums)
 import Purust.Opt.LocalSTArrayOpt (analyzeLocalSTArrayGroup, extractLocalSTArrayInit, isSTArrayNewCall)
 import Purust.Opt.STCpBuilder (emitDiscardedSTCpBuilderEffect, tryEmitSTCpBuilderBind, tryEmitSTCpBuilderPushExpr)
 import Purust.Opt.STStringBuilderCross (checkOtherStArgs, matchJoinWithLit, matchSTFreeze, matchSTPush)
-import Purust.Opt.STStringBuilderCross (computeModuleSTStringBuilderWorkers) as SBReExport
+import Purust.Opt.STStringBuilderCross (computeModuleSTStringBuilderWorkers, computeModuleSTStringBuilderWorkersWithExports) as SBReExport
 import Purust.Opt.StringInto (emitExprIntoStringBuilder)
 import Purust.Opt.StringLiteralEmit (emitPushLitIntoOutExpr)
 
@@ -109,7 +109,7 @@ emitSTStringBuilderWorkerCompanion emitExpr renames valueEnums modNameStr allZer
           retSig = if sbSpec.discardsRet then "" else " -> crate::UnknownType"
           wrappedBody = if sbSpec.discardsRet then "let _ = {\n        " <> bodyCode <> "\n    };" else bodyCode
           inlineAttr = if exprSizeWithin 120 effBody && not (String.contains (Pattern (sbSpec.workerName <> "(")) bodyCode) then "#[inline]\n" else ""
-          vis = if not (Set.member identName fnReuseContext.privateWorkers) && Array.null sbSpec.otherStParams && isNothing sbSpec.borrowedAdtParam && Set.isEmpty sbSpec.borrowedRefParams then "pub " else ""
+          vis = if not (Set.member identName fnReuseContext.privateWorkers) && Array.null sbSpec.otherStParams && isNothing sbSpec.borrowedAdtParam then "pub " else ""
       in inlineAttr <> vis <> "fn " <> sbSpec.workerName <> ltDecl <> "(" <> pCode <> ")" <> retSig <> " {\n    " <> wrappedBody <> "\n}\n\n"
 
 -- | Analyze a local `buf <- STArray.new` scope to verify EVERY use of `buf`
@@ -501,7 +501,10 @@ tryEmitSTStringBuilderWorkerCall emitExpr renames valueEnums currentMod allZeroA
             let stInfo = fromMaybe { vecVar: "", elemKind: sp.elemKind, readOnly: sp.readOnly } (localVarName arg >>= flip Map.lookup reuseContext.intSTArrVars)
             in { bind: "", code: if sp.readOnly then "&" <> stInfo.vecVar <> "[..]" else "&mut *" <> stInfo.vecVar }
           Nothing ->
-            let argAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
+            let priorBorrowed = Array.mapWithIndex (\j a ->
+                  if j < i && (Set.member j wSpec.borrowedRefParams || map _.paramIdx wSpec.borrowedAdtParam == Just j) then freeVariables a else Set.empty
+                ) argsArr
+                argAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree <> priorBorrowed))
             in case wSpec.borrowedAdtParam of
               Just ab | ab.paramIdx == i ->
                 case matchArrayIndexRead currentMod arg of

@@ -161,6 +161,10 @@ wrapColdFallback blk =
     || String.contains (Pattern "break '") blk
     || String.contains (Pattern "continue '") blk
   then blk
+  else if String.contains (Pattern "__purust_lref_") blk
+    || String.contains (Pattern "__purust_starr_") blk
+    || String.contains (Pattern "__purust_sb_") blk
+  then "{\n            purust_core::cold_hint();\n            " <> blk <> "\n        }"
   else "purust_core::cold_call(|| {\n            " <> blk <> "\n        })"
 
 wrapOutlineBranch :: String -> String
@@ -168,6 +172,9 @@ wrapOutlineBranch blk =
   if String.contains (Pattern "return ") blk
     || String.contains (Pattern "break '") blk
     || String.contains (Pattern "continue '") blk
+    || String.contains (Pattern "__purust_lref_") blk
+    || String.contains (Pattern "__purust_starr_") blk
+    || String.contains (Pattern "__purust_sb_") blk
   then blk
   else "purust_core::outline_call(|| {\n            " <> blk <> "\n        })"
 
@@ -280,7 +287,7 @@ directNowEffectCall hoistedRefs currentMod fn args = do
     "Data_Array_ST_freeze", 1 -> owned (arrStPrefix <> "Data_Array_ST_freeze_now") Nothing
     "Data_Array_ST_thaw", 1 -> owned (arrStPrefix <> "Data_Array_ST_thaw_now") Nothing
     "Data_Array_ST_clone", 1 -> owned (arrStPrefix <> "Data_Array_ST_clone_now") Nothing
-    "Data_Array_ST_length", 1 -> owned (arrStPrefix <> "Data_Array_ST_length_now") Nothing
+    "Data_Array_ST_length", 1 -> borrowed (arrStPrefix <> "Data_Array_ST_length_ref_now") Nothing
     "Data_Array_ST_poke", 3 -> borrowed (arrStPrefix <> "Data_Array_ST_poke_ref_now") (Just [ Int, Any, Any ])
     "Data_Array_ST_Partial_peek", 2 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_peek_ref_now") (Just [ Int, Any ])
     "Data_Array_ST_Partial_peek", 3 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_peek_dict_ref_now") (Just [ Any, Int, Any ])

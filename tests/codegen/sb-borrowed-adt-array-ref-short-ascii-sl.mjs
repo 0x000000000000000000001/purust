@@ -406,7 +406,7 @@ function generate(threaded) {
     externalPureFns: emptyMap,
     externalGpuMods: emptyMap,
     externalStringInto: emptyMap,
-    externalStrBuilderWorkers: emptyMap,
+    externalStrBuilderWorkers: emptyMap, externalValBorrow: emptyMap,
     explainRouting: false,
   };
   const rawMain = codegenModuleWithCrossRouting(emptyCross)(false)(false)(false)(emptySet)(emptyMap)(emptyMap)(emptyMap)(cfg)(emptySet)(arities)(emptyMap)(coreFnMod)(backendMod);

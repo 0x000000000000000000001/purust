@@ -263,75 +263,90 @@ collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseCont
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n
       Nothing -> "lvl_" <> show (unwrap lvl)
-    emptyInfo = { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, counts: Map.empty, shadowed: Set.empty }
+    emptyInfo = { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, counts: Map.empty, shadowed: Set.empty, elemKinds: Map.empty }
     merge a b =
       { arrs: Set.union a.arrs b.arrs
       , optArrs: Set.union a.optArrs b.optArrs
       , rawIdxArrs: Set.union a.rawIdxArrs b.rawIdxArrs
       , counts: Map.unionWith (+) a.counts b.counts
       , shadowed: Set.union a.shadowed b.shadowed
+      , elemKinds: Map.unionWith Set.union a.elemKinds b.elemKinds
       }
-    recOpt nm = { arrs: Set.singleton nm, optArrs: Set.singleton nm, rawIdxArrs: Set.empty, counts: Map.singleton nm 1, shadowed: Set.empty }
-    recRaw nm = { arrs: Set.singleton nm, optArrs: Set.empty, rawIdxArrs: Set.singleton nm, counts: Map.singleton nm 1, shadowed: Set.empty }
-    collect e@(NeutralExpr syn) =
-      let fromSelf = case matchFusedOptCall currentMod e of
-            Just (OptArrayIndex arrExpr _) -> case localVarName arrExpr of
-              Just nm -> recOpt nm
-              Nothing -> emptyInfo
-            _ -> case syn of
-              PrimOp (Op2 OpArrayIndex arrExpr _) -> case localVarName arrExpr of
-                Just nm -> recRaw nm
+    elemKindOf mbTy = case mbTy of
+      Just t -> case unwrapType t of
+        Int -> "int"
+        Number -> "num"
+        el | isFloat32Type el -> "f32"
+        Any -> "any"
+        _ -> "other"
+      Nothing -> "any"
+    recOpt mbTy nm = { arrs: Set.singleton nm, optArrs: Set.singleton nm, rawIdxArrs: Set.empty, counts: Map.singleton nm 1, shadowed: Set.empty, elemKinds: case elemKindOf mbTy of
+      "any" -> Map.empty
+      k -> Map.singleton nm (Set.singleton k) }
+    recRaw mbTy nm = { arrs: Set.singleton nm, optArrs: Set.empty, rawIdxArrs: Set.singleton nm, counts: Map.singleton nm 1, shadowed: Set.empty, elemKinds: case elemKindOf mbTy of
+      "any" -> Map.empty
+      k -> Map.singleton nm (Set.singleton k) }
+    collect mbTy e@(NeutralExpr syn) = case syn of
+      Typed t inner -> collect (Just t) inner
+      _ ->
+        let fromSelf = case matchFusedOptCall currentMod e of
+              Just (OptArrayIndex arrExpr _) -> case localVarName arrExpr of
+                Just nm -> recOpt mbTy nm
                 Nothing -> emptyInfo
-              UncurriedApp fn [ arrExpr, _ ] | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" -> case localVarName arrExpr of
-                Just nm -> recRaw nm
-                Nothing -> emptyInfo
-              App fn args ->
-                let argsArr = NonEmptyArray.toArray args
-                in case directCallName currentMod fn of
-                  Just "Data_Array_unsafeIndexImpl" | [ arrExpr, _ ] <- argsArr -> case localVarName arrExpr of
-                    Just nm -> recRaw nm
-                    Nothing -> emptyInfo
-                  Just cNm | Just slParams <- Map.lookup cNm reuseContext.sliceForwardFns ->
-                    Array.foldl (\acc sp -> case Array.index argsArr sp.paramIdx >>= localVarName of
-                      Just nm -> merge acc (recOpt nm)
+              _ -> case syn of
+                PrimOp (Op2 OpArrayIndex arrExpr _) -> case localVarName arrExpr of
+                  Just nm -> recRaw mbTy nm
+                  Nothing -> emptyInfo
+                UncurriedApp fn [ arrExpr, _ ] | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" -> case localVarName arrExpr of
+                  Just nm -> recRaw mbTy nm
+                  Nothing -> emptyInfo
+                App fn args ->
+                  let argsArr = NonEmptyArray.toArray args
+                  in case directCallName currentMod fn of
+                    Just "Data_Array_unsafeIndexImpl" | [ arrExpr, _ ] <- argsArr -> case localVarName arrExpr of
+                      Just nm -> recRaw mbTy nm
+                      Nothing -> emptyInfo
+                    Just cNm | Just slParams <- Map.lookup cNm reuseContext.sliceForwardFns ->
+                      Array.foldl (\acc sp -> case Array.index argsArr sp.paramIdx >>= localVarName of
+                        Just nm -> merge acc (recOpt Nothing nm)
+                        Nothing -> acc) emptyInfo slParams
+                    _ -> emptyInfo
+                UncurriedApp fn args -> case directCallName currentMod fn >>= flip Map.lookup reuseContext.sliceForwardFns of
+                  Just slParams ->
+                    Array.foldl (\acc sp -> case Array.index args sp.paramIdx >>= localVarName of
+                      Just nm -> merge acc (recOpt Nothing nm)
                       Nothing -> acc) emptyInfo slParams
-                  _ -> emptyInfo
-              UncurriedApp fn args -> case directCallName currentMod fn >>= flip Map.lookup reuseContext.sliceForwardFns of
-                Just slParams ->
-                  Array.foldl (\acc sp -> case Array.index args sp.paramIdx >>= localVarName of
-                    Just nm -> merge acc (recOpt nm)
-                    Nothing -> acc) emptyInfo slParams
-                Nothing -> emptyInfo
-              Accessor arrExpr (GetIndex idx) | idx >= 0 -> case localVarName arrExpr of
-                Just nm -> recRaw nm
-                Nothing -> emptyInfo
-              _ -> emptyInfo
-          childRes = case syn of
-            Let mbId lvl v b ->
-              let r = merge (collect v) (collect b)
-              in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
-            EffectBind mbId lvl v b ->
-              let r = merge (collect v) (collect b)
-              in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
-            LetRec _ bs b ->
-              Array.foldl (\acc (Tuple (Ident n) v) ->
-                let r = merge acc (collect v)
-                in r { shadowed = Set.insert (sanitizeIdent n) r.shadowed }) (collect b) (NonEmptyArray.toArray bs)
-            Abs ps b ->
-              let r = collect b
-                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) (NonEmptyArray.toArray ps))
-              in r { shadowed = Set.union psSet r.shadowed }
-            UncurriedAbs ps b ->
-              let r = collect b
-                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
-              in r { shadowed = Set.union psSet r.shadowed }
-            UncurriedEffectAbs ps b ->
-              let r = collect b
-                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
-              in r { shadowed = Set.union psSet r.shadowed }
-            _ -> Array.foldl (\acc ch -> merge acc (collect ch)) emptyInfo (exprChildren e)
-      in merge fromSelf childRes
-    info = Array.foldl (\acc r -> merge acc (collect r)) emptyInfo roots
+                  Nothing -> emptyInfo
+                Accessor arrExpr (GetIndex idx) | idx >= 0 -> case localVarName arrExpr of
+                  Just nm -> recRaw mbTy nm
+                  Nothing -> emptyInfo
+                _ -> emptyInfo
+            childRes = case syn of
+              Let mbId lvl v b ->
+                let r = merge (collect Nothing v) (collect Nothing b)
+                in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
+              EffectBind mbId lvl v b ->
+                let r = merge (collect Nothing v) (collect Nothing b)
+                in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
+              LetRec _ bs b ->
+                Array.foldl (\acc (Tuple (Ident n) v) ->
+                  let r = merge acc (collect Nothing v)
+                  in r { shadowed = Set.insert (sanitizeIdent n) r.shadowed }) (collect Nothing b) (NonEmptyArray.toArray bs)
+              Abs ps b ->
+                let r = collect Nothing b
+                    psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) (NonEmptyArray.toArray ps))
+                in r { shadowed = Set.union psSet r.shadowed }
+              UncurriedAbs ps b ->
+                let r = collect Nothing b
+                    psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
+                in r { shadowed = Set.union psSet r.shadowed }
+              UncurriedEffectAbs ps b ->
+                let r = collect Nothing b
+                    psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
+                in r { shadowed = Set.union psSet r.shadowed }
+              _ -> Array.foldl (\acc ch -> merge acc (collect Nothing ch)) emptyInfo (exprChildren e)
+        in merge fromSelf childRes
+    info = Array.foldl (\acc r -> merge acc (collect Nothing r)) emptyInfo roots
     kindRank k = if k == "int" || k == "num" || k == "f32" then 0 else 1
     eligible = Array.mapMaybe (\nm ->
       if Set.member nm varyingVars
@@ -346,10 +361,17 @@ collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseCont
         || Map.member nm reuseContext.borrowedFrozenSTArrs then Nothing
       else case Map.lookup nm loopBound of
         Just ty | codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType" ->
-          let kind = case unwrapType ty of
+          let inferFromReads = case Map.lookup nm info.elemKinds of
+                Just ks | ks == Set.singleton "int" -> "int"
+                Just ks | ks == Set.singleton "num" -> "num"
+                Just ks | ks == Set.singleton "f32" -> "f32"
+                _ -> "boxed"
+              kind = case unwrapType ty of
                 Array Int -> "int"
                 Array Number -> "num"
                 Array el | isFloat32Type el -> "f32"
+                Any -> inferFromReads
+                Array elTy | unwrapType elTy == Any -> inferFromReads
                 _ -> "boxed"
               isPoly = case unwrapType ty of
                 Array elTy -> unwrapType elTy == Any
@@ -585,6 +607,7 @@ wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseCon
       in if intCount >= 2 then
            let coldPoly = (if smallRoots then "" else triArm "u8" "u8" "u8" <> " else ") <> triArm "poly" "poly" "poly" <> " else {\n        " <> emitLoop reuseContext <> "\n    }"
            in (if s0.kind == "int" then triArm "u8" "i32" "i32" <> " else " else "")
+             <> (if intCount == 2 && s0.kind == "int" && s1.kind == "int" then triArm "i32" "u8" "i32" <> " else " else "")
              <> triArm "i32" "i32" "i32"
              <> (if smallRoots then " else " <> triArm "u8" "u8" "u8" else "")
              <> " else {\n        " <> wrapColdFallback coldPoly <> "\n    }"

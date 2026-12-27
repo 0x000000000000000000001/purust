@@ -15,7 +15,7 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
@@ -26,7 +26,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, StringIntoSpec, UnboxedRetKind(..), WorklistSlotKind(..))
 import Purust.DataLayout (ValueEnums)
@@ -448,8 +448,12 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
              ) argsArray -> Nothing
       | otherwise ->
           let asciiSet = Set.fromFoldable spec.asciiIdxs
+              priorBorrowedVars i = Array.foldl Set.union Set.empty $ Array.mapMaybe (\j ->
+                if j < i && (Set.member j spec.valBorrow || map _.paramIdx spec.adtBorrow == Just j || maybe false (Set.member j) spec.strBorrow)
+                then Array.index argsFree j else Nothing
+              ) (Array.range 0 (i - 1))
               emitArg i argExpr =
-                let argAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
+                let argAlive = Set.union (Set.union alive (priorBorrowedVars i)) (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
                     pTy = fromMaybe Any (Array.index calleeDefArgs i)
                     isStrB = case spec.strBorrow of
                       Just sIdxs -> Set.member i sIdxs
@@ -534,6 +538,17 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                        let adtCode = emitBorrowedAdtArg env { paramIdx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: ab.innerAdt, rcBorrow: false } argExpr argAlive
                        in { bind: "", arg: adtCode, ascii: Nothing }
                      Nothing -> { bind: "", arg: "", ascii: Nothing }
+                   else if Set.member i spec.valBorrow then
+                     case localVarName argExpr of
+                       Just nm | Set.member nm reuseContext.borrowedRefValVars ->
+                         { bind: "", arg: nm, ascii: Nothing }
+                       Just nm | isDirectValueLocal reuseContext nm && (operandTypeOf env argExpr == "crate::UnknownType" || map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType") ->
+                         { bind: "", arg: "&" <> nm, ascii: Nothing }
+                       _ ->
+                         let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false argExpr
+                             ty = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
+                             vVar = "__si_v_" <> show i
+                         in { bind: "let " <> vVar <> ": crate::UnknownType = " <> boxUnbox renames valueEnums globalClassFields modNameStr Any ty raw <> "; ", arg: "&" <> vVar, ascii: Nothing }
                    else
                      let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false argExpr
                          ty = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr

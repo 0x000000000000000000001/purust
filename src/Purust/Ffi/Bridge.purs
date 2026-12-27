@@ -138,7 +138,7 @@ adaptFfi cfg foreignMap rustSource =
             String.contains (Pattern "fast_exn") rustSource
               || String.contains (Pattern "throwException") rustSource
               || String.contains (Pattern ".raise()") rustSource
-          bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed' handleModes srcMentionsFastExn pubFnMap' pubConstMap) foreignList
+          bridgeResults = Array.mapMaybe (emitForeignBridge cfg rustSource parsed' handleModes srcMentionsFastExn pubFnMap' pubConstMap) foreignList
           handled = Set.fromFoldable (map _.rawName bridgeResults)
           directEffs = Array.mapMaybe _.directEff bridgeResults
           pborrowFns = Map.fromFoldable (Array.mapMaybe _.pborrow bridgeResults)
@@ -200,6 +200,7 @@ tyHasCallable = case _ of
 
 emitForeignBridge
   :: IdiomaticFfiConfig
+  -> String
   -> ParsedRustFile
   -> HandleModes
   -> Boolean
@@ -207,7 +208,7 @@ emitForeignBridge
   -> Map String RustConst
   -> Tuple Ident (Maybe ExprType)
   -> Maybe BridgeOutput
-emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ident rawName) mbTy) = do
+emitForeignBridge cfg rustSource parsed handleModes srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ident rawName) mbTy) = do
   ty <- mbTy
   let
     opaqueHandles = opaqueHandleSet cfg
@@ -292,7 +293,7 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                       | String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0 -> Just i
                     _, _ -> Nothing
                 ) resolvedFn.params
-              body = emitFnBridgeBody cfg parsed handleModes guardFastExn candPborrowIdxs rawName resolvedFn argTypes abiArgTys retType abiRetTy
+              body = emitFnBridgeBody cfg rustSource parsed handleModes guardFastExn candPborrowIdxs rawName resolvedFn argTypes abiArgTys retType abiRetTy
               pborrowIdxs =
                 if String.contains (Pattern "compile_error!(") body then Set.empty else candPborrowIdxs
             in if Set.isEmpty pborrowIdxs then
@@ -328,6 +329,7 @@ lookupEither k1 k2 m = case Map.lookup k1 m of
 
 emitFnBridgeBody
   :: IdiomaticFfiConfig
+  -> String
   -> ParsedRustFile
   -> HandleModes
   -> Boolean
@@ -339,7 +341,7 @@ emitFnBridgeBody
   -> ExprType
   -> String
   -> String
-emitFnBridgeBody cfg parsed handleModes guardFastExn pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy =
+emitFnBridgeBody cfg rustSource parsed handleModes guardFastExn pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy =
   case asEffectFnAff retType of
     Just affInner ->
       emitEffectFnAffBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys affInner
@@ -353,7 +355,7 @@ emitFnBridgeBody cfg parsed handleModes guardFastExn pborrowIdxs rawName fn argT
           Just unc ->
             emitUncurriedBody cfg parsed handleModes guardFastExn rawName false fn argTypes abiArgTys unc.arity unc.args unc.ret
           Nothing ->
-            emitPureBody cfg parsed handleModes pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy
+            emitPureBody cfg rustSource parsed handleModes pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy
 
 -- 1. EffectFnAff a
 
@@ -705,9 +707,23 @@ emitUncurriedBody cfg parsed handleModes guardFastExn rawName isEffect fn outerA
           coreBody <> "\n" <>
           "    })))"
 
+isTrivialEmptyUnitFn :: String -> String -> Boolean
+isTrivialEmptyUnitFn rustSource rustName =
+  let compact = String.replaceAll (Pattern "\t") (Replacement " ") (String.replaceAll (Pattern "\r") (Replacement " ") (String.replaceAll (Pattern "\n") (Replacement " ") rustSource))
+      norm = collapseSpaces compact
+  in String.contains (Pattern ("pub fn " <> rustName <> "() {}")) norm
+    || String.contains (Pattern ("pub fn " <> rustName <> "() { }")) norm
+    || String.contains (Pattern ("pub fn " <> rustName <> "() -> () {}")) norm
+    || String.contains (Pattern ("pub fn " <> rustName <> "() -> () { }")) norm
+  where
+  collapseSpaces s =
+    let s' = String.replaceAll (Pattern "  ") (Replacement " ") s
+    in if s' == s then s else collapseSpaces s'
+
 -- 4. Pure functions & 0-arg memoized values
 emitPureBody
   :: IdiomaticFfiConfig
+  -> String
   -> ParsedRustFile
   -> HandleModes
   -> Set Int
@@ -718,7 +734,7 @@ emitPureBody
   -> ExprType
   -> String
   -> String
-emitPureBody cfg parsed handleModes pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy =
+emitPureBody cfg rustSource parsed handleModes pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy =
   if Array.length argTypes /= Array.length fn.params then
     arityMismatchBody cfg.modName rawName fn.rustName (Array.length argTypes) (Array.length fn.params)
   else
@@ -730,15 +746,21 @@ emitPureBody cfg parsed handleModes pborrowIdxs rawName fn argTypes abiArgTys re
     Just errBody -> errBody
     Nothing ->
       if Array.null argTypes && Array.null fn.params then
-        "    thread_local! {\n" <>
-        "        static __PURUST_VAL: std::cell::OnceCell<" <> abiRetTy <> "> = const { std::cell::OnceCell::new() };\n" <>
-        "    }\n" <>
-        "    __PURUST_VAL.with(|__cell| {\n" <>
-        "        __cell.get_or_init(|| purust_core::module_values::with_immortal_heap(|| {\n" <>
-        "            let __res = " <> rawCall <> ";\n" <>
-        "            " <> retExpr <> "\n" <>
-        "        })).clone()\n" <>
-        "    })"
+        let isRUnit = case fn.retTy of
+              RUnit -> true
+              _ -> false
+        in if abiRetTy == "()" && isRUnit && isTrivialEmptyUnitFn rustSource fn.rustName then
+          "    " <> rawCall
+        else
+          "    thread_local! {\n" <>
+          "        static __PURUST_VAL: std::cell::OnceCell<" <> abiRetTy <> "> = const { std::cell::OnceCell::new() };\n" <>
+          "    }\n" <>
+          "    __PURUST_VAL.with(|__cell| {\n" <>
+          "        __cell.get_or_init(|| purust_core::module_values::with_immortal_heap(|| {\n" <>
+          "            let __res = " <> rawCall <> ";\n" <>
+          "            " <> retExpr <> "\n" <>
+          "        })).clone()\n" <>
+          "    })"
       else
         let preLines = map (\l -> "    " <> l) adapted.pre
         in

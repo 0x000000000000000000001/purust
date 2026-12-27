@@ -758,7 +758,7 @@ wrapClosedLoopCellInner mbSelfLoop valueEnums currentMod reuseContext aritiesMap
           singleByteLocked = case arrs of
             [ a ] | a.elemKind == STArrInt ->
               let byteSafe = a.readOnly || Array.all (areWritesByteSafe currentMod reuseContext.stWorkerSpecs Set.empty (Set.singleton a.varName)) roots
-                  smallGuarded = not a.readOnly && not (closedCellUsesSTWorkerOn currentMod reuseContext.stWorkerSpecs a.varName roots) && Array.all (exprSizeWithin 90) roots
+                  smallGuarded = not a.readOnly && not (closedCellUsesSTWorkerOn currentMod reuseContext.stWorkerSpecs a.varName roots) && Array.all (exprSizeWithin 1000) roots
               in if not byteSafe && not smallGuarded then Nothing
                  else
                    let bKind = if byteSafe then STArrByte else STArrByteGuard

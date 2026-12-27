@@ -18,7 +18,7 @@ import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Literal(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator2(..), BackendOperatorOrd(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, stripEffectLambda)
 import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPeekImplCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
@@ -75,6 +75,81 @@ isExprByteSafe currentMod byteArrs = go
       Just pk | Just aNm <- localVarName pk.arr -> Set.member aNm byteArrs
       _ -> false
 
+isLitNonNeg :: NeutralExpr -> Boolean
+isLitNonNeg e = case stripCodegenWrappers e of
+  NeutralExpr (Lit (LitInt n)) -> n >= 0
+  _ -> false
+
+-- | Statically verify an `Int` expression is guaranteed non-negative (`>= 0`).
+isExprNonNeg :: String -> Set String -> Set String -> Set String -> NeutralExpr -> Boolean
+isExprNonNeg currentMod byteArrs bv nnv = go
+  where
+  go e = case stripCodegenWrappers e of
+    NeutralExpr (Lit (LitInt n)) -> n >= 0
+    NeutralExpr (Local mbId lvl) ->
+      let nm = localIdentOf mbId lvl
+      in Set.member nm nnv || Set.member nm bv
+    NeutralExpr (PrimOp (Op2 OpIntBitAnd a b)) ->
+      isLitNonNeg a || isLitNonNeg b || (go a && go b)
+    NeutralExpr (PrimOp (Op2 OpIntBitOr a b)) -> go a && go b
+    NeutralExpr (PrimOp (Op2 OpIntBitXor a b)) -> go a && go b
+    NeutralExpr (PrimOp (Op2 OpIntBitZeroFillShiftRight a b)) -> case stripCodegenWrappers b of
+      NeutralExpr (Lit (LitInt k)) -> (k >= 1 && k < 32) || (k == 0 && go a)
+      _ -> go a
+    NeutralExpr (PrimOp (Op2 OpIntBitShiftRight a b)) -> case stripCodegenWrappers b of
+      NeutralExpr (Lit (LitInt k)) -> k >= 0 && k < 32 && go a
+      _ -> false
+    NeutralExpr (App fn args) -> case directCallName currentMod fn, NonEmptyArray.toArray args of
+      Just "Data_Int_Bits_and", [ a, b ] -> isLitNonNeg a || isLitNonNeg b || (go a && go b)
+      Just "Data_Int_Bits_zshr", [ a, b ] -> case stripCodegenWrappers b of
+        NeutralExpr (Lit (LitInt k)) -> (k >= 1 && k < 32) || (k == 0 && go a)
+        _ -> go a
+      _, _ -> false
+    NeutralExpr (UncurriedApp fn args) -> case directCallName currentMod fn, args of
+      Just "Data_Int_Bits_and", [ a, b ] -> isLitNonNeg a || isLitNonNeg b || (go a && go b)
+      Just "Data_Int_Bits_zshr", [ a, b ] -> case stripCodegenWrappers b of
+        NeutralExpr (Lit (LitInt k)) -> (k >= 1 && k < 32) || (k == 0 && go a)
+        _ -> go a
+      _, _ -> false
+    other -> case extractPartialPeekCall currentMod other of
+      Just pk | Just aNm <- localVarName pk.arr -> Set.member aNm byteArrs
+      _ -> false
+
+refineByteVarsForCond :: Boolean -> Set String -> NeutralExpr -> Set String -> Set String
+refineByteVarsForCond initNeg nnv = go initNeg
+  where
+  flipOrd = case _ of
+    OpLt -> OpGt
+    OpLte -> OpGte
+    OpGt -> OpLt
+    OpGte -> OpLte
+    OpEq -> OpEq
+    OpNotEq -> OpNotEq
+  negOrd = case _ of
+    OpLt -> OpGte
+    OpLte -> OpGt
+    OpGt -> OpLte
+    OpGte -> OpLt
+    OpEq -> OpNotEq
+    OpNotEq -> OpEq
+  applyOrd op nm k bv =
+    if not (Set.member nm nnv) then bv
+    else case op of
+      OpLt | k >= 0 && k <= 256 -> Set.insert nm bv
+      OpLte | k >= 0 && k <= 255 -> Set.insert nm bv
+      OpEq | k >= 0 && k <= 255 -> Set.insert nm bv
+      _ -> bv
+  go isNeg e bv = case stripCodegenWrappers e of
+    NeutralExpr (PrimOp (Op2 OpBooleanAnd a b)) | not isNeg -> go false b (go false a bv)
+    NeutralExpr (PrimOp (Op2 (OpIntOrd op) a b)) ->
+      let effOp = if isNeg then negOrd op else op
+      in case localVarName a, stripCodegenWrappers b of
+        Just nm, NeutralExpr (Lit (LitInt k)) -> applyOrd effOp nm k bv
+        _, _ -> case stripCodegenWrappers a, localVarName b of
+          NeutralExpr (Lit (LitInt k)), Just nm -> applyOrd (flipOrd effOp) nm k bv
+          _, _ -> bv
+    _ -> bv
+
 -- | Verify every write to any array in `byteArrs` within `root` is statically
 -- | guaranteed in `0..=255` (or delegated to a byte-safe `STWorker`).
 areWritesByteSafe
@@ -85,7 +160,7 @@ areWritesByteSafe
   -> NeutralExpr
   -> Boolean
 areWritesByteSafe currentMod stWorkers selfGroup initByteArrs root =
-  if Set.isEmpty initByteArrs then true else go initByteArrs Set.empty root
+  if Set.isEmpty initByteArrs then true else go initByteArrs Set.empty Set.empty root
   where
   mentionsAny bArrs e = not (Set.isEmpty (Set.intersection bArrs (freeVariables e)))
   isSafeReadOp nm =
@@ -100,7 +175,7 @@ areWritesByteSafe currentMod stWorkers selfGroup initByteArrs root =
     Just aNm | Set.member aNm bArrs -> not (mentionsAny bArrs valE) && isExprByteSafe currentMod bArrs bv valE
     _ -> not (mentionsAny bArrs arrE) && not (mentionsAny bArrs valE)
 
-  checkCall bArrs bv fn argsArr =
+  checkCall bArrs bv nnv fn argsArr =
     case directCallName currentMod fn of
       Just "Data_Array_ST_poke" | [ _, valE, arrE ] <- argsArr -> checkWrite bArrs bv valE arrE
       Just "Data_Array_ST_pokeImpl" | [ _, valE, arrE ] <- argsArr -> checkWrite bArrs bv valE arrE
@@ -116,18 +191,18 @@ areWritesByteSafe currentMod stWorkers selfGroup initByteArrs root =
             NeutralExpr (Abs ps inner) ->
               let psSet = Set.fromFoldable (map (\(Tuple m l) -> localIdentOf m l) (NonEmptyArray.toArray ps))
                   bArrs' = Set.difference bArrs psSet
-              in Set.isEmpty bArrs' || go bArrs' (Set.difference bv psSet) (stripEffectLambda inner)
+              in Set.isEmpty bArrs' || go bArrs' (Set.difference bv psSet) (Set.difference nnv psSet) (stripEffectLambda inner)
             _ -> false
         Just (InlineWhileLoop false cond lpBody) ->
-          go bArrs bv (stripEffectLambda cond) && go bArrs bv (stripEffectLambda lpBody)
+          go bArrs bv nnv (stripEffectLambda cond) && go bArrs bv nnv (stripEffectLambda lpBody)
         Just (InlineUntilLoop false cond) ->
-          go bArrs bv (stripEffectLambda cond)
+          go bArrs bv nnv (stripEffectLambda cond)
         Just (InlineForeachLoop false arrE lpBody) ->
           not (mentionsAny bArrs arrE) && case stripCodegenWrappers lpBody of
             NeutralExpr (Abs ps inner) ->
               let psSet = Set.fromFoldable (map (\(Tuple m l) -> localIdentOf m l) (NonEmptyArray.toArray ps))
                   bArrs' = Set.difference bArrs psSet
-              in Set.isEmpty bArrs' || go bArrs' (Set.difference bv psSet) (stripEffectLambda inner)
+              in Set.isEmpty bArrs' || go bArrs' (Set.difference bv psSet) (Set.difference nnv psSet) (stripEffectLambda inner)
             _ -> false
         _ ->
           let calleeNm = case localVarName fn of
@@ -151,60 +226,68 @@ areWritesByteSafe currentMod stWorkers selfGroup initByteArrs root =
       Just nm -> Set.member nm ba
       Nothing -> false
 
-  go bArrs bv expr =
+  go bArrs bv nnv expr =
     if Set.isEmpty bArrs || not (mentionsAny bArrs expr) then true
     else case stripCodegenWrappers expr of
       NeutralExpr (Local mbId lvl) -> not (Set.member (localIdentOf mbId lvl) bArrs)
-      NeutralExpr (EffectDefer inner) -> go bArrs bv inner
+      NeutralExpr (EffectDefer inner) -> go bArrs bv nnv inner
       NeutralExpr (UncurriedEffectAbs ps inner) ->
         let psSet = Set.fromFoldable (map (\(Tuple m l) -> localIdentOf m l) ps)
             bArrs' = Set.difference bArrs psSet
-        in Set.isEmpty bArrs' || go bArrs' (Set.difference bv psSet) inner
+        in Set.isEmpty bArrs' || go bArrs' (Set.difference bv psSet) (Set.difference nnv psSet) inner
       NeutralExpr (Let mbId lvl v b) ->
         let nm = localIdentOf mbId lvl
         in case localVarName v of
           Just aNm | Set.member aNm bArrs ->
-            go (Set.insert nm bArrs) (Set.delete nm bv) b
+            go (Set.insert nm bArrs) (Set.delete nm bv) (Set.delete nm nnv) b
           _ ->
-            let bv' = if isExprByteSafe currentMod bArrs bv v then Set.insert nm bv else Set.delete nm bv
-            in go bArrs bv v && go (Set.delete nm bArrs) bv' b
+            let isB = isExprByteSafe currentMod bArrs bv v
+                isNn = isB || isExprNonNeg currentMod bArrs bv nnv v
+                bv' = if isB then Set.insert nm bv else Set.delete nm bv
+                nnv' = if isNn then Set.insert nm nnv else Set.delete nm nnv
+            in go bArrs bv nnv v && go (Set.delete nm bArrs) bv' nnv' b
       NeutralExpr (EffectBind mbId lvl v b) ->
         let nm = localIdentOf mbId lvl
             rv = stripEffectLambda v
-            vOk = go bArrs bv rv
+            vOk = go bArrs bv nnv rv
             bArrs' = Set.delete nm bArrs
         in if not vOk then false
            else if Set.isEmpty bArrs' then true
            else case extractPartialPeekCall currentMod rv of
              Just pk | Just aNm <- localVarName pk.arr, Set.member aNm bArrs ->
-               go bArrs' (Set.insert nm bv) b
+               go bArrs' (Set.insert nm bv) (Set.insert nm nnv) b
              _ -> case extractPeekImplCall currentMod rv of
                Just pk | Just aNm <- localVarName pk.arr, Set.member aNm bArrs ->
                  let fVar = "__purust_bs_" <> nm
                  in case extractFusedPeekBranch nm fVar b of
-                   Just br -> go bArrs' (Set.insert fVar bv) br.justArm && go bArrs' bv br.nothingArm
+                   Just br -> go bArrs' (Set.insert fVar bv) (Set.insert fVar nnv) br.justArm && go bArrs' bv nnv br.nothingArm
                    Nothing -> case extractFusedPeekLet nm fVar b of
                      Just pl ->
-                       let bv' = if isExprByteSafe currentMod bArrs (Set.insert fVar bv) pl.justVal
-                                    && isExprByteSafe currentMod bArrs bv pl.nothingVal
-                                 then Set.insert pl.letName bv
-                                 else Set.delete pl.letName bv
-                       in go (Set.delete pl.letName bArrs') bv' pl.rest
-                     Nothing -> go bArrs' (Set.delete nm bv) b
-               _ -> go bArrs' (Set.delete nm bv) b
+                       let isB = isExprByteSafe currentMod bArrs (Set.insert fVar bv) pl.justVal
+                                   && isExprByteSafe currentMod bArrs bv pl.nothingVal
+                           bv' = if isB then Set.insert pl.letName bv else Set.delete pl.letName bv
+                           nnv' = if isB then Set.insert pl.letName nnv else Set.delete pl.letName nnv
+                       in go (Set.delete pl.letName bArrs') bv' nnv' pl.rest
+                     Nothing -> go bArrs' (Set.delete nm bv) (Set.delete nm nnv) b
+               _ -> go bArrs' (Set.delete nm bv) (Set.delete nm nnv) b
       NeutralExpr (Branch pairs def) ->
-        Array.all (\(Pair c a) -> go bArrs bv c && go bArrs bv a) (NonEmptyArray.toArray pairs) && go bArrs bv def
+        let pairsArr = NonEmptyArray.toArray pairs
+            pairsOk = Array.all (\(Pair c a) -> go bArrs bv nnv c && go bArrs (refineByteVarsForCond false nnv c bv) nnv a) pairsArr
+            defBv = case pairsArr of
+              [ Pair c0 _ ] -> refineByteVarsForCond true nnv c0 bv
+              _ -> bv
+        in pairsOk && go bArrs defBv nnv def
       NeutralExpr (App fn args) ->
-        checkCall bArrs bv fn (NonEmptyArray.toArray args)
+        checkCall bArrs bv nnv fn (NonEmptyArray.toArray args)
       NeutralExpr (UncurriedApp fn args) ->
-        checkCall bArrs bv fn args
+        checkCall bArrs bv nnv fn args
       NeutralExpr (UncurriedEffectApp fn args) ->
-        checkCall bArrs bv fn args
+        checkCall bArrs bv nnv fn args
       NeutralExpr (EffectPure inner) -> not (mentionsAny bArrs inner)
       NeutralExpr (Abs _ _) -> false
       NeutralExpr (UncurriedAbs _ _) -> false
       NeutralExpr (LetRec _ _ _) -> false
-      other -> Array.all (go bArrs bv) (exprChildren other)
+      other -> Array.all (go bArrs bv nnv) (exprChildren other)
 
 -- | True iff an `STWorker` has at least one `STArrInt` parameter, no `STArrAdt`
 -- | parameter, and every writable `STArrInt` parameter has provably `0..=255`
@@ -247,4 +330,5 @@ closedCellUsesSTWorkerOn currentMod stWorkers arrNm = Array.any go
     else case syn of
       App fn args -> checkCall fn (NonEmptyArray.toArray args)
       UncurriedApp fn args -> checkCall fn args
+      UncurriedEffectApp fn args -> checkCall fn args
       _ -> Array.any go (exprChildren e)

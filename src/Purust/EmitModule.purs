@@ -56,6 +56,7 @@ import Purust.CodeGen.Array.STWorkerCross (computeModuleExportedSTWorkers)
 import Purust.Opt.STStringBuilderCross (computeModuleExportedSTStringBuilderWorkers)
 import Purust.Opt.StringIntoOpt (computeModuleExportedStringInto)
 import Purust.CodeGen.Loop.Analysis (computeModuleDirectEffFns)
+import Purust.CodeGen.Loop.ValBorrowFns (computeModuleExportedValBorrowFns)
 import Purust.CodeGen.Prelude.ExternalFfiUpgrade (stBufByteCompatMethods, stBufCompatMethods, upgradeExternalFfi)
 import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
@@ -117,6 +118,7 @@ type CrossModState =
   , stWorkers :: Map.Map String STWorkerSpec
   , stringInto :: Map.Map String StringIntoSpec
   , strBuilderWorkers :: Map.Map String StrBuilderWorkerSpec
+  , valBorrow :: Map.Map String (Set.Set Int)
   }
 
 emptyCrossModState :: CrossModState
@@ -132,6 +134,7 @@ emptyCrossModState =
   , stWorkers: Map.empty
   , stringInto: Map.empty
   , strBuilderWorkers: Map.empty
+  , valBorrow: Map.empty
   }
 
 mergeCrossModState :: CrossModState -> CrossModState -> CrossModState
@@ -147,11 +150,12 @@ mergeCrossModState a b =
   , stWorkers: Map.union a.stWorkers b.stWorkers
   , stringInto: Map.union a.stringInto b.stringInto
   , strBuilderWorkers: Map.union a.strBuilderWorkers b.strBuilderWorkers
+  , valBorrow: Map.union a.valBorrow b.valBorrow
   }
 
 directEffMapToCached :: Map.Map String DirectEffFnInfo -> Array CachedFfiDirectEff
 directEffMapToCached m =
-  map (\(Tuple name info) -> { name, effName: info.effName, argTypes: info.argTypes, isST: info.isST })
+  map (\(Tuple name info) -> { name, effName: info.effName, argTypes: info.argTypes, isST: info.isST, borrowedRefParams: info.borrowedRefParams })
     (Map.toUnfoldable m :: Array (Tuple String DirectEffFnInfo))
 
 cachedToDirectEffMap :: Array CachedFfiDirectEff -> Map.Map String DirectEffFnInfo
@@ -163,6 +167,7 @@ cachedToDirectEffMap arr =
     , inlineSpec: Nothing
     , tailRecSpec: Nothing
     , intRefParam: Nothing
+    , borrowedRefParams: d.borrowedRefParams
     }) arr
 
 computeModuleCross :: EmitEnv -> CrossModState -> Module Ann -> BackendModule -> CrossModState
@@ -177,7 +182,8 @@ computeModuleCross env cur coreFnMod backendMod =
       modStW = computeModuleExportedSTWorkers env.globalValueEnums env.globalArities env.globalClassFields extEffs cur.stWorkers modBor modRcPbor modUnb modEff coreFnMod backendMod
       modStrInto = computeModuleExportedStringInto env.globalValueEnums env.globalArities modBor modRcPbor coreFnMod backendMod
       modSbW = computeModuleExportedSTStringBuilderWorkers env.globalValueEnums env.globalArities env.globalClassFields extEffs cur.stWorkers cur.strBuilderWorkers modBor modRcPbor modUnb modEff coreFnMod backendMod
-  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport, stWorkers: modStW, stringInto: modStrInto, strBuilderWorkers: modSbW }
+      modValBor = computeModuleExportedValBorrowFns env.globalValueEnums env.globalArities (Set.unions [ Map.keys modBor, Map.keys modRcPbor, Map.keys modUnb, Map.keys modEff, Map.keys modStrInto ]) coreFnMod backendMod
+  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport, stWorkers: modStW, stringInto: modStrInto, strBuilderWorkers: modSbW, valBorrow: modValBor }
 
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean
 needsForeignFile values source =
@@ -319,7 +325,7 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
   let localForeignPure = computeForeignPureFns env.globalValueEnums (String.replaceAll (Pattern ".") (Replacement "_") dotted) env.globalArities (Array.fromFoldable (Map.keys coreFnMod.foreign))
-      crossRouting = { externalPureFns: Map.union localForeignPure cross.pureFns, externalGpuMods: cross.gpuMods, externalStringInto: cross.stringInto, externalStrBuilderWorkers: cross.strBuilderWorkers, explainRouting: env.explainRouting }
+      crossRouting = { externalPureFns: Map.union localForeignPure cross.pureFns, externalGpuMods: cross.gpuMods, externalStringInto: cross.stringInto, externalStrBuilderWorkers: cross.strBuilderWorkers, externalValBorrow: cross.valBorrow, explainRouting: env.explainRouting }
       rsFileRaw = codegenModuleWithFullCross crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet cross.stWorkers env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
@@ -602,6 +608,7 @@ stdlibNowHelpers modName ffiContentRaw =
     (if String.contains (Pattern "Data_Array_ST_poke_ref_now") ffiContentRaw then "" else
       "\n#[inline] pub fn Data_Array_ST_poke_ref_now(i: i64, v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_poke_now(i, v, a.clone()) }\n" <>
       "#[inline] pub fn Data_Array_ST_push_ref_now(v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_now(v, a.clone()) }\n" <>
+      "#[inline] pub fn Data_Array_ST_push_int_ref_now(n: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_ref_now(crate::mk_int(n), a) }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_ints_asc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| l.unwrap_int().cmp(&r.unwrap_int()), a) }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_ints_desc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| r.unwrap_int().cmp(&l.unwrap_int()), a) }\n") <>
     (if String.contains (Pattern "Data_Array_ST_sort_by_inline") ffiContentRaw then ""

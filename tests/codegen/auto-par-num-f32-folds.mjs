@@ -220,7 +220,7 @@ function runMode(threaded) {
     uncurriedFns: emptySet,
     externalStrBorrowFns: emptyMap,
   };
-  const raw = codegenModuleWithCrossRouting({ externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, externalStrBuilderWorkers: emptyMap, explainRouting: true })(false)(true)(false)(emptySet)(emptyMap)(emptyMap)(emptyMap)(cfg)(emptySet)(arities)(emptyMap)(coreFnMod)(backendMod);
+  const raw = codegenModuleWithCrossRouting({ externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, externalStrBuilderWorkers: emptyMap, externalValBorrow: emptyMap, explainRouting: true })(false)(true)(false)(emptySet)(emptyMap)(emptyMap)(emptyMap)(cfg)(emptySet)(arities)(emptyMap)(coreFnMod)(backendMod);
   const { code, lines: routingLines } = extractAndStripRoutingLines(raw);
   return { code, routingLines };
 }

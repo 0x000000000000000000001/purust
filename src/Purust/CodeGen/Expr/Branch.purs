@@ -27,6 +27,8 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, canHitFailCtor, continuesLoop
 import Purust.CodeGen.Ir.Simplify (detectBoxedAdtSwitch, hoistBranchCtorFields)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, onlyBorrowedRefValUses)
 import Purust.CodeGen.Loop.Analysis (reuseTestedNullaries)
+import Purust.CodeGen.Loop.SliceBceAnalysis (refineSliceBceForCond)
+import Purust.CodeGen.Expr.BitPatternOpt (tryEmitBceMismatch8Branch)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isArenaRcInVar, isSpecialLocalVar)
 import Purust.Opt.UnboxedRecState (clearMovableRecStateVars)
@@ -47,25 +49,27 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
         -- Keep the branch and its representation-aware tag/field reads.
         (not reuseContext.devMode && hasStandardMapIn aritiesMap)
           || fromMaybe false (map (\v -> Map.member v reuseContext.flatMapVars || Map.member v reuseContext.linearLoopMaps) (localVarName mExpr))
-    in case matchInlinedMapSizeOrEmptyExpr currentMod expr of
-      Just (InlinedMapSize mExpr) | not inEffectBlock && isFlatOrStd mExpr ->
+      mm8Mb = tryEmitBceMismatch8Branch ctx branches def
+    in case mm8Mb, matchInlinedMapSizeOrEmptyExpr currentMod expr of
+      Just mm8Code, _ -> mm8Code
+      Nothing, Just (InlinedMapSize mExpr) | not inEffectBlock && isFlatOrStd mExpr ->
         let rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false (mkMapSizeExpr mExpr)
         in boxUnbox renames valueEnums globalClassFields currentMod branchTy Int rawCode
-      Just (InlinedMapIsEmpty mExpr negated) | not inEffectBlock && isFlatOrStd mExpr ->
+      Nothing, Just (InlinedMapIsEmpty mExpr negated) | not inEffectBlock && isFlatOrStd mExpr ->
         let emptyRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false (mkMapEmptyExpr mExpr)
             rawCode = if negated then "!(" <> emptyRaw <> ")" else emptyRaw
         in boxUnbox renames valueEnums globalClassFields currentMod branchTy Boolean rawCode
-      Just (InlinedMapSizeOp2Left op mExpr rhs) | not inEffectBlock && isFlatOrStd mExpr ->
+      Nothing, Just (InlinedMapSizeOp2Left op mExpr rhs) | not inEffectBlock && isFlatOrStd mExpr ->
         let synth = NeutralExpr (Let (Just (Ident "__purust_msz")) (Level (-950)) (mkMapSizeExpr mExpr)
               (NeutralExpr (PrimOp (Op2 op (NeutralExpr (Local (Just (Ident "__purust_msz")) (Level (-950)))) rhs))))
             rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false synth
         in boxUnbox renames valueEnums globalClassFields currentMod branchTy (inferTypeExpr currentMod aritiesMap globalClassFields bound synth) rawCode
-      Just (InlinedMapSizeOp2Right op lhs mExpr) | not inEffectBlock && isFlatOrStd mExpr ->
+      Nothing, Just (InlinedMapSizeOp2Right op lhs mExpr) | not inEffectBlock && isFlatOrStd mExpr ->
         let synth = NeutralExpr (Let (Just (Ident "__purust_msz")) (Level (-950)) (mkMapSizeExpr mExpr)
               (NeutralExpr (PrimOp (Op2 op lhs (NeutralExpr (Local (Just (Ident "__purust_msz")) (Level (-950))))))))
             rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false synth
         in boxUnbox renames valueEnums globalClassFields currentMod branchTy (inferTypeExpr currentMod aritiesMap globalClassFields bound synth) rawCode
-      _ ->
+      _, _ ->
         let
           arenaNonRcVars = case reuseContext.activeArena of
             Just ar -> Set.union ar.localArenaVars ar.rcInParams
@@ -635,9 +639,10 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                         Nothing -> []
                   _ -> []
                 provenIntEntries = extractProvenIntCtors cond
-                armReuse =
+                armReuse2 =
                   if Array.null provenIntEntries then armReuse1
                   else armReuse1 { provenIntCtorVars = Array.foldl (\m (Tuple key info) -> Map.insert key info m) armReuse1.provenIntCtorVars provenIntEntries }
+                armReuse = armReuse2 { sliceBce = map (refineSliceBceForCond false cond) armReuse2.sliceBce }
                 provenIntVars = Set.fromFoldable (map (\(Tuple _ info) -> info.varName) provenIntEntries)
                 ajCondAlive = case effReuse.altFailJoin of
                   Just aj -> aj.fbAlive
@@ -650,7 +655,10 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             in "if " <> condFinal <> " {\n        " <> armDecls <> genBranchBodyWith armReuse armBound bodyFv armBody <> "\n    }") branchesArr
           allConds = map (\(Pair c _) -> c) branchesArr
           defDeadCands = armDeadCellsFor allConds defFv effDef
-          defReuse = effReuse { deadCellCandidates = defDeadCands }
+          defSliceBce = case branchesArr of
+            [ Pair c0 _ ] -> map (refineSliceBceForCond true c0) effReuse.sliceBce
+            _ -> effReuse.sliceBce
+          defReuse = effReuse { deadCellCandidates = defDeadCands, sliceBce = defSliceBce }
           defCode = "{\n        " <> genBranchBodyWith defReuse effBound defFv effDef <> "\n    }"
           chainCode = String.joinWith " else " branchCode <> " else " <> defCode
           preludeBinds = fromMaybe "" (map _.bindStmt mbDeadBoxedAdt) <> fromMaybe "" (map _.bindStmt mbAdtSwitch)

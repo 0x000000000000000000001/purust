@@ -21,6 +21,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Literal(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -28,8 +29,8 @@ import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator
 import Purust.CodeGen.Ir.Analysis (continuesLoop, wrapColdFallback)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Loop.SliceBceAnalysis (SliceReadScan, emptySliceReadScan, invBaseRustExpr, invBaseVars, matchLimitGuard, mergeSliceReadScan, sameLimitExpr, scanArmSliceReads, sliceVarsOf)
-import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, exprChildren, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, SliceBceContext, SliceBceInvBase(..), UnboxedRetKind)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, SliceBceContext, SliceBceInvBase(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 
 type BuiltBceGuard =
@@ -128,6 +129,11 @@ mkArmBceCtx idxVar coVars invVars nonOverflowVars maxSafeStep baseVarMap armScan
       { minOff: rg.minOff, maxOff: rg.maxOff, baseVar: mbB >>= flip Map.lookup baseVarMap }
     ) armScan.affine
   , provenStatic: armScan.static
+  , readAliases: Map.empty
+  , diffAliases: Map.empty
+  , nonNegVars: Set.empty
+  , provenSum: Map.empty
+  , boundedRefSums: Map.empty
   }
 
 matchVarPlusPosConst :: String -> NeutralExpr -> Maybe Int
@@ -401,10 +407,96 @@ tryWrapTcoSliceBce inp = do
         else if plan.fbGuarded then condNoBce else r
       fastBranch = String.joinWith " else " renderedArms <> " else {\n        " <> emitArmBody fbCtx fallback <> "\n    }"
       fastLoop = tcoLoopHead inp.loopName fastBranch <> "\n            break " <> fastBranch <> ";\n        }"
+      retRefOk = case inp.mbUnboxedRet of
+        Just UnboxedMaybeRef -> false
+        Just UnboxedMaybeStrRef -> false
+        Just (UnboxedMaybeAdtRef _) -> false
+        _ -> true
+      canOutlineColdFn =
+        Array.null lc.captures
+          && retRefOk
+          && not (String.contains (Pattern "return ") inp.fallbackLoopCode)
+          && not (String.contains (Pattern "break '") inp.fallbackLoopCode)
+          && not (String.contains (Pattern "continue '") inp.fallbackLoopCode)
+          && Map.isEmpty r.intSTArrVars
+          && Map.isEmpty r.intRefVars
+          && Map.isEmpty r.valRefVars
+          && Map.isEmpty r.directRecPtrVars
+          && Map.isEmpty r.ownedDirectRecVars
+          && Map.isEmpty r.unboxedVars
+          && Map.isEmpty r.borrowedTupleVars
+          && Map.isEmpty r.flatRecSliceVars
+          && Map.isEmpty r.adtArraySliceVars
+          && Map.isEmpty r.borrowedFrozenSTArrs
+          && Map.isEmpty r.stackListParams
+          && Map.isEmpty r.twoListQueues
+          && Map.isEmpty r.snocVecParams
+          && Map.isEmpty r.snocStrParams
+          && Map.isEmpty r.worklistTupleParams
+          && Map.isEmpty r.linearLoopMaps
+          && Map.isEmpty r.flatMapVars
+          && Map.isEmpty r.unboxedRecStateVars
+          && Map.isEmpty r.scalarizedRecExitVars
+          && Map.isEmpty r.knownAsciiStrVars
+          && Map.isEmpty r.asciiStrByteSliceVars
+          && Map.isEmpty r.localDirectFns
+          && Map.isEmpty r.localAdtBorrowLoops
+          && Map.isEmpty r.localArenaRecLoops
+          && Map.isEmpty r.localConstDicts
+          && Map.isEmpty r.hoistedCtorFields
+          && Map.isEmpty r.downcastAdtVars
+          && Map.isEmpty r.downcastMaybeAdtVars
+          && Map.isEmpty r.hoistedRefs
+          && Set.isEmpty r.borrowedAdtVars
+          && Set.isEmpty r.borrowedRcAdtVars
+          && Set.isEmpty r.borrowedFuncVars
+          && Set.isEmpty r.borrowedStrVars
+          && Set.isEmpty r.stackStrVars
+          && Set.isEmpty r.stackStrAccParams
+          && Set.isEmpty r.localInt32Vars
+          && Set.isEmpty r.sliceOnlyIntVars
+          && isNothing r.activeArena
+          && isNothing r.activeScopedEnv
+          && Set.subset (freeVariables inp.body) (Set.fromFoldable sanParams)
+      coldElseCode =
+        if not canOutlineColdFn then wrapColdFallback inp.fallbackLoopCode
+        else
+          let activeParams = Array.filter (_ /= "_") sanParams
+              pDecls = map (\p ->
+                if Set.member p i32Set then "mut " <> p <> ": i32"
+                else if Set.member p r.borrowedRefValVars then p <> ": &crate::UnknownType"
+                else "mut " <> p <> ": " <> codegenExprTypeWithValueEnums inp.valueEnums inp.currentMod true (fromMaybe Any (Map.lookup p inp.loopBound))
+              ) activeParams
+              slEntries = Array.mapWithIndex Tuple (Map.toUnfoldable sliceMap :: Array (Tuple String String))
+              slGens = Array.mapMaybe (\(Tuple k (Tuple arrNm _)) ->
+                if Set.member arrNm r.polyIntSliceVars then Just ("__BceSl" <> show k <> ": purust_core::PurustIntSlice") else Nothing
+              ) slEntries
+              slDecls = map (\(Tuple k (Tuple arrNm sv)) ->
+                let tyStr =
+                      if Set.member arrNm r.polyIntSliceVars then "__BceSl" <> show k
+                      else if Set.member arrNm r.byteSliceVars then "&[u8]"
+                      else if Set.member arrNm r.int32SliceVars then "&[i32]"
+                      else if Map.member arrNm r.intArraySliceVars then "&[i64]"
+                      else if Map.member arrNm r.numArraySliceVars then "&[f64]"
+                      else if Map.member arrNm r.f32ArraySliceVars then "&[f32]"
+                      else "&[crate::UnknownType]"
+                in sv <> ": " <> tyStr
+              ) slEntries
+              pArgs = map (\p ->
+                if Map.member p sliceMap && not (Set.member p r.borrowedRefValVars) && not (Set.member p i32Set)
+                  then p <> ".clone()" else p
+              ) activeParams
+              slArgs = map (\(Tuple _ (Tuple _ sv)) -> sv) slEntries
+              genStr = if Array.null slGens then "" else "<" <> String.joinWith ", " slGens <> ">"
+              retTyStr = case inp.mbUnboxedRet of
+                Just urk -> unboxedRetRustType inp.valueEnums inp.currentMod urk
+                Nothing -> codegenExprTypeWithValueEnums inp.valueEnums inp.currentMod true inp.retType
+              retSig = if retTyStr == "" then "" else " -> " <> retTyStr
+          in "#[cold]\n        #[inline(never)]\n        fn __purust_bce_slow" <> genStr <> "(" <> String.joinWith ", " (pDecls <> slDecls) <> ")" <> retSig <> " {\n            " <> inp.fallbackLoopCode <> "\n        }\n        __purust_bce_slow(" <> String.joinWith ", " (pArgs <> slArgs) <> ")"
   pure $
     "if " <> built.guardExpr <> " {\n" <>
     built.baseDecls <>
     "        " <> fastLoop <> "\n" <>
     "    } else {\n" <>
-    "        " <> wrapColdFallback inp.fallbackLoopCode <> "\n" <>
+    "        " <> coldElseCode <> "\n" <>
     "    }"

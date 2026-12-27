@@ -1,14 +1,19 @@
--- | Cross-module STArray worker computation and safe export filtering.
+-- | Cross-module STArray worker computation, safe export filtering, and
+-- | synced exported/local `DirectEffFnInfo` borrowed-ref computation.
 module Purust.CodeGen.Array.STWorkerCross
   ( computeModuleSTWorkersWithExternal
+  , computeModuleSTWorkersWithBorrows
   , computeModuleExportedSTWorkers
+  , computeSyncedLocalDirectEffFns
+  , refineLocalDirectEffBorrows
   ) where
 
 import Prelude
 import Data.Array as Array
+import Data.FunctorWithIndex (mapWithIndex)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
@@ -22,6 +27,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import Purust.CodeGen.Array.STWorkerAnalysis (analyzeSTWorkerGroup)
 import Purust.CodeGen.Ir.Core (dedupArgs)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls)
+import Purust.CodeGen.Loop.EffBorrow (computeEffBorrowedRefParams, refineSTWorkersBorrowedRefParams)
 import Purust.CodeGen.Loop.Ownership (computeDirectEffFns)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, extractAbsParams, sanitizeIdent)
 import Purust.CodeGen.Types (DirectEffFnInfo, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec, UnboxedRetKind)
@@ -37,6 +43,20 @@ computeModuleSTWorkersWithExternal
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map String STWorkerSpec
 computeModuleSTWorkersWithExternal valueEnums modNameStr globalAritiesMap globalClassFields directEffFns externalSTWorkers namedGroups =
+  computeModuleSTWorkersWithBorrows valueEnums modNameStr globalAritiesMap globalClassFields Set.empty directEffFns externalSTWorkers Map.empty namedGroups
+
+computeModuleSTWorkersWithBorrows
+  :: ValueEnums
+  -> String
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Set String
+  -> Map String DirectEffFnInfo
+  -> Map String STWorkerSpec
+  -> Map String (Set Int)
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map String STWorkerSpec
+computeModuleSTWorkersWithBorrows valueEnums modNameStr globalAritiesMap globalClassFields exportedNames directEffFns externalSTWorkers valBorrowFns namedGroups =
   let
     effDecls = Array.concatMap (\g ->
       Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
@@ -73,7 +93,77 @@ computeModuleSTWorkersWithExternal valueEnums modNameStr globalAritiesMap global
               else Map.union (analyzeSTWorkerGroup valueEnums modNameStr globalAritiesMap globalClassFields directEffFns cur Map.empty [ d ]) cur
             ) acc effDecls
         in if Map.size next == Map.size acc then acc else goPass (depth - 1) next
-  in goPass 3 externalSTWorkers
+    baseSpecs = goPass 3 externalSTWorkers
+  in refineSTWorkersBorrowedRefParams valueEnums modNameStr exportedNames directEffFns valBorrowFns effDecls baseSpecs
+
+-- | Compute local `DirectEffFnInfo` entries whose `borrowedRefParams` for
+-- | exported bindings match `computeModuleDirectEffFns` (computed on raw
+-- | `backendMod.bindings`) and whose non-exported bindings also leverage
+-- | intra-module `valBorrowFns` and `stWorkerSpecs`.
+computeSyncedLocalDirectEffFns
+  :: ValueEnums
+  -> String
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Set String
+  -> Boolean
+  -> Boolean
+  -> Boolean
+  -> Map String DirectEffFnInfo
+  -> Set Ident
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map String DirectEffFnInfo
+computeSyncedLocalDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blockedNames hasStandardMap hasStandardListTypes hasStandardListMod externalDirectEffFns exportedIdents rawBindings namedGroups =
+  let exportedFull = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
+      localAll = computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blockedNames hasStandardMap hasStandardListTypes hasStandardListMod externalDirectEffFns namedGroups
+      rawExported =
+        if hasStandardMap || hasStandardListTypes || hasStandardListMod || Set.isEmpty exportedFull then Map.empty
+        else computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields Set.empty false false false externalDirectEffFns rawBindings
+  in mapWithIndex (\k info ->
+       if Set.member k exportedFull then
+         case Map.lookup k rawExported of
+           Just rInfo -> info { borrowedRefParams = rInfo.borrowedRefParams }
+           Nothing -> info { borrowedRefParams = Set.empty }
+       else info
+     ) localAll
+
+-- | Enrich non-exported local `DirectEffFnInfo` entries with `borrowedRefParams`
+-- | discovered using intra-module `valBorrowFns` and `stWorkerSpecs`.
+refineLocalDirectEffBorrows
+  :: ValueEnums
+  -> String
+  -> Set Ident
+  -> Map String DirectEffFnInfo
+  -> Map String STWorkerSpec
+  -> Map String (Set Int)
+  -> Map String DirectEffFnInfo
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map String DirectEffFnInfo
+refineLocalDirectEffBorrows valueEnums modNameStr exportedIdents externalDirectEffFns stWorkerSpecs valBorrowFns localEffs namedGroups =
+  let exportedFull = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
+      allBase = Map.union localEffs externalDirectEffFns
+      nonExpCands = Array.concatMap (\g ->
+        Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
+          let identName = modNameStr <> "_" <> sanitizeIdent rawNm
+          in if Set.member identName exportedFull then Nothing
+             else case Map.lookup identName localEffs of
+               Nothing -> Nothing
+               Just info ->
+                 let innerExpr = case expr of
+                       NeutralExpr (Typed _ inner) -> inner
+                       _ -> expr
+                 in case extractAbsParams (Array.length info.argTypes) innerExpr of
+                   Just (Tuple rawParams body) ->
+                     Just { identName, argTypes: info.argTypes, params: map sanitizeIdent (dedupArgs rawParams), body }
+                   Nothing -> Nothing
+        ) g.bindings
+      ) namedGroups
+      refined = computeEffBorrowedRefParams valueEnums modNameStr allBase stWorkerSpecs valBorrowFns nonExpCands
+  in mapWithIndex (\k info ->
+       if Set.member k exportedFull then info
+       else info { borrowedRefParams = Set.union info.borrowedRefParams (fromMaybe Set.empty (Map.lookup k refined)) }
+     ) localEffs
 
 -- | Compute exported STArray worker specs whose Rust parameter and return
 -- | signatures are crate-independent and guaranteed to match the module's

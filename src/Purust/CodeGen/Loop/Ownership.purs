@@ -50,6 +50,7 @@ import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, dedupArgs, effectResultTy
 import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall, matchInlineEffectLetRec, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (bodyMayThrowWith, inlineRefModifyCall)
 import Purust.CodeGen.Array.Analysis (isGuaranteedEffectBody)
+import Purust.CodeGen.Loop.EffBorrow (computeEffBorrowedRefParams)
 
 -- Variables only borrowed by an index read: the accessor takes `&self`, so
 -- the receiver must not be cloned. Only a plain variable reference qualifies;
@@ -214,14 +215,12 @@ computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blo
                     else Nothing
               _, _ -> Nothing
         in Array.findMap tryIdx (Array.range 0 (Array.length c.params - 1))
+    borrowedMap = computeEffBorrowedRefParams valueEnums modNameStr externalDirectEffFns Map.empty Map.empty valid
   in Map.fromFoldable (map (\c ->
        Tuple c.identName
-         { effName: c.identName <> "__eff"
-         , argTypes: c.argTypes
-         , isST: Set.member c.identName finalST
-         , inlineSpec: c.inlineSpec
-         , tailRecSpec: c.tailRecSpec
-         , intRefParam: findIntRefParam c
+         { effName: c.identName <> "__eff", argTypes: c.argTypes, isST: Set.member c.identName finalST
+         , inlineSpec: c.inlineSpec, tailRecSpec: c.tailRecSpec, intRefParam: findIntRefParam c
+         , borrowedRefParams: fromMaybe Set.empty (Map.lookup c.identName borrowedMap)
          }) valid)
 
 -- | Compute exported cross-module `__eff` companions for a module in topological order.
@@ -283,7 +282,9 @@ checkRefUsage mbScalarTy devMode initRefTys initArrElemTys currentMod directEffF
   isAllowedVal curB e =
     not (Set.member targetVar (freeVariables e))
       && case mbScalarTy of
-        Just sTy -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB e) == sTy
+        Just sTy ->
+          let vTy = unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
+          in vTy == sTy || vTy == Any
         Nothing -> true
   isIntModifyCb curB kind cb =
     isIntOnly && not (Set.member targetVar (freeVariables cb)) && case stripCodegenWrappers cb of

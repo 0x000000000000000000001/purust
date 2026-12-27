@@ -11,7 +11,7 @@ import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
@@ -25,16 +25,19 @@ import Purust.CodeGen.Array.EmitSort (emitArraySort)
 import Purust.CodeGen.Expr.AppBorrowArgs (tryEmitStringIntoCall)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr)
+import Purust.CodeGen.Loop.EffBorrow (inferPureValBorrowParams)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal, shadowReuseVars, substLocalVar)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, FusedOptCall(..), ReuseContext, StringIntoSpec)
 import Purust.DataLayout (ValueEnums)
-import Purust.Opt.StringLiteralEmit (emitPushLitIntoOutExpr)
+import Purust.Opt.StringLiteralEmit (emitPushLitIntoOutExpr, tryEmitBorrowedArrayStrPush)
 import Purust.Utf16 (rustStrLiteral)
 
 isSimpleCrossStringIntoRepr :: String -> Boolean
 isSimpleCrossStringIntoRepr r =
   r == "i64" || r == "f64" || r == "bool" || r == "char" || r == "()" || r == "purust_core::PursString" || r == "crate::UnknownType"
+    || (not (String.contains (Pattern "crate::") r)
+        && (isJust (String.stripPrefix (Pattern "std::rc::Rc<Purs_") r) || isJust (String.stripPrefix (Pattern "std::sync::Arc<Purs_") r)))
 
 hasStringBuildExpr :: String -> NeutralExpr -> Boolean
 hasStringBuildExpr modNameStr = go
@@ -96,23 +99,18 @@ computeStringIntoFns valueEnums modNameStr aritiesMap strBorrowFns adtBorrowFns 
               || isEffectNode innerExpr
            then Nothing
            else case extractAbsParams (Array.length argTypes) innerExpr of
-             Just (Tuple _ body) | not (isEffectNode body) && hasStringBuild body ->
+             Just (Tuple params body) | not (isEffectNode body) && hasStringBuild body ->
                let mbStr = Map.lookup identName strBorrowFns
                    mbAdt = case mbStr of
                      Just _ -> Nothing
                      Nothing -> case Map.lookup identName adtBorrowFns of
                        Just ab | not ab.rcBorrow -> Just { paramIdx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: ab.innerAdt }
                        _ -> Nothing
-                   asciiIdxs = case mbStr of
-                     Just _ -> fromMaybe [] (Map.lookup identName sborrowAsciiFns)
-                     Nothing -> []
-                   crossSafe = Set.member identName exportedNames
-                     && isNothing mbAdt
-                     && isNothing mbStr
-                     && Array.null asciiIdxs
-                     && Array.all (\ty -> isSimpleCrossStringIntoRepr (codegenExprTypeWithValueEnums valueEnums modNameStr true ty)) argTypes
+                   valBorrow = if isJust mbStr || isJust mbAdt then Set.empty else inferPureValBorrowParams valueEnums modNameStr identName params argTypes body
+                   asciiIdxs = maybe [] (\_ -> fromMaybe [] (Map.lookup identName sborrowAsciiFns)) mbStr
+                   crossSafe = Set.member identName exportedNames && isNothing mbAdt && isNothing mbStr && Array.null asciiIdxs && Array.all (\ty -> isSimpleCrossStringIntoRepr (codegenExprTypeWithValueEnums valueEnums modNameStr true ty)) argTypes
                    spec :: StringIntoSpec
-                   spec = { arity: Array.length argTypes, fnPath: identName <> "__into", isPublic: crossSafe, adtBorrow: mbAdt, strBorrow: mbStr, asciiIdxs }
+                   spec = { arity: Array.length argTypes, fnPath: identName <> "__into", isPublic: crossSafe, adtBorrow: mbAdt, strBorrow: mbStr, valBorrow, asciiIdxs }
                in Just { identName, isRec, crossSafe, spec, body }
              _ -> Nothing
       ) g.bindings
@@ -231,25 +229,22 @@ emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reus
                 Just sIdxs | Set.member i sIdxs -> if isSelfRecursive then "&'__ps str" else "&str"
                 _ -> case spec.adtBorrow of
                   Just ab | i == ab.paramIdx -> "&'__pa " <> ab.innerAdt
-                  _ -> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
-          in (if p == "_" then "" else "mut ") <> p <> ": " <> tyStr
+                  _ -> if Set.member i spec.valBorrow then "&crate::UnknownType" else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+          in (if p == "_" || Set.member i spec.valBorrow then "" else "mut ") <> p <> ": " <> tyStr
         ) paramPairs
         asciiDecls = map (\i -> "__purust_ascii_" <> show i <> ": bool") spec.asciiIdxs
         allParams = String.joinWith ", " (paramDecls <> asciiDecls <> [ "__purust_out: &mut String" ])
-        asciiMap = Map.fromFoldable $ Array.mapMaybe (\i ->
-          map (\(Tuple pNm _) -> Tuple (sanitizeIdent pNm) ("__purust_ascii_" <> show i)) (Array.index paramPairs i)
-        ) spec.asciiIdxs
+        asciiMap = Map.fromFoldable $ Array.mapMaybe (\i -> map (\(Tuple pNm _) -> Tuple (sanitizeIdent pNm) ("__purust_ascii_" <> show i)) (Array.index paramPairs i)) spec.asciiIdxs
+        valBorNames = Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple pNm _) -> if Set.member i spec.valBorrow && pNm /= "_" then Just (sanitizeIdent pNm) else Nothing) paramPairs
         fnReuse0 = case spec.strBorrow, spec.adtBorrow of
           Just sIdxs, _ ->
-            let sNames = Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple pNm _) ->
-                  if Set.member i sIdxs then Just (sanitizeIdent pNm) else Nothing
-                ) paramPairs
+            let sNames = Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple pNm _) -> if Set.member i sIdxs then Just (sanitizeIdent pNm) else Nothing) paramPairs
             in reuseContext { borrowedStrVars = Set.union reuseContext.borrowedStrVars sNames, knownAsciiStrVars = Map.union asciiMap reuseContext.knownAsciiStrVars }
           Nothing, Just ab ->
             case Array.index paramPairs ab.paramIdx of
               Just (Tuple pNm _) | pNm /= "_" -> reuseContext { borrowedAdtVars = Set.insert (sanitizeIdent pNm) reuseContext.borrowedAdtVars }
               _ -> reuseContext
-          Nothing, Nothing -> reuseContext
+          Nothing, Nothing -> if Set.isEmpty valBorNames then reuseContext else reuseContext { borrowedRefValVars = Set.union reuseContext.borrowedRefValVars valBorNames }
         fnReuse = fnReuse0 { targetStrOut = Nothing, targetArrayPush = Nothing, targetUnboxedRet = Nothing }
         bodyCode = emitIntoExprWithOut emitExpr renames valueEnums modNameStr allZeroArity aritiesMap globalClassFields Map.empty "__purust_out" fnReuse bound Set.empty body
         inlineAttr = if not isSelfRecursive && exprSizeWithin 60 body then "#[inline]\n" else ""
@@ -581,9 +576,7 @@ emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesM
         Just nm | Set.member nm curReuse.borrowedStrVars -> outExpr <> ".push_str(" <> nm <> ");"
         Just nm | Set.member nm curReuse.stackStrVars -> outExpr <> ".push_str(" <> nm <> ".as_str());"
         Just nm | not (Map.member nm curReuse.unboxedVars) && not (Map.member nm curReuse.packedStr7Vars) && not (Set.member nm curReuse.stackStrAccParams) && map unwrapType (Map.lookup nm curBound) == Just String -> outExpr <> ".push_str(" <> nm <> ".as_str());"
-        _ ->
-          let sCode = boxTo String curReuse curBound curAlive expr
-          in "{ let __si_s: purust_core::PursString = " <> sCode <> "; " <> outExpr <> ".push_str(__si_s.as_str()); }"
+        _ -> fromMaybe ("{ let __si_s: purust_core::PursString = " <> boxTo String curReuse curBound curAlive expr <> "; " <> outExpr <> ".push_str(__si_s.as_str()); }") (tryEmitBorrowedArrayStrPush (\r b a t e -> boxTo t r b a e) valueEnums currentMod aritiesMap globalClassFields outExpr curReuse curBound curAlive expr)
 
   -- | Recognize a single self-recursive TCO worker `w(p0..acc..pn)` whose
   -- | `String` accumulator `acc` is only appended to on the right and returned

@@ -147,7 +147,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
 
                    -- Inner function definition
                    fnName = sanitizeIdent n <> "_impl"
-                   genBor = selectBorrowedCaps valueEnums currentMod reuseContext bound (Set.fromFoldable (Array.fromFoldable (map _.source viewCandidate) <> map _.paramName roDenseMaps)) capturedArr [ innerExpr ]
+                   genBor = selectBorrowedCaps valueEnums currentMod reuseContext bound (Set.fromFoldable (map _.paramName roDenseMaps)) capturedArr [ innerExpr ]
                    isGenBor c = Set.member c genBor.refCaps || Set.member c genBor.rcCaps || Set.member c genBor.funcCaps
                    isBorrowedUnboxedCap = case _ of
                      UnboxedMaybeRef -> true

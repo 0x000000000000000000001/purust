@@ -23,8 +23,9 @@ import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
-import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex, matchBceNoOverflowAdd)
+import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex, matchBceNoOverflowAdd, refineSliceBceForCond)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
+import Purust.CodeGen.Expr.BitPatternOpt (tryEmitBceAll8GeCmp, tryEmitBceU32LeLoad, tryEmitSplit16MulAdd)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
@@ -309,12 +310,14 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
         idxExprCode _ = idxExprCodeWith alive
     in case op of
       OpIntNum OpAdd ->
-        case reuseContext.sliceBce >>= \bce -> matchBceNoOverflowAdd int32s bce a b of
-          Just fastAdd -> fastAdd
-          Nothing ->
-            if hasInt32 && (isNative32 a || isNative32 b)
-            then "((" <> emitI32 aliveForA a <> ").wrapping_add(" <> emitI32 alive b <> ") as i64)"
-            else "(((" <> aStrInt unit <> ") as i32).wrapping_add((" <> bStrInt unit <> ") as i32) as i64)"
+        case tryEmitSplit16MulAdd ctx int32s a b of
+          Just mulFold -> mulFold
+          Nothing -> case reuseContext.sliceBce >>= \bce -> matchBceNoOverflowAdd int32s bce a b of
+            Just fastAdd -> fastAdd
+            Nothing ->
+              if hasInt32 && (isNative32 a || isNative32 b)
+              then "((" <> emitI32 aliveForA a <> ").wrapping_add(" <> emitI32 alive b <> ") as i64)"
+              else "(((" <> aStrInt unit <> ") as i32).wrapping_add((" <> bStrInt unit <> ") as i32) as i64)"
       OpIntNum OpSubtract ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_sub(" <> emitI32 alive b <> ") as i64)"
@@ -354,9 +357,12 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
         then "(((" <> emitI32 aliveForA a <> ") & (" <> emitI32 alive b <> ")) as i64)"
         else "((((" <> aStrInt unit <> ") as i32) & ((" <> bStrInt unit <> ") as i32)) as i64)"
       OpIntBitOr ->
-        if hasInt32 && (isNative32 a || isNative32 b)
-        then "(((" <> emitI32 aliveForA a <> ") | (" <> emitI32 alive b <> ")) as i64)"
-        else "((((" <> aStrInt unit <> ") as i32) | ((" <> bStrInt unit <> ") as i32)) as i64)"
+        case tryEmitBceU32LeLoad ctx int32s a b of
+          Just u32Load -> u32Load
+          Nothing ->
+            if hasInt32 && (isNative32 a || isNative32 b)
+            then "(((" <> emitI32 aliveForA a <> ") | (" <> emitI32 alive b <> ")) as i64)"
+            else "((((" <> aStrInt unit <> ") as i32) | ((" <> bStrInt unit <> ") as i32)) as i64)"
       OpIntBitXor ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") ^ (" <> emitI32 alive b <> ")) as i64)"
@@ -415,28 +421,31 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false sArg
                       ty = inferTypeExpr currentMod aritiesMap globalClassFields bound sArg
                   in pfx <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod String ty raw <> ").is_empty()"
-        in if isPureIdenticalExpr a b then reflexiveOrdResult ordOp
-           else case ordOp, strLenArg a, isZeroInt b, isZeroInt a, strLenArg b of
-          OpEq, Just sArg, true, _, _ -> emitEmptyCheck false sArg
-          OpEq, _, _, true, Just sArg -> emitEmptyCheck false sArg
-          OpLte, Just sArg, true, _, _ -> emitEmptyCheck false sArg
-          OpGte, _, _, true, Just sArg -> emitEmptyCheck false sArg
-          OpNotEq, Just sArg, true, _, _ -> emitEmptyCheck true sArg
-          OpNotEq, _, _, true, Just sArg -> emitEmptyCheck true sArg
-          OpGt, Just sArg, true, _, _ -> emitEmptyCheck true sArg
-          OpLt, _, _, true, Just sArg -> emitEmptyCheck true sArg
-          OpEq, _, _, _, _ -> case modZeroArg a, isZeroInt b, isZeroInt a, modZeroArg b of
-            Just m, true, _, _ -> emitModZeroCheck "==" m.lhs m.k
-            _, _, true, Just m -> emitModZeroCheck "==" m.lhs m.k
-            _, _, _, _ -> intOrdCode "=="
-          OpNotEq, _, _, _, _ -> case modZeroArg a, isZeroInt b, isZeroInt a, modZeroArg b of
-            Just m, true, _, _ -> emitModZeroCheck "!=" m.lhs m.k
-            _, _, true, Just m -> emitModZeroCheck "!=" m.lhs m.k
-            _, _, _, _ -> intOrdCode "!="
-          OpGt, _, _, _, _ -> intOrdCode ">"
-          OpGte, _, _, _, _ -> intOrdCode ">="
-          OpLt, _, _, _, _ -> intOrdCode "<"
-          OpLte, _, _, _, _ -> intOrdCode "<="
+            swarMb = tryEmitBceAll8GeCmp ctx int32s ordOp a b
+        in case swarMb of
+          Just swarCmp -> swarCmp
+          Nothing | isPureIdenticalExpr a b -> reflexiveOrdResult ordOp
+          Nothing -> case ordOp, strLenArg a, isZeroInt b, isZeroInt a, strLenArg b of
+            OpEq, Just sArg, true, _, _ -> emitEmptyCheck false sArg
+            OpEq, _, _, true, Just sArg -> emitEmptyCheck false sArg
+            OpLte, Just sArg, true, _, _ -> emitEmptyCheck false sArg
+            OpGte, _, _, true, Just sArg -> emitEmptyCheck false sArg
+            OpNotEq, Just sArg, true, _, _ -> emitEmptyCheck true sArg
+            OpNotEq, _, _, true, Just sArg -> emitEmptyCheck true sArg
+            OpGt, Just sArg, true, _, _ -> emitEmptyCheck true sArg
+            OpLt, _, _, true, Just sArg -> emitEmptyCheck true sArg
+            OpEq, _, _, _, _ -> case modZeroArg a, isZeroInt b, isZeroInt a, modZeroArg b of
+              Just m, true, _, _ -> emitModZeroCheck "==" m.lhs m.k
+              _, _, true, Just m -> emitModZeroCheck "==" m.lhs m.k
+              _, _, _, _ -> intOrdCode "=="
+            OpNotEq, _, _, _, _ -> case modZeroArg a, isZeroInt b, isZeroInt a, modZeroArg b of
+              Just m, true, _, _ -> emitModZeroCheck "!=" m.lhs m.k
+              _, _, true, Just m -> emitModZeroCheck "!=" m.lhs m.k
+              _, _, _, _ -> intOrdCode "!="
+            OpGt, _, _, _, _ -> intOrdCode ">"
+            OpGte, _, _, _, _ -> intOrdCode ">="
+            OpLt, _, _, _, _ -> intOrdCode "<"
+            OpLte, _, _, _, _ -> intOrdCode "<="
       OpNumberOrd OpEq -> "(" <> aStrNum unit <> " == " <> bStrNum unit <> ")"
       OpNumberOrd OpNotEq -> "(" <> aStrNum unit <> " != " <> bStrNum unit <> ")"
       OpNumberOrd OpGt -> "(" <> aStrNum unit <> " > " <> bStrNum unit <> ")"
@@ -566,8 +575,20 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
       OpBooleanOrd OpGte -> "(" <> aStrBool unit <> " >= " <> bStrBool unit <> ")"
       OpBooleanOrd OpLt -> "(" <> aStrBool unit <> " < " <> bStrBool unit <> ")"
       OpBooleanOrd OpLte -> "(" <> aStrBool unit <> " <= " <> bStrBool unit <> ")"
-      OpBooleanAnd -> "(" <> aStrBool unit <> " && " <> bStrBool unit <> ")"
-      OpBooleanOr -> "(" <> aStrBool unit <> " || " <> bStrBool unit <> ")"
+      OpBooleanAnd ->
+        case reuseContext.sliceBce of
+          Nothing -> "(" <> aStrBool unit <> " && " <> bStrBool unit <> ")"
+          Just bce ->
+            let bCtx = reuseContext { sliceBce = Just (refineSliceBceForCond false a bce) }
+                bRefined = scalarOperand alive Boolean b bTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity bCtx bLoop aritiesMap globalClassFields bound alive false b)
+            in "(" <> aStrBool unit <> " && " <> bRefined <> ")"
+      OpBooleanOr ->
+        case reuseContext.sliceBce of
+          Nothing -> "(" <> aStrBool unit <> " || " <> bStrBool unit <> ")"
+          Just bce ->
+            let bCtx = reuseContext { sliceBce = Just (refineSliceBceForCond true a bce) }
+                bRefined = scalarOperand alive Boolean b bTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity bCtx bLoop aritiesMap globalClassFields bound alive false b)
+            in "(" <> aStrBool unit <> " || " <> bRefined <> ")"
       OpArrayIndex ->
         let idxCode = idxExprCode unit
             bceIdx nm = reuseContext.sliceBce >>= \bce -> emitBceUsizeIndex int32s bce nm b

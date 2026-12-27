@@ -743,7 +743,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                    , arity: Array.length b.it.params
                    , captures: b.it.captures
                    , borrowedRefCaps: Set.empty
-                   , borrowedRefParams: inferSTWorkerBorrowedRefParams valueEnums currentMod existingSpecs (map _.paramIdx mbAdt) b
+                   , borrowedRefParams: inferSTWorkerBorrowedRefParams valueEnums currentMod directEffFns existingSpecs (map _.paramIdx mbAdt) b
                    , stParams: b.stParams
                    , borrowedAdtParam: mbAdt
                    , retKind: fromMaybe STRetBoxed (Map.lookup b.ch.name finalRetMap)

@@ -24,6 +24,7 @@ import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, stripEffectLa
 import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
 import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, pureExprMayThrowWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
 import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUsesInEff, canScalarizeLocalIntRef, canScalarizeLocalScalarRef, canScalarizeLocalValRef)
+import Purust.CodeGen.Loop.SliceBceAnalysis (updateSliceBceForEffectBind)
 import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect, emitLocalValRefRead, emitLocalValRefWrite)
 import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowedFieldCall, emitSTArrayPeekCall, emitScalarRefReadExpr, stArrayElemType, stArrayPeekTypedSuffix)
 import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup, matchBorrowedFrozenSTArr)
@@ -689,9 +690,10 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               bodyContinues = continuesLoop currentMod newMbLoop effBody
               bodyExecutesInline = inEffectBlock && (bodyContinues || executesInEffectBlockWith reuseContext currentMod effBody)
               bodyReuse0 = shadowReuseVars [ name ] reuseContext
+              bodyReuse1 = bodyReuse0 { sliceBce = reuseContext.sliceBce >>= updateSliceBceForEffectBind currentMod name realVal }
               bodyReuse = case polyEffPayloadTy of
-                Just pTy -> bodyReuse0 { knownValPayloadTys = Map.insert name pTy bodyReuse0.knownValPayloadTys }
-                Nothing -> bodyReuse0
+                Just pTy -> bodyReuse1 { knownValPayloadTys = Map.insert name pTy bodyReuse1.knownValPayloadTys }
+                Nothing -> bodyReuse1
               rawBodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
               bodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBodyCode else evalEffectCode rawBodyCode
             in

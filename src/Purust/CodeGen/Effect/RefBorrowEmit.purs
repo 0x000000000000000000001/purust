@@ -9,6 +9,7 @@ module Purust.CodeGen.Effect.RefBorrowEmit
   , emitScalarRefReadExpr
   , emitDiscardedScalarRefWriteExpr
   , emitBorrowLastDirectCall
+  , borrowDirectEffArg
   ) where
 
 import Prelude
@@ -19,6 +20,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
@@ -317,8 +319,12 @@ emitBorrowLastDirectCall
   -> { target :: String, paramTypes :: Maybe (Array ExprType), borrowLast :: Boolean, hoistedCell :: Maybe String }
   -> Array NeutralExpr
   -> String
-emitBorrowLastDirectCall emitExpr renames valueEnums currentMod allZeroArity reuseContext boxCtx aritiesMap globalClassFields bound alive nowFn argsArr =
-  let argsFree = map freeVariables argsArr
+emitBorrowLastDirectCall emitExpr renames valueEnums currentMod allZeroArity reuseContext boxCtx aritiesMap globalClassFields bound alive rawNowFn argsArr =
+  let nowFn = case String.stripSuffix (Pattern "Data_Array_ST_push_ref_now") rawNowFn.target, argsArr of
+        Just pfx, [ valArg, _ ] | unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound valArg) == Int ->
+          rawNowFn { target = pfx <> "Data_Array_ST_push_int_ref_now", paramTypes = Just [ Int, Any ] }
+        _, _ -> rawNowFn
+      argsFree = map freeVariables argsArr
       lastIdx = Array.length argsArr - 1
       emitValArg i arg =
         let subsequent = Array.drop (i + 1) argsFree
@@ -352,3 +358,15 @@ emitBorrowLastDirectCall emitExpr renames valueEnums currentMod allZeroArity reu
            Just blk -> if Array.null initBinds then blk else "{ " <> String.joinWith "" initBinds <> blk <> " }"
            Nothing -> fallbackCall
        _, _ -> fallbackCall
+
+-- | Format an argument passed to a `&crate::UnknownType` slot of a direct-effect
+-- | `_rb` companion without cloning direct `Value` locals.
+borrowDirectEffArg :: ValueEnums -> String -> ReuseContext -> Map String ExprType -> NeutralExpr -> (Unit -> String) -> String
+borrowDirectEffArg valueEnums currentMod boxCtx bound arg emitOwned =
+  case localVarName arg of
+    Just nm | Set.member nm boxCtx.borrowedRefValVars -> nm
+    Just nm
+      | isDirectValueLocal boxCtx nm
+      , codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
+        "&" <> nm
+    _ -> "&(" <> emitOwned unit <> ")"

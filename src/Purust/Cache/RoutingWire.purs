@@ -185,6 +185,7 @@ writeStringIntoSpec w s = do
   writeStr w s.fnPath
   writeBool w s.isPublic
   writeMaybe w (\w' st -> writeSet w' writeVarInt st) s.strBorrow
+  writeSet w writeVarInt s.valBorrow
   writeArray w writeVarInt s.asciiIdxs
 
 readStringIntoSpec :: BinReader -> Effect StringIntoSpec
@@ -193,8 +194,9 @@ readStringIntoSpec r = do
   fnPath <- readStr r
   isPublic <- readBool r
   strBorrow <- readMaybe r (\r' -> readSet r' readVarInt)
+  valBorrow <- readSet r readVarInt
   asciiIdxs <- readArray r readVarInt
-  pure { arity, fnPath, isPublic, adtBorrow: Nothing, strBorrow, asciiIdxs }
+  pure { arity, fnPath, isPublic, adtBorrow: Nothing, strBorrow, valBorrow, asciiIdxs }
 
 writeStringIntoFns :: BinWriter -> Map String StringIntoSpec -> Effect Unit
 writeStringIntoFns w = writeMap w writeStr writeStringIntoSpec
@@ -208,6 +210,7 @@ writeStrBuilderWorkerSpec w s = do
   writeVarInt w s.arity
   writeVarInt w s.sbParamIdx
   writeArray w writeSTWorkerParam s.otherStParams
+  writeSet w writeVarInt s.borrowedRefParams
   writeBool w s.discardsRet
 
 readStrBuilderWorkerSpec :: BinReader -> Effect StrBuilderWorkerSpec
@@ -216,8 +219,9 @@ readStrBuilderWorkerSpec r = do
   arity <- readVarInt r
   sbParamIdx <- readVarInt r
   otherStParams <- readArray r readSTWorkerParam
+  borrowedRefParams <- readSet r readVarInt
   discardsRet <- readBool r
-  pure { workerName, arity, sbParamIdx, otherStParams, borrowedAdtParam: Nothing, borrowedRefParams: Set.empty, captures: [], discardsRet }
+  pure { workerName, arity, sbParamIdx, otherStParams, borrowedAdtParam: Nothing, borrowedRefParams, captures: [], discardsRet }
 
 writeStrBuilderWorkers :: BinWriter -> Map String StrBuilderWorkerSpec -> Effect Unit
 writeStrBuilderWorkers w = writeMap w writeStr writeStrBuilderWorkerSpec

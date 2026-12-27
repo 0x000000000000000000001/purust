@@ -71,6 +71,41 @@ stArrayFfiOpsSource =
   "    crate::mk_int(len as i64)\n" <>
   "}\n" <>
   "#[inline]\n" <>
+  "pub fn Data_Array_ST_push_int_ref_now(n: i64, array: &crate::UnknownType) -> crate::UnknownType {\n" <>
+  "    let mut buf = purust_st_array(array).lock();\n" <>
+  "    let len = match &mut *buf {\n" <>
+  "        PurustSTBuf::Int32s(v) => {\n" <>
+  "            if let Ok(n32) = i32::try_from(n) { v.push(n32); v.len() }\n" <>
+  "            else { let p = buf.promote_i32_to_i64(); p.push(n); p.len() }\n" <>
+  "        }\n" <>
+  "        PurustSTBuf::Bytes(v) => {\n" <>
+  "            if (0..=255).contains(&n) { v.push(n as u8); v.len() }\n" <>
+  "            else if let Ok(n32) = i32::try_from(n) { let p = buf.promote_bytes_to_i32(); p.push(n32); p.len() }\n" <>
+  "            else { let p = buf.promote_bytes_to_i64(); p.push(n); p.len() }\n" <>
+  "        }\n" <>
+  "        PurustSTBuf::Empty => {\n" <>
+  "            *buf = if (0..=255).contains(&n) { PurustSTBuf::Bytes(vec![n as u8]) }\n" <>
+  "                else if let Ok(n32) = i32::try_from(n) { PurustSTBuf::Int32s(vec![n32]) }\n" <>
+  "                else { PurustSTBuf::Ints(vec![n]) };\n" <>
+  "            1\n" <>
+  "        }\n" <>
+  "        PurustSTBuf::Ints(v) => { v.push(n); v.len() }\n" <>
+  "        PurustSTBuf::SharedInt32s(_) => {\n" <>
+  "            if let Ok(n32) = i32::try_from(n) { let v = buf.materialize_owned_int32s(); v.push(n32); v.len() }\n" <>
+  "            else { let p = buf.promote_i32_to_i64(); p.push(n); p.len() }\n" <>
+  "        }\n" <>
+  "        PurustSTBuf::SharedBytes(_) => {\n" <>
+  "            if (0..=255).contains(&n) { let v = buf.materialize_owned_bytes(); v.push(n as u8); v.len() }\n" <>
+  "            else if let Ok(n32) = i32::try_from(n) { let p = buf.promote_bytes_to_i32(); p.push(n32); p.len() }\n" <>
+  "            else { let p = buf.promote_bytes_to_i64(); p.push(n); p.len() }\n" <>
+  "        }\n" <>
+  "        PurustSTBuf::SharedInts(_) => { let v = buf.materialize_owned_ints(); v.push(n); v.len() }\n" <>
+  "        PurustSTBuf::Boxed(v) => { v.push(crate::mk_int(n)); v.len() }\n" <>
+  "        _ => { let b = buf.to_boxed(); b.push(crate::mk_int(n)); b.len() }\n" <>
+  "    };\n" <>
+  "    crate::mk_int(len as i64)\n" <>
+  "}\n" <>
+  "#[inline]\n" <>
   "pub fn Data_Array_ST_push_now(value: crate::UnknownType, array: crate::UnknownType) -> crate::UnknownType {\n" <>
   "    Data_Array_ST_push_ref_now(value, &array)\n" <>
   "}\n" <>
@@ -380,6 +415,10 @@ stArrayFfiOpsSource =
   "    pub(crate) len: usize,\n" <>
   "}\n\n" <>
   "impl<'a> PurustSTByteGuard<'a> {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn as_bytes_mut_slice(&mut self) -> Option<&mut [u8]> {\n" <>
+  "        if !self.ptr.is_null() { Some(unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }) } else { None }\n" <>
+  "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn len(&self) -> usize {\n" <>
   "        if !self.ptr.is_null() { self.len } else { self.buf.len() }\n" <>

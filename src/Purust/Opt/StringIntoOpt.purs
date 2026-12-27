@@ -23,6 +23,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.Ir.Core (exprSizeWithin, inferTypeExpr)
+import Purust.CodeGen.Loop.EffBorrow (inferPureValBorrowParams)
 import Purust.CodeGen.ReuseContextOps (shadowReuseVars)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, OptStringIntoSpec, ReuseContext, StringIntoSpec, UnboxedRetKind(..))
@@ -61,8 +62,9 @@ computeModuleExportedStringInto valueEnums globalArities modBor modRcPbor (Modul
                || not (Array.all (\ty -> isSimpleCrossStringIntoRepr (codegenExprTypeWithValueEnums valueEnums modNameStr true ty)) argTypes)
             then Nothing
             else case extractAbsParams (Array.length argTypes) innerExpr of
-              Just (Tuple _ body) | not (isEffectNode body) && hasStringBuildExpr modNameStr body ->
-                Just (Tuple identName { arity: Array.length argTypes, fnPath: "Purs_" <> modNameStr <> "::" <> identName <> "__into", isPublic: true, adtBorrow: Nothing, strBorrow: Nothing, asciiIdxs: [] })
+              Just (Tuple params body) | not (isEffectNode body) && hasStringBuildExpr modNameStr body ->
+                let valBorrow = inferPureValBorrowParams valueEnums modNameStr identName params argTypes body
+                in Just (Tuple identName { arity: Array.length argTypes, fnPath: "Purs_" <> modNameStr <> "::" <> identName <> "__into", isPublic: true, adtBorrow: Nothing, strBorrow: Nothing, valBorrow, asciiIdxs: [] })
               _ -> Nothing
        ) g.bindings
      ) backendMod.bindings

@@ -29,12 +29,13 @@ pursStringRuntimeSource =
   "pub struct PursStrBuf {\n" <>
   "    pub data: String,\n" <>
   "    flags: std::sync::atomic::AtomicU8,\n" <>
+  "    cu_len_total: std::sync::atomic::AtomicUsize,\n" <>
   "    cu_index: std::sync::OnceLock<Box<[u32]>>,\n" <>
   "}\n" <>
   "impl PursStrBuf {\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn from_string(data: String) -> Self {\n" <>
-  "        Self { data, flags: std::sync::atomic::AtomicU8::new(0), cu_index: std::sync::OnceLock::new() }\n" <>
+  "        Self { data, flags: std::sync::atomic::AtomicU8::new(0), cu_len_total: std::sync::atomic::AtomicUsize::new(usize::MAX), cu_index: std::sync::OnceLock::new() }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn flags(&self) -> u8 {\n" <>
@@ -45,7 +46,16 @@ pursStringRuntimeSource =
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn compute_flags(&self) -> u8 {\n" <>
-  "        let f = if self.data.is_ascii() { 1 } else if str_is_unshifted_utf8(&self.data) { 2 } else { 3 };\n" <>
+  "        let bytes = self.data.as_bytes();\n" <>
+  "        let mut max_b = 0u8;\n" <>
+  "        let mut chunks = bytes.chunks_exact(16);\n" <>
+  "        for chunk in &mut chunks {\n" <>
+  "            let mut m = 0u8;\n" <>
+  "            for &b in chunk { if b > m { m = b; } }\n" <>
+  "            if m > max_b { max_b = m; }\n" <>
+  "        }\n" <>
+  "        for &b in chunks.remainder() { if b > max_b { max_b = b; } }\n" <>
+  "        let f = if max_b < 0x80 { 1 } else if max_b < 0xee { 2 } else { 3 };\n" <>
   "        self.flags.store(f, std::sync::atomic::Ordering::Relaxed);\n" <>
   "        f\n" <>
   "    }\n" <>
@@ -85,10 +95,17 @@ pursStringRuntimeSource =
   "        }\n" <>
   "        base as usize + c\n" <>
   "    }\n" <>
-  "    #[inline]\n" <>
+    "    #[inline]\n" <>
   "    pub fn cu_len_range(&self, start: usize, end: usize) -> i64 {\n" <>
   "        let byte_len = end - start;\n" <>
   "        if byte_len < 128 { return str_cu_length(unsafe { self.data.get_unchecked(start..end) }); }\n" <>
+  "        if start == 0 && end == self.data.len() {\n" <>
+  "            let cached = self.cu_len_total.load(std::sync::atomic::Ordering::Relaxed);\n" <>
+  "            if cached != usize::MAX { return cached as i64; }\n" <>
+  "            let cu = if let Some(table) = self.cu_index.get() { byte_len - table[table.len() - 1] as usize } else { str_cu_length(&self.data) as usize };\n" <>
+  "            self.cu_len_total.store(cu, std::sync::atomic::Ordering::Relaxed);\n" <>
+  "            return cu as i64;\n" <>
+  "        }\n" <>
   "        (byte_len - (self.cont_before(end) - self.cont_before(start))) as i64\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
@@ -261,7 +278,7 @@ pursStringRuntimeSource =
   "    pub fn from_ascii_owned(s: String) -> Self {\n" <>
   "        let len = s.len();\n" <>
   "        if len <= PURS_STR_INLINE_CAP { return Self::from_inline_bytes(s.as_bytes(), true); }\n" <>
-  "        let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(1), cu_index: std::sync::OnceLock::new() });\n" <>
+  "        let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(1), cu_len_total: std::sync::atomic::AtomicUsize::new(len), cu_index: std::sync::OnceLock::new() });\n" <>
   "        if len <= PURS_STR_MAX_SLICE_LEN {\n" <>
   "            Self::from_rc_slice(buf, 0, len as u32)\n" <>
   "        } else {\n" <>
@@ -291,7 +308,7 @@ pursStringRuntimeSource =
   "        }\n" <>
   "        let flag = if s.is_ascii() { 1u8 } else if str_is_unshifted_utf8(&s) { 2u8 } else { 0u8 };\n" <>
   "        if flag != 0 {\n" <>
-  "            let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_index: std::sync::OnceLock::new() });\n" <>
+  "            let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_len_total: std::sync::atomic::AtomicUsize::new(if flag == 1 { len } else { usize::MAX }), cu_index: std::sync::OnceLock::new() });\n" <>
   "            return if len <= PURS_STR_MAX_SLICE_LEN { Self::from_rc_slice(buf, 0, len as u32) } else { Self::from_rc_large(buf) };\n" <>
   "        }\n" <>
   "        Self::from_std_string(purust_string_from_utf8(&s))\n" <>
@@ -311,7 +328,7 @@ pursStringRuntimeSource =
   "            for (i, &u) in units.iter().enumerate() { if u >= 0x80 { return Self::from_std_string(purust_string_from_utf16(units)); } raw[i] = u as u8; }\n" <>
   "            raw[15] = (len as u8) | 0x40; return Self { raw, _marker: std::marker::PhantomData }; }\n" <>
   "        let s = purust_string_from_utf16(units); let byte_len = s.len(); let flag = if byte_len == len { 1u8 } else { 0u8 };\n" <>
-  "        let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_index: std::sync::OnceLock::new() });\n" <>
+  "        let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_len_total: std::sync::atomic::AtomicUsize::new(len), cu_index: std::sync::OnceLock::new() });\n" <>
   "        if byte_len <= PURS_STR_MAX_SLICE_LEN { Self::from_rc_slice(buf, 0, byte_len as u32) } else { Self::from_rc_large(buf) } }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn from_char(c: char) -> Self {\n" <>
@@ -684,6 +701,7 @@ pursStringRuntimeSource =
   "                        buf.flags.store(3, std::sync::atomic::Ordering::Relaxed);\n" <>
   "                    }\n" <>
   "                    buf.cu_index.take();\n" <>
+  "                    buf.cu_len_total.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);\n" <>
   "                    buf.data.push_str(rhs);\n" <>
   "                    return Self::from_rc_slice(rc, 0, new_len as u32);\n" <>
   "                }\n" <>
@@ -741,6 +759,7 @@ pursStringRuntimeSource =
   "                if buf.data.len() == lhs_len {\n" <>
   "                    buf.flags.store(0, std::sync::atomic::Ordering::Relaxed);\n" <>
   "                    buf.cu_index.take();\n" <>
+  "                    buf.cu_len_total.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);\n" <>
   "                    f(&mut buf.data);\n" <>
   "                    let new_len = buf.data.len();\n" <>
   "                    return if new_len <= PURS_STR_MAX_SLICE_LEN {\n" <>

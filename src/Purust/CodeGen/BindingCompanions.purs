@@ -17,7 +17,7 @@ import Data.Set as Set
 import Data.Map (Map)
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Purust.CodeGen.Types (ArrayPushTarget(..), DirectEffFnInfo, LinearLoopMapKind(..), ReuseContext, EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
 import Purust.Opt.LoopVecOpt (exprCallsCharAt)
 import Purust.CodeGen.TypeRepr (stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, sanitizeIdent, unboxedRetRustType)
@@ -26,7 +26,8 @@ import Purust.CodeGen.Ir.Analysis (varyingLoopParams, expandSmallDirectEffCalls,
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs)
 import Purust.CodeGen.Array.Analysis (wrapHoistedLoopArraySlices)
-import Purust.CodeGen.Array.STWorkerHelpers (wrapSTWorkerLockBlockWithByte)
+import Purust.CodeGen.Array.STByteSafe (closedCellUsesSTWorkerOn)
+import Purust.CodeGen.Array.STWorkerHelpers (wrapSTWorkerLockBlockWithModes)
 import Purust.CodeGen.Loop.Analysis (wrapClosedLoopCellWithSelfParams)
 import Purust.CodeGen.Effect.Emit (emitSTCountedLoop)
 import Purust.Opt.STStringBuilder (emitSTStringBuilderWorkerCompanion)
@@ -133,11 +134,28 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
             else Nothing
           hasSelfTail = isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effBody
           effInlineAttr = if not isSelfRecursive && exprSizeWithin 45 effBody then "#[inline]\n" else ""
+          hasRb = not (Set.isEmpty effInfo.borrowedRefParams)
+          rbPCode = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
+            let p = sanitizeIdent pName
+            in if Set.member i effInfo.borrowedRefParams then p <> ": &'__rb crate::UnknownType"
+               else (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+          ) paramPairs
+          rbParamNames = Set.fromFoldable $ Array.catMaybes (Array.mapWithIndex (\i p ->
+            if Set.member i effInfo.borrowedRefParams then Just (sanitizeIdent p) else Nothing
+          ) deduped)
+          rbReuse = fnReuseContext { borrowedRefValVars = Set.union rbParamNames fnReuseContext.borrowedRefValVars }
+          rbWrapParams = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple _ ty) ->
+            "__rb_w_" <> show i <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+          ) paramPairs
+          rbWrapCallArgs = String.joinWith ", " $ Array.mapWithIndex (\i _ ->
+            if Set.member i effInfo.borrowedRefParams then "&__rb_w_" <> show i else "__rb_w_" <> show i
+          ) paramPairs
           sbCompStr = emitSTStringBuilderWorkerCompanion emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext mergedArities globalClassFields bound identName deduped paramPairs rawEffBody
       in sbCompStr <> case Map.lookup identName reuseContext.stWorkerSpecs of
         Just stSpec ->
-          let emitStVariant wName stParamsEff =
+          let emitStVariant isPub wName stParamsEff =
                 let stParamMap = Map.fromFoldable (map (\sp -> Tuple sp.paramIdx sp) stParamsEff)
+                    arrStPfx = if modNameStr == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
                     stLtParts = [ "'__st" ]
                       <> (if isJust stSpec.borrowedAdtParam then [ "'__fa" ] else [])
                       <> (if not (Set.isEmpty stSpec.borrowedRefParams) then [ "'__rb" ] else [])
@@ -145,7 +163,9 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                     stPCode = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
                       let p = sanitizeIdent pName
                       in case Map.lookup i stParamMap of
-                        Just sp -> "mut __purust_starr_vec_" <> p <> ": " <> stArrParamRustType "'__st" sp.elemKind sp.readOnly
+                        Just sp ->
+                          let stTy = if sp.elemKind == STArrByteGuard then arrStPfx <> "PurustSTByteGuard<'__st>" else stArrParamRustType "'__st" sp.elemKind sp.readOnly
+                          in "mut __purust_starr_vec_" <> p <> ": " <> stTy
                         Nothing -> case stSpec.borrowedAdtParam of
                           Just ab | i == ab.paramIdx -> "mut " <> p <> ": &'__fa " <> ab.innerAdt
                           _ ->
@@ -193,35 +213,53 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                       if effInlineAttr /= "" then effInlineAttr
                       else if exprSizeWithin 260 effBody && not (String.contains (Pattern (wName <> "(")) stBodyStr) then "#[inline]\n"
                       else ""
-                in stWorkerInline <> "pub fn " <> wName <> stLtDecl <> "(" <> stPCode <> ") -> " <> stRetRust <> " {\n    " <> stBodyStr <> "\n}\n\n"
+                in stWorkerInline <> (if isPub then "pub " else "") <> "fn " <> wName <> stLtDecl <> "(" <> stPCode <> ") -> " <> stRetRust <> " {\n    " <> stBodyStr <> "\n}\n\n"
               byteStParams = map (\sp -> if sp.elemKind == STArrInt then sp { elemKind = STArrByte } else sp) stSpec.stParams
-              byteWorkerStr = if stSpec.hasByteWorker then emitStVariant (stSpec.workerName <> "b") byteStParams else ""
-              fallbackBodyStr =
+              byteWorkerStr = if stSpec.hasByteWorker then emitStVariant true (stSpec.workerName <> "b") byteStParams else ""
+              hasByteGuardWorker = not stSpec.hasByteWorker && not isSelfRecursive && exprSizeWithin 260 effBody && case stSpec.stParams of
+                [ sp ] -> sp.elemKind == STArrInt && not sp.readOnly
+                  && maybe false (\pNm -> not (closedCellUsesSTWorkerOn modNameStr fnReuseContext.stWorkerSpecs pNm [ effBody ])) (Array.index deduped sp.paramIdx)
+                _ -> false
+              guardStParams = map (\sp -> if sp.elemKind == STArrInt then sp { elemKind = STArrByteGuard } else sp) stSpec.stParams
+              guardWorkerStr = if hasByteGuardWorker then emitStVariant false (stSpec.workerName <> "g") guardStParams else ""
+              emitFallbackWith r =
                 if hasSelfTail then
-                  let raw = emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext effMbLoop mergedArities globalClassFields bound Set.empty true effBody
+                  let raw = emitExpr renames valueEnums modNameStr allZeroArity r effMbLoop mergedArities globalClassFields bound Set.empty true effBody
                   in tcoLoopHead identName raw <> "\n        break " <> raw <> ";\n    }"
                 else
                   let nonTailLoop = map (\l -> l { tco = false }) effMbLoop
-                  in emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext nonTailLoop mergedArities globalClassFields bound Set.empty true effBody
-              wrapperParamArgs = Array.mapWithIndex (\i p ->
+                  in emitExpr renames valueEnums modNameStr allZeroArity r nonTailLoop mergedArities globalClassFields bound Set.empty true effBody
+              stIdxSet = Set.fromFoldable (map _.paramIdx stSpec.stParams)
+              wrapperParamArgs isRb = Array.mapWithIndex (\i p ->
                 let ps = sanitizeIdent p
-                in case stSpec.borrowedAdtParam of
-                  Just ab | i == ab.paramIdx -> ps <> ".as_ref()"
-                  _ -> if Set.member i stSpec.borrowedRefParams then "&" <> ps else ps
+                in if Set.member i stIdxSet then ps
+                   else case stSpec.borrowedAdtParam of
+                     Just ab | i == ab.paramIdx -> ps <> ".as_ref()"
+                     _ ->
+                       if Set.member i stSpec.borrowedRefParams then
+                         if isRb && Set.member i effInfo.borrowedRefParams then ps else "&" <> ps
+                       else if isRb && Set.member i effInfo.borrowedRefParams then "(*" <> ps <> ").clone()"
+                       else ps
               ) deduped
-              wrappedEffBody = wrapSTWorkerLockBlockWithByte fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr stSpec.workerName stSpec.hasByteWorker stSpec.retKind [] wrapperParamArgs stSpec.stParams fallbackBodyStr
-          in emitStVariant stSpec.workerName stSpec.stParams <> byteWorkerStr
-             <> effInlineAttr <> "pub fn " <> effInfo.effName <> "(" <> pCode <> ") -> crate::UnknownType {\n    " <> wrappedEffBody <> "\n}\n\n"
+              effCompFns =
+                if hasRb then
+                  let wrappedRb = wrapSTWorkerLockBlockWithModes fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr stSpec.workerName stSpec.hasByteWorker hasByteGuardWorker stSpec.retKind [] (wrapperParamArgs true) stSpec.stParams (emitFallbackWith rbReuse)
+                  in effInlineAttr <> "pub fn " <> effInfo.effName <> "_rb<'__rb>(" <> rbPCode <> ") -> crate::UnknownType {\n    " <> wrappedRb <> "\n}\n\n"
+                     <> "#[inline]\npub fn " <> effInfo.effName <> "(" <> rbWrapParams <> ") -> crate::UnknownType {\n    " <> effInfo.effName <> "_rb(" <> rbWrapCallArgs <> ")\n}\n\n"
+                else
+                  let wrappedEffBody = wrapSTWorkerLockBlockWithModes fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr stSpec.workerName stSpec.hasByteWorker hasByteGuardWorker stSpec.retKind [] (wrapperParamArgs false) stSpec.stParams (emitFallbackWith fnReuseContext)
+                  in effInlineAttr <> "pub fn " <> effInfo.effName <> "(" <> pCode <> ") -> crate::UnknownType {\n    " <> wrappedEffBody <> "\n}\n\n"
+          in emitStVariant true stSpec.workerName stSpec.stParams <> byteWorkerStr <> guardWorkerStr <> effCompFns
         Nothing ->
-          let effBodyStr =
+          let emitEffBodyWith r =
                 if hasSelfTail then
                   let emitLoopBody curReuse _ =
                         let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse effMbLoop mergedArities globalClassFields bound Set.empty true effBody
                         in tcoLoopHead identName raw <> "\n        break " <> raw <> ";\n    }"
-                  in wrapClosedLoopCellWithSelfParams (Just { name: identName, params: map sanitizeIdent deduped }) valueEnums modNameStr fnReuseContext mergedArities globalClassFields bound (Set.fromFoldable (map sanitizeIdent deduped)) effBody emitLoopBody
+                  in wrapClosedLoopCellWithSelfParams (Just { name: identName, params: map sanitizeIdent deduped }) valueEnums modNameStr r mergedArities globalClassFields bound (Set.fromFoldable (map sanitizeIdent deduped)) effBody emitLoopBody
                 else
                   let nonTailLoop = map (\l -> l { tco = false }) effMbLoop
-                  in emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext nonTailLoop mergedArities globalClassFields bound Set.empty true effBody
+                  in emitExpr renames valueEnums modNameStr allZeroArity r nonTailLoop mergedArities globalClassFields bound Set.empty true effBody
               irefCompStr = case effInfo.intRefParam of
                 Just irp | not isSelfRecursive ->
                   case Array.index deduped irp.paramIdx of
@@ -237,7 +275,13 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                       in "#[inline(always)]\nfn " <> effInfo.effName <> "_iref(" <> irefPCode <> ") -> crate::UnknownType {\n    let mut __purust_iref_v: i64 = *__purust_iref_p;\n    let __purust_iref_res = {\n        " <> irefBody <> "\n    };\n    *__purust_iref_p = __purust_iref_v;\n    __purust_iref_res\n}\n\n"
                     Nothing -> ""
                 _ -> ""
-          in irefCompStr <> effInlineAttr <> "pub fn " <> effInfo.effName <> "(" <> pCode <> ") -> crate::UnknownType {\n    " <> effBodyStr <> "\n}\n\n"
+              effCompFns =
+                if hasRb then
+                  effInlineAttr <> "pub fn " <> effInfo.effName <> "_rb<'__rb>(" <> rbPCode <> ") -> crate::UnknownType {\n    " <> emitEffBodyWith rbReuse <> "\n}\n\n"
+                    <> "#[inline]\npub fn " <> effInfo.effName <> "(" <> rbWrapParams <> ") -> crate::UnknownType {\n    " <> effInfo.effName <> "_rb(" <> rbWrapCallArgs <> ")\n}\n\n"
+                else
+                  effInlineAttr <> "pub fn " <> effInfo.effName <> "(" <> pCode <> ") -> crate::UnknownType {\n    " <> emitEffBodyWith fnReuseContext <> "\n}\n\n"
+          in irefCompStr <> effCompFns
     Nothing -> ""
 
 emitTcoRecValCompanion

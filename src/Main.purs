@@ -379,7 +379,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
     ffiDirectEffFns = Map.fromFoldable $ Array.concatMap (\info ->
       map (\d -> Tuple d.name
         { effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn
-        , inlineSpec: Nothing, tailRecSpec: Nothing, intRefParam: Nothing
+        , inlineSpec: Nothing, tailRecSpec: Nothing, intRefParam: Nothing, borrowedRefParams: Set.empty
         }) info.directEffs
     ) ffiDirectInfos
     ffiPborrowFns = Array.foldl (\acc info -> Map.union info.pborrowFns acc) Map.empty ffiDirectInfos

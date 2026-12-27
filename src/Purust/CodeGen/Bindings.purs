@@ -27,7 +27,7 @@ import Purust.CodeGen.Expr.AbsEmit (genAbs, tryEmitAdaptedAbs)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
 import Purust.CodeGen.List.SpineFusion (emitSpineCompanions)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.ListIntrinsics as ListIntrinsics
@@ -80,6 +80,26 @@ codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseC
     let
       renames = options.fieldRenames
       isSelfRecursive = group.recursive && Array.length group.bindings == 1
+      groupNameSet = Set.fromFoldable (map (\(Tuple (Ident i) _) -> modNameStr <> "_" <> sanitizeIdent i) group.bindings)
+      mutRecNames =
+        if not group.recursive || isSelfRecursive then Set.empty
+        else
+          let edges = Map.fromFoldable (map (\(Tuple (Ident i) e) ->
+                let nm = modNameStr <> "_" <> sanitizeIdent i
+                    collectCalls ex = case directCallName modNameStr ex of
+                      Just c | c /= nm && Set.member c groupNameSet -> Set.singleton c
+                      _ -> Array.foldl (\acc ch -> Set.union acc (collectCalls ch)) Set.empty (exprChildren ex)
+                in Tuple nm (collectCalls e)
+              ) group.bindings)
+              canReach target visited frontier = case Array.uncons frontier of
+                Nothing -> false
+                Just { head, tail } ->
+                  let nexts = fromMaybe Set.empty (Map.lookup head edges)
+                  in if Set.member target nexts then true
+                     else
+                       let fresh = Array.filter (\n -> not (Set.member n visited)) (Array.fromFoldable nexts)
+                       in canReach target (Set.union visited nexts) (tail <> fresh)
+          in Set.fromFoldable (Array.filter (\nm -> canReach nm (Set.singleton nm) [ nm ]) (Array.fromFoldable groupNameSet))
       groupArities = Map.fromFoldable $ map (\(Tuple ident expr) ->
         let rawIdentName = case ident of Ident i -> sanitizeIdent i
             identName = modNameStr <> "_" <> rawIdentName
@@ -98,7 +118,7 @@ codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseC
           allArgTypes = extractAllArgTypes inferredType
           emitted =
             if Array.length allArgTypes > 0 then
-              emitFuncBinding emitExpr options.threaded group.recursive renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr allArgTypes
+              emitFuncBinding emitExpr options.threaded group.recursive (Set.member identName mutRecNames) renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr allArgTypes
             else
               emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive identName inferredType expr innerExpr
           bodyCodeWithLoop =
@@ -169,10 +189,10 @@ codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseC
     in { code, arities: mergedArities }
 
 emitFuncBinding
-  :: EmitExprFn -> Boolean -> Boolean -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
+  :: EmitExprFn -> Boolean -> Boolean -> Boolean -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
   -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Boolean
   -> String -> String -> ExprType -> NeutralExpr -> NeutralExpr -> Array ExprType -> EmittedBinding
-emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr argTypes =
+emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr argTypes =
   let
     retType = extractFinalRetType inferredType
     extracted = case extractAbsParams (Array.length argTypes) innerExpr of
@@ -428,7 +448,8 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
             slRetCode = case mbUnboxedRet of
               Just urk -> unboxedRetRustType valueEnums modNameStr urk
               Nothing -> codegenExprTypeWithValueEnums valueEnums modNameStr true retType
-            slInline = if not isSelfRecursive && not isGroupRecursive && exprSizeWithin 90 expr && String.length slBody <= 3500 then "#[inline]\n" else ""
+            slNonRec = not (String.contains (Pattern (identName <> "__sl(")) slBody) && not (String.contains (Pattern (identName <> "(")) slBody)
+            slInline = if not isMutRec && slNonRec && String.length slBody <= 25000 then "#[inline]\n" else ""
         in slInline <> "fn " <> identName <> "__sl" <> slGenStr <> "(" <> slParamsCode <> ")" <> (if slRetCode == "" then "" else " -> " <> slRetCode) <> " {\n" <> slBody <> "\n}\n\n"
       _, _, _ -> ""
     effComp = emitEffCompanion
@@ -543,7 +564,7 @@ renderBindingRust isGroupRec isSelfRecursive isConstInlineRecCaf reuseContext gl
             Nothing -> ""
       in
         hoCompanion <>
-        (if (bc.suffix == "__sborrow" || bc.suffix == "__sborrow_ascii" || bc.suffix == "__pborrow") && not (Set.member identName reuseContext.privateWorkers) then inlineAttr <> "pub fn " else (if bc.suffix == "__unboxed" || bc.suffix == "__aborrow" || bc.suffix == "__sborrow_ascii" then inlineAttr else if bc.suffix == "__vborrow" && not isSelfRecursive && not isGroupRec && bodySmallForInline && exprSizeWithin 90 expr then "#[inline]\n" else "") <> "fn ") <> identName <> bc.suffix <> bc.lifetime <> "(" <> bc.borrowedParams <> ")" <> (if wRet == "" then "" else " -> " <> wRet) <> " {\n" <>
+        (if (bc.suffix == "__sborrow" || bc.suffix == "__sborrow_ascii" || bc.suffix == "__pborrow") && not (Set.member identName reuseContext.privateWorkers) then inlineAttr <> "pub fn " else if bc.suffix == "__vborrow" && not (Set.member identName reuseContext.privateWorkers) then (if not isSelfRecursive && not isGroupRec && bodySmallForInline && exprSizeWithin 90 expr then "#[inline]\n" else "") <> "pub fn " else (if bc.suffix == "__unboxed" || bc.suffix == "__aborrow" || bc.suffix == "__sborrow_ascii" then inlineAttr else if bc.suffix == "__vborrow" && not isSelfRecursive && not isGroupRec && bodySmallForInline && exprSizeWithin 90 expr then "#[inline]\n" else "") <> "fn ") <> identName <> bc.suffix <> bc.lifetime <> "(" <> bc.borrowedParams <> ")" <> (if wRet == "" then "" else " -> " <> wRet) <> " {\n" <>
         bodyCodeFinal <> "\n" <>
         "}\n\n" <>
         sMiddle <>

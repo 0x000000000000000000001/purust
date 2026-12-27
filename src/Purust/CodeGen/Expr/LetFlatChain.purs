@@ -32,7 +32,7 @@ import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
-import Purust.CodeGen.Expr.LetBorrow (matchArrayIndexRead)
+import Purust.CodeGen.Expr.LetBorrow (isBorrowableRecFieldLet, matchArrayIndexRead)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.LetFusedBranches (matchRegexMatchVal, matchSplitFoldLet, matchUnconsVal)
 import Purust.CodeGen.Expr.LetMapLookup (isMapFindMinMaxExpr, isMapLookupExpr)
@@ -42,14 +42,14 @@ import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTr
 import Purust.CodeGen.List.Analysis (matchTwoListPopLet)
 import Purust.CodeGen.List.Emit (emitListCallWithTransforms)
 import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, extractFusedRegexMatchFirstBranch)
-import Purust.CodeGen.Loop.SliceBceAnalysis (resolveBceIndex, resolveStaticRangeWith)
+import Purust.CodeGen.Loop.SliceBceAnalysis (matchBceTrackedLet, resolveBceIndex, resolveStaticRangeWith)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall)
 import Purust.CodeGen.Map.Analysis (matchFlatMapLet)
 import Purust.CodeGen.Map.Emit (emitFlatMapProducer, emitScalarizedFoldRecordLet)
 import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isSpecialLocalVar)
 import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractFusedUnconsBranch, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ArrayIntrinsic(..), ExprCtx, LoopContext, QueueElemKind(..), UnboxedRetKind(..))
+import Purust.CodeGen.Types (ArrayIntrinsic(..), DirectEffFnInfo, ExprCtx, LoopContext, QueueElemKind(..), UnboxedRetKind(..))
 import Purust.ListIntrinsics (ListCall(..))
 import Purust.ListIntrinsics as ListIntrinsics
 import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
@@ -76,7 +76,7 @@ onlyUsedAsEffectBindVal target rootE = Set.member target (freeVariables rootE) &
 
 matchDeferredDirectEffLet
   :: ExprCtx -> String -> NeutralExpr -> NeutralExpr
-  -> Maybe { effInfo :: { effName :: String, argTypes :: Array ExprType, isST :: Boolean, intRefParam :: Maybe { paramIdx :: Int, isST :: Boolean }, tailRecSpec :: Maybe { params :: Array String, body :: NeutralExpr }, inlineSpec :: Maybe { params :: Array String, body :: NeutralExpr } }, args :: Array NeutralExpr }
+  -> Maybe { effInfo :: DirectEffFnInfo, args :: Array NeutralExpr }
 matchDeferredDirectEffLet { currentMod, reuseContext } cName cVal cBody =
   if isJust reuseContext.targetUnboxedRet || isJust reuseContext.altFailJoin then Nothing
   else case stripCodegenWrappers cVal of
@@ -206,6 +206,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , not (inEffectBlock && not (Map.isEmpty reuseContext.strBuilderVars) && isLetPushOfSB cName chainBody)
             , not (isRcAdtArrayIndexRead curBound chainValue)
             , not (isBorrowedAdtCtorField chainValue)
+            , not (isBorrowableRecFieldLet ctx curBound cName chainValue chainBody)
             , isNothing (matchDeferredDirectEffLet ctx cName chainValue chainBody)
             , isNothing (inlineJoinThunk cName chainValue chainBody)
             , isNothing (inlinePartialAppLet currentMod aritiesMap curBound cName chainValue chainBody)
@@ -235,6 +236,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
             , isNothing (reuseContext.sliceBce >>= \bce -> resolveBceIndex bce chainValue)
             , isNothing (reuseContext.sliceBce >>= \bce -> resolveStaticRangeWith bce.staticRangeVars chainValue)
+            , isNothing (reuseContext.sliceBce >>= \_ -> matchBceTrackedLet currentMod chainValue)
             , not (isDeadPureNullary chainValue && not (exprMentionsVar cName chainBody))
             , not (isDirectAbsVal chainValue)
             , not (not reuseContext.devMode && (isPureConstDictRecord chainValue || isKnownPreludeDict currentMod chainValue))

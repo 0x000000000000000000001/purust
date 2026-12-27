@@ -431,8 +431,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       if isJust flatMapFoldSpec || isJust anyMapFoldSpec || isJust trmcListFilterSpec then { refCaps: Set.empty, rcCaps: Set.empty, funcCaps: Set.empty }
       else
         let excl = Set.fromFoldable
-              (Array.fromFoldable (map _.source viewCandidate)
-                <> map _.paramName roDenseMaps
+              (map _.paramName roDenseMaps
                 <> Array.fromFoldable (map _.arrVar inPlaceCompactSpec)
                 <> Array.filter isRoStrMapCap capturedArr
                 <> maybe [] (Array.fromFoldable <<< _.arenaCapNames) arenaWorkerInfo)

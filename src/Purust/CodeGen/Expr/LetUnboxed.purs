@@ -152,7 +152,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
                   Just br | br.base /= Just name && br.local /= name -> Map.insert name br cleanBA
                   _ -> cleanBA
             in Just (clb { invariantIntVars = cleanInv, idxAliases = nextIdx, affineAliases = nextAff, boundedRoVars = nextBV, boundedRoIdxAliases = nextBA, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= name && bv /= name) clb.guardedInvIntReads })
-      , sliceBce = reuseContext.sliceBce >>= updateSliceBceForLet name val
+      , sliceBce = reuseContext.sliceBce >>= updateSliceBceForLet currentMod name val
       , downcastAdtVars = Map.delete name reuseContext.downcastAdtVars
       , downcastMaybeAdtVars = Map.delete name reuseContext.downcastMaybeAdtVars
       , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= name) reuseContext.hoistedCtorFields

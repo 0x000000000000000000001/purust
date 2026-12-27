@@ -185,7 +185,7 @@ function compileMod({ autoPar = true, autoGpu = true, threaded = false }) {
     uncurriedFns: emptySet,
     externalStrBorrowFns: emptyMap,
   };
-  const crossRouting = { externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, externalStrBuilderWorkers: emptyMap, explainRouting: false };
+  const crossRouting = { externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, externalStrBuilderWorkers: emptyMap, externalValBorrow: emptyMap, explainRouting: false };
   const ctorTypes = mapFromFoldable(ordString)(foldableArray)([
     new Tuple('WordsMod_AddI', [iTy, iTy]),
   ]);

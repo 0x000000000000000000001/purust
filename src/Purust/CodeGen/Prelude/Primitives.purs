@@ -10,10 +10,18 @@ import Purust.CodeGen.Prelude.StringSearch (stringSearchRuntimeSource)
 
 primitivesRuntimeSource :: String
 primitivesRuntimeSource =
-  "    #[inline(always)]\n" <>
+  "#[inline]\n" <>
   "pub fn str_cu_length(s: &str) -> i64 {\n" <>
-  "    if s.is_ascii() { return s.len() as i64; }\n" <>
-  "    s.chars().count() as i64\n" <>
+  "    let bytes = s.as_bytes();\n" <>
+  "    let mut cont = 0usize;\n" <>
+  "    let mut chunks = bytes.chunks_exact(16);\n" <>
+  "    for chunk in &mut chunks {\n" <>
+  "        let mut c = 0u8;\n" <>
+  "        for &b in chunk { c += ((b as i8) < -64) as u8; }\n" <>
+  "        cont += c as usize;\n" <>
+  "    }\n" <>
+  "    for &b in chunks.remainder() { cont += ((b as i8) < -64) as usize; }\n" <>
+  "    (bytes.len() - cont) as i64\n" <>
   "}\n" <>
   "    #[inline]\n" <>
   "pub fn str_cu_take_slice(n: i64, s: &str) -> &str {\n" <>

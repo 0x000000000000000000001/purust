@@ -183,7 +183,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
   -- can validate downstream candidates as soon as PBO finishes a fresh module.
   when (opts.devMode && hasCandidates) $ liftEffect do
     for_ (Map.toUnfoldable prep.freshSummaries :: Array (Tuple String ModuleSummary)) \(Tuple nm sum) -> do
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] [] Map.empty Map.empty Map.empty Map.empty Nothing Map.empty Map.empty Map.empty
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] [] Map.empty Map.empty Map.empty Map.empty Nothing Map.empty Map.empty Map.empty Map.empty
       Store.publishOwnerIfaceHash preloaded.live nm ih
 
   let entryCross e =
@@ -194,7 +194,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , directEffs: cachedToDirectEffMap e.meta.pureDirectEffs
         , pureFns: e.meta.pureFns
         , gpuMods: insertMaybeGpuExport e.meta.gpuExport Map.empty
-        , gpuExport: e.meta.gpuExport, stWorkers: e.meta.stWorkers, stringInto: e.meta.stringIntoFns, strBuilderWorkers: e.meta.strBuilderWorkers
+        , gpuExport: e.meta.gpuExport, stWorkers: e.meta.stWorkers, stringInto: e.meta.stringIntoFns, strBuilderWorkers: e.meta.strBuilderWorkers, valBorrow: e.meta.valBorrowFns
         }
   crossRef <- liftEffect $ Ref.new (foldl (\acc e -> mergeCrossModState (entryCross e) acc) emptyCrossModState provenEntries)
   readsRef <- liftEffect $ Ref.new (Map.empty :: Map String Observation.Reads)
@@ -211,6 +211,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , inlineSpec: Nothing
         , tailRecSpec: Nothing
         , intRefParam: Nothing
+        , borrowedRefParams: d.borrowedRefParams
         }) info.effs
     ) (Array.fromFoldable (Map.values prep.ffiDirectByMod))
     ffiPborrowFns = foldl (\acc info -> Map.union info.pborrows acc) Map.empty (Map.values prep.ffiDirectByMod)
@@ -293,7 +294,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
                         ffiD = fromMaybe { effs: [], pborrows: Map.empty } (Map.lookup name prep.ffiDirectByMod)
                     inp <- lookupOrReadInput done.coreFnModule
                     sum <- lookupOrComputeSummary done.coreFnModule inp
-                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modCross.strBorrow modCross.phantom ffiD.effs (directEffMapToCached modCross.directEffs) ffiD.pborrows modCross.rcPborrow modCross.unboxedRet modCross.pureFns modCross.gpuExport modCross.stWorkers modCross.stringInto modCross.strBuilderWorkers
+                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modCross.strBorrow modCross.phantom ffiD.effs (directEffMapToCached modCross.directEffs) ffiD.pborrows modCross.rcPborrow modCross.unboxedRet modCross.pureFns modCross.gpuExport modCross.stWorkers modCross.stringInto modCross.strBuilderWorkers modCross.valBorrow
                     Store.publishOwnerIfaceHash preloaded.live name ih
                 Parallel.completeJob pboPool done
           )
@@ -445,7 +446,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
               _, _ -> acc
           ) item.backend.directives (Set.toUnfoldable (untypedPrivateGlobals item.coreFn) :: Array (Qualified Ident))
       let pureEffsCached = directEffMapToCached item.modCross.directEffs
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modCross.strBorrow item.modCross.phantom ffiD.effs pureEffsCached ffiD.pborrows item.modCross.rcPborrow item.modCross.unboxedRet item.modCross.pureFns item.modCross.gpuExport item.modCross.stWorkers item.modCross.stringInto item.modCross.strBuilderWorkers
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modCross.strBorrow item.modCross.phantom ffiD.effs pureEffsCached ffiD.pborrows item.modCross.rcPborrow item.modCross.unboxedRet item.modCross.pureFns item.modCross.gpuExport item.modCross.stWorkers item.modCross.stringInto item.modCross.strBuilderWorkers item.modCross.valBorrow
       let meta :: CachedMeta
           meta =
             { moduleName: name
@@ -469,7 +470,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , ffiPborrowFns: ffiD.pborrows
             , rcPborrowFns: item.modCross.rcPborrow
             , unboxedRetFns: item.modCross.unboxedRet
-            , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers, stringIntoFns: item.modCross.stringInto, strBuilderWorkers: item.modCross.strBuilderWorkers
+            , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers, stringIntoFns: item.modCross.stringInto, strBuilderWorkers: item.modCross.strBuilderWorkers, valBorrowFns: item.modCross.valBorrow
             , monoSigHash: sum.monoSigHash
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
@@ -721,7 +722,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
                           , fieldRenames: fieldRenameMap, knownRecordShapes, foreignDataNames: foreignUnboundTypes inp.source ""
                           }
                           m.foreign inp.ffiContent
-                    in { effs: map (\d -> { name: d.name, effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn }) r.directEffs, pborrows: r.pborrowFns }
+                    in { effs: map (\d -> { name: d.name, effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn, borrowedRefParams: Set.empty }) r.directEffs, pborrows: r.pborrowFns }
             in Just (Tuple name info)
           Nothing -> map (\e -> Tuple name { effs: e.meta.ffiDirectEffs, pborrows: e.meta.ffiPborrowFns }) (Map.lookup name rawLoaded)
       ) orderedNames

@@ -263,6 +263,11 @@ type SliceBceContext =
   , staticRangeVars :: Map String { lo :: Int, hi :: Int }
   , provenAffine :: Map (Tuple String (Tuple (Tuple String Int) (Maybe SliceBceInvBase))) { minOff :: Int, maxOff :: Int, baseVar :: Maybe String }
   , provenStatic :: Map String Int
+  , readAliases :: Map String { arrNm :: String, idxE :: NeutralExpr }
+  , diffAliases :: Map String { lhs :: String, rhs :: String }
+  , nonNegVars :: Set String
+  , provenSum :: Map (Tuple String (Tuple String String)) { minOff :: Int, maxOff :: Int }
+  , boundedRefSums :: Map String (Array { arrNm :: String, baseVar :: String, minOff :: Int, maxOff :: Int })
   }
 
 type DirectEffFnInfo =
@@ -272,6 +277,7 @@ type DirectEffFnInfo =
   , inlineSpec :: Maybe { params :: Array String, body :: NeutralExpr }
   , tailRecSpec :: Maybe { params :: Array String, body :: NeutralExpr }
   , intRefParam :: Maybe { paramIdx :: Int, isST :: Boolean }
+  , borrowedRefParams :: Set Int
   }
 
 type AltFailJoin =

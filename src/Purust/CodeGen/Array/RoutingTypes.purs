@@ -95,6 +95,7 @@ type StringIntoSpec =
   , isPublic :: Boolean
   , adtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
   , strBorrow :: Maybe (Set Int)
+  , valBorrow :: Set Int
   , asciiIdxs :: Array Int
   }
 
@@ -104,6 +105,7 @@ type CrossModuleRouting =
   , externalGpuMods :: Map String GpuExportMod
   , externalStringInto :: Map String StringIntoSpec
   , externalStrBuilderWorkers :: Map String StrBuilderWorkerSpec
+  , externalValBorrow :: Map String (Set Int)
   , explainRouting :: Boolean
   }
 
@@ -113,5 +115,6 @@ emptyCrossModuleRouting =
   , externalGpuMods: Map.empty
   , externalStringInto: Map.empty
   , externalStrBuilderWorkers: Map.empty
+  , externalValBorrow: Map.empty
   , explainRouting: false
   }

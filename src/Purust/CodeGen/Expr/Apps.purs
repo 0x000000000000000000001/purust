@@ -41,7 +41,7 @@ import Purust.CodeGen.Array.AutoGpuHist (tryEmitSTHistogram)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic, emitPartialArrayIntrinsic)
 import Purust.CodeGen.Array.EmitConstTraverse (emitConstArrayTraverse)
 import Purust.CodeGen.Effect.Emit (emitInlineRefModify, emitInlineEffectLoop, emitTailRecPure, emitTailRecEffect, emitDirectStateIdTraverse, emitSTArrPokeExpr, emitValRefApp, tryEmitSTWorkerCall)
-import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowLastDirectCall, emitScalarRefReadExpr)
+import Purust.CodeGen.Effect.RefBorrowEmit (borrowDirectEffArg, emitBorrowLastDirectCall, emitScalarRefReadExpr)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 import Purust.Opt.STStringBuilder (tryEmitSTStringBuilderPushExpr, tryEmitSTStringBuilderWorkerCall)
 
@@ -527,20 +527,23 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                   argNm <- localVarName argE
                                   rv <- Map.lookup argNm reuseContext.intRefVars
                                   if rv.isST == irp.isST then Just { paramIdx: irp.paramIdx, valVar: rv.valVar } else Nothing
+                                useRb = isNothing mbIrefArg && not (Set.isEmpty effInfo.borrowedRefParams)
+                                rbBorrowed = if useRb then Array.mapWithIndex (\j a -> if Set.member j effInfo.borrowedRefParams then freeVariables a else Set.empty) argsArr else []
                                 argCodes = Array.mapWithIndex (\i arg ->
                                   case mbIrefArg of
                                     Just ia | i == ia.paramIdx -> "&mut " <> ia.valVar
                                     _ ->
                                       let subsequent = Array.drop (i + 1) argsFree
-                                          aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
-                                          argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
-                                          argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                                          expectedArgTy = fromMaybe Any (Array.index effInfo.argTypes i)
-                                      in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                                          aliveForArg = Set.union alive (Array.foldl Set.union Set.empty (subsequent <> Array.take i rbBorrowed))
+                                          emitOwned _ =
+                                            let argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
+                                                argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                                            in boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Array.index effInfo.argTypes i)) argTy argCode
+                                      in if useRb && Set.member i effInfo.borrowedRefParams then borrowDirectEffArg valueEnums currentMod boxCtx bound arg emitOwned else emitOwned unit
                                 ) argsArr
                                 calleeEffName = case mbIrefArg of
                                   Just _ -> effInfo.effName <> "_iref"
-                                  Nothing -> effInfo.effName
+                                  Nothing -> if useRb then effInfo.effName <> "_rb" else effInfo.effName
                             in Just { code: calleeEffName <> "(" <> String.joinWith ", " argCodes <> ")", alreadyUnboxed: false }
                   emitLocalDirectFn _ =
                     if isSelfTcoCall || Map.isEmpty reuseContext.localDirectFns then Nothing

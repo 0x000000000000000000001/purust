@@ -1,18 +1,23 @@
 -- | Whole-module `&Value` (`__vborrow`) specialization analysis.
 module Purust.CodeGen.Loop.ValBorrowFns
   ( computeValBorrowFns
+  , computeValBorrowFnsWithExports
+  , computeModuleExportedValBorrowFns
+  , computeSyncedLocalValBorrowFns
   ) where
 
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
+import PureScript.Backend.Optimizer.Convert (BackendBindingGroup, BackendModule)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Literal(..), Module(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
+import Data.String as String
+import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
@@ -41,6 +46,17 @@ computeValBorrowFns
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map.Map String (Set.Set Int)
 computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
+  computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap Set.empty excluded groups
+
+computeValBorrowFnsWithExports
+  :: ValueEnums
+  -> String
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Set.Set String
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map.Map String (Set.Set Int)
+computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap exportedNames excluded groups =
   let
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n
@@ -429,7 +445,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
             NeutralExpr (Typed _ inner) -> inner
             _ -> expr
           fnConsumed = fromMaybe Set.empty (Map.lookup identName consumedMap)
-      in if rawNm == "main" || Set.member identName excluded || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
+      in if rawNm == "main" || Set.member identName excluded || (not (Set.member identName calledFns) && not (Set.member identName exportedNames)) || Array.null argTypes || isEffectNode innerExpr then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
            Just (Tuple params body) | not (isEffectNode body) ->
              let isSTRun = containsInlineSTRun body
@@ -479,3 +495,108 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
           let nextMap = stepMap curMap
           in if nextMap == curMap then curMap else fixpoint (n - 1) nextMap
   in fixpoint 6 Map.empty
+
+-- | Exported cross-module `&Value` (`pub fn ...__vborrow`) companions whose
+-- | signatures are crate-independent and guaranteed not to conflict with
+-- | intra-module companions (`adtBorrow`, `arena`, `scopedEnv`, `stringInto`,
+-- | `linearList`, `unboxedRet`).
+computeModuleExportedValBorrowFns
+  :: ValueEnums
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Module Ann
+  -> BackendModule
+  -> Map.Map String (Set.Set Int)
+computeModuleExportedValBorrowFns valueEnums globalArities blockedExported (Module coreFnMod) backendMod =
+  computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExported (Set.fromFoldable coreFnMod.exports) backendMod
+
+computeModuleExportedValBorrowFnsWithExports
+  :: ValueEnums
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Set.Set Ident
+  -> BackendModule
+  -> Map.Map String (Set.Set Int)
+computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExported exportedIdents backendMod =
+  let modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
+      isStdMod =
+        modNameStr == "Data_Map_Internal" || modNameStr == "Data_Map"
+          || modNameStr == "Data_List_Types" || modNameStr == "Data_List"
+          || modNameStr == "Data_Array" || modNameStr == "Data_String_CodeUnits"
+          || modNameStr == "Data_String_CodePoints" || modNameStr == "Data_String_Common"
+      exportedNames = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
+      isSimpleCrossArg ty = case unwrapType ty of
+        Int -> true
+        Number -> true
+        Boolean -> true
+        Char -> true
+        String -> true
+        Unit -> true
+        Any -> true
+        Array _ -> true
+        ADT "Map" [ "Data", "Map", "Internal", "Map" ] _ -> true
+        _ -> false
+      isSimpleCrossRet ty = case unwrapType ty of
+        Int -> true
+        Number -> true
+        Boolean -> true
+        Char -> true
+        String -> true
+        Unit -> true
+        Any -> true
+        Array _ -> true
+        _ -> false
+      isMapArg ty = case unwrapType ty of
+        ADT "Map" [ "Data", "Map", "Internal", "Map" ] _ -> true
+        _ -> false
+      eligExported = Set.fromFoldable $ Array.concatMap (\g ->
+        Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
+          let identName = modNameStr <> "_" <> sanitizeIdent rawNm
+              fnTy = fromMaybe Any (Map.lookup identName globalArities)
+              argTypes = extractAllArgTypes fnTy
+              retType = extractFinalRetType fnTy
+              innerExpr = case expr of
+                NeutralExpr (Typed _ inner) -> inner
+                _ -> expr
+          in if rawNm == "main"
+                || not (Set.member identName exportedNames)
+                || Set.member identName blockedExported
+                || Array.null argTypes
+                || isEffectNode innerExpr
+                || not (Array.all isSimpleCrossArg argTypes)
+                || not (isSimpleCrossRet retType)
+                || (g.recursive && Array.any isMapArg argTypes)
+             then Nothing
+             else Just identName
+        ) g.bindings
+      ) backendMod.bindings
+      nonEligExported = Set.fromFoldable $ Array.concatMap (\g ->
+        Array.mapMaybe (\(Tuple (Ident rawNm) _) ->
+          let identName = modNameStr <> "_" <> sanitizeIdent rawNm
+          in if Set.member identName eligExported then Nothing else Just identName
+        ) g.bindings
+      ) backendMod.bindings
+  in if isStdMod || Set.isEmpty eligExported then Map.empty
+     else
+       let computed = computeValBorrowFnsWithExports valueEnums modNameStr globalArities eligExported (Set.union blockedExported nonEligExported) backendMod.bindings
+       in Map.filterWithKey (\k _ -> Set.member k eligExported) computed
+
+-- | Compute local `valBorrowFns` for a module, ensuring every exported entry
+-- | matches `computeModuleExportedValBorrowFns` identically for cross-module ABI.
+computeSyncedLocalValBorrowFns
+  :: ValueEnums
+  -> String
+  -> Map.Map String ExprType
+  -> Set.Set Ident
+  -> Set.Set String
+  -> Set.Set String
+  -> BackendModule
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map.Map String (Set.Set Int)
+computeSyncedLocalValBorrowFns valueEnums modNameStr aritiesMap exportedIdents localExcluded exportBlocked backendMod namedGroups =
+  let exportedNames = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
+      exportedMap = computeModuleExportedValBorrowFnsWithExports valueEnums aritiesMap exportBlocked exportedIdents backendMod
+      rawLocal = computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap exportedNames localExcluded namedGroups
+      nonExportedLocal = Map.filterWithKey (\k _ -> not (Set.member k exportedNames)) rawLocal
+      safeExported = Map.filterWithKey (\k _ -> not (Set.member k localExcluded)) exportedMap
+  in Map.union safeExported nonExportedLocal

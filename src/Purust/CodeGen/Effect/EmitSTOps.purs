@@ -31,6 +31,7 @@ import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, STArrElemKin
 import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrIsCopy, stArrLoadVal, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchScalarRefRead)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, countedUsizeExpr, resolveCountedOffset, stripEffectLambda)
+import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Effect.RefBorrowEmit (emitDiscardedScalarRefWriteExpr)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
@@ -93,11 +94,25 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                     in stArrStoreVal ps.elemKind valConv
             in Just ("{ let __st_v: " <> stArrElemRustType ps.elemKind <> " = " <> valStoreCode <> "; " <> ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "] = __st_v; " <> retTrue <> " }")
           else Nothing
-  in case directSlotPoke of
-    Just directMut -> directMut
-    Nothing -> case provenPoke of
-      Just directCode -> directCode
-      Nothing ->
+      bcePoke =
+        if stInfo.elemKind == STArrByteGuard then Nothing
+        else do
+          bce <- boxCtx.sliceBce
+          uIdx <- emitBceUsizeIndex (activeInt32Vars boxCtx Nothing) bce arrNm idxE
+          let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+              valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+              valStore = stArrStoreVal stInfo.elemKind valConv
+          if uIdx == "__BCE_STATIC__" then
+            let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables valE)) false idxE
+                idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+            in Just ("{ let __st_u: usize = (" <> idxInt <> ") as usize; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> valStore <> "; unsafe { *" <> stInfo.vecVar <> ".get_unchecked_mut(__st_u) = __st_v; } " <> retTrue <> " }")
+          else
+            Just ("{ let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> valStore <> "; unsafe { *" <> stInfo.vecVar <> ".get_unchecked_mut(" <> uIdx <> ") = __st_v; } " <> retTrue <> " }")
+  in case directSlotPoke, provenPoke, bcePoke of
+    Just directMut, _, _ -> directMut
+    Nothing, Just directCode, _ -> directCode
+    Nothing, Nothing, Just directCode -> directCode
+    Nothing, Nothing, Nothing ->
         let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables valE)) false idxE
             idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
             elseArm = if returnBool then " else { purust_core::Value::Bool(false) }" else ""
@@ -178,9 +193,24 @@ emitSTArrPartialPeekExpr emitExpr renames valueEnums currentMod allZeroArity box
             raw = if stArrIsCopy ps.elemKind then stArrLoadVal ps.elemKind slot else slot <> ".clone()"
         in Just raw
       else Nothing
-    rawElem = case provenPeek of
-      Just directCode -> directCode
-      Nothing ->
+    bcePeek =
+      if stInfo.elemKind == STArrByteGuard then Nothing
+      else do
+        bce <- boxCtx.sliceBce
+        uIdx <- emitBceUsizeIndex (activeInt32Vars boxCtx Nothing) bce arrNm idxE
+        let loadFrom u =
+              if stArrIsCopy stInfo.elemKind
+              then stArrLoadVal stInfo.elemKind ("unsafe { *" <> stInfo.vecVar <> ".get_unchecked(" <> u <> ") }")
+              else "unsafe { " <> stInfo.vecVar <> ".get_unchecked(" <> u <> ") }.clone()"
+        if uIdx == "__BCE_STATIC__" then
+          let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false idxE
+              idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+          in Just ("{ let __st_u: usize = (" <> idxInt <> ") as usize; " <> loadFrom "__st_u" <> " }")
+        else Just (loadFrom uIdx)
+    rawElem = case provenPeek, bcePeek of
+      Just directCode, _ -> directCode
+      Nothing, Just directCode -> directCode
+      Nothing, Nothing ->
         let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false idxE
             idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
             loadExpr =
@@ -226,9 +256,24 @@ emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity box
                     in stArrStoreVal ps.elemKind valConv
             in Just ("{ let __st_v: " <> stArrElemRustType ps.elemKind <> " = " <> valStoreCode <> "; " <> ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "] = __st_v; " <> retUnit <> " }")
           else Nothing
-  in case provenPoke of
-    Just directCode -> directCode
-    Nothing ->
+      bcePoke =
+        if stInfo.elemKind == STArrByteGuard then Nothing
+        else do
+          bce <- boxCtx.sliceBce
+          uIdx <- emitBceUsizeIndex (activeInt32Vars boxCtx Nothing) bce arrNm idxE
+          let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+              valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+              valStore = stArrStoreVal stInfo.elemKind valConv
+          if uIdx == "__BCE_STATIC__" then
+            let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables valE)) false idxE
+                idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+            in Just ("{ let __st_u: usize = (" <> idxInt <> ") as usize; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> valStore <> "; unsafe { *" <> stInfo.vecVar <> ".get_unchecked_mut(__st_u) = __st_v; } " <> retUnit <> " }")
+          else
+            Just ("{ let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> valStore <> "; unsafe { *" <> stInfo.vecVar <> ".get_unchecked_mut(" <> uIdx <> ") = __st_v; } " <> retUnit <> " }")
+  in case provenPoke, bcePoke of
+    Just directCode, _ -> directCode
+    Nothing, Just directCode -> directCode
+    Nothing, Nothing ->
       let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables valE)) false idxE
           idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
           valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
@@ -316,12 +361,15 @@ tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseCon
            else
              let resolvedMap = Map.fromFoldable (map (\r -> Tuple r.paramIdx r) stArgs)
                  argsFree = map freeVariables argsArr
+                 borrowedArgVars = Array.mapWithIndex (\j a ->
+                   if not (Map.member j resolvedMap) && (Set.member j stSpec.borrowedRefParams || map _.paramIdx stSpec.borrowedAdtParam == Just j) then freeVariables a else Set.empty
+                 ) argsArr
                  argCodes = Array.mapWithIndex (\i arg ->
                    case Map.lookup i resolvedMap of
                      Just r -> if r.ro then "&" <> r.vecVar <> "[..]" else "&mut *" <> r.vecVar
                      Nothing ->
                        let subsequent = Array.drop (i + 1) argsFree
-                           aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                           aliveForArg = Set.union alive (Array.foldl Set.union Set.empty (subsequent <> Array.take i borrowedArgVars))
                            emitOwnedArg =
                              let argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
                                  argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg

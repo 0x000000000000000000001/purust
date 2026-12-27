@@ -201,6 +201,11 @@ arenaRuntimeSource =
   "pub fn cold_call<R, F: FnOnce() -> R>(f: F) -> R {\n" <>
   "    f()\n" <>
   "}\n\n" <>
+  "#[cold]\n" <>
+  "#[inline(never)]\n" <>
+  "pub fn cold_hint() {\n" <>
+  "    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);\n" <>
+  "}\n\n" <>
   "#[inline(never)]\n" <>
   "pub fn outline_call<R, F: FnOnce() -> R>(f: F) -> R {\n" <>
   "    f()\n" <>
