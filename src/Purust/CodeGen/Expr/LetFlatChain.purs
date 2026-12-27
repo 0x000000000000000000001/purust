@@ -22,6 +22,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -31,6 +32,7 @@ import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
+import Purust.CodeGen.Expr.LetBorrow (matchArrayIndexRead)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.LetFusedBranches (matchRegexMatchVal, matchSplitFoldLet, matchUnconsVal)
 import Purust.CodeGen.Expr.LetMapLookup (isMapFindMinMaxExpr, isMapLookupExpr)
@@ -46,11 +48,12 @@ import Purust.CodeGen.Map.Analysis (matchFlatMapLet)
 import Purust.CodeGen.Map.Emit (emitFlatMapProducer, emitScalarizedFoldRecordLet)
 import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isSpecialLocalVar)
 import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, directCallName, exprChildren, exprMentionsVar, extractFusedUnconsBranch, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractFusedUnconsBranch, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ExprCtx, LoopContext, QueueElemKind(..), UnboxedRetKind(..))
 import Purust.ListIntrinsics (ListCall(..))
 import Purust.ListIntrinsics as ListIntrinsics
 import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
+import Purust.Opt.STStringBuilderCross (matchSTPush)
 
 onlyUsedAsEffectBindVal :: String -> NeutralExpr -> Boolean
 onlyUsedAsEffectBindVal target rootE = Set.member target (freeVariables rootE) && go rootE
@@ -163,6 +166,26 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
       NeutralExpr (Abs _ _) -> true
       NeutralExpr (UncurriedAbs _ _) -> true
       _ -> false
+    isBorrowedAdtCtorField e = case stripCodegenWrappers e of
+      NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) ->
+        maybe false (\v -> Set.member v reuseContext.borrowedAdtVars) (localVarName base)
+      _ -> false
+    isRcAdtArrayIndexRead curB e = case matchArrayIndexRead currentMod e of
+      Just _ ->
+        let r = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
+        in String.indexOf (Pattern "std::rc::Rc<") r == Just 0
+      Nothing -> false
+    isLetPushOfSB nm lBody =
+      let stripEff e = case stripCodegenWrappers e of
+            NeutralExpr (EffectDefer inner) -> stripEff inner
+            NeutralExpr (UncurriedEffectAbs [] inner) -> stripEff inner
+            other -> other
+      in case matchSTPush currentMod lBody of
+        Just p -> localVarName p.valE == Just nm
+        Nothing -> case stripEff lBody of
+          NeutralExpr (EffectBind _ _ ebVal _) ->
+            maybe false (\p -> localVarName p.valE == Just nm) (matchSTPush currentMod ebVal)
+          _ -> false
     outerScopedTy :: NeutralExpr -> Maybe ExprType
     outerScopedTy (NeutralExpr (Syn.TypeApp inner _)) = outerScopedTy inner
     outerScopedTy (NeutralExpr (Typed ty _)) =
@@ -180,6 +203,9 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , cName <- localIdentOf chainIdent chainLevel
             , not (inEffectBlock && isJust (inlineEffectLetWith reuseContext currentMod cName chainValue chainBody))
             , not (inEffectBlock && isJust (inlineReplicateIntoThawLet currentMod cName chainValue chainBody))
+            , not (inEffectBlock && not (Map.isEmpty reuseContext.strBuilderVars) && isLetPushOfSB cName chainBody)
+            , not (isRcAdtArrayIndexRead curBound chainValue)
+            , not (isBorrowedAdtCtorField chainValue)
             , isNothing (matchDeferredDirectEffLet ctx cName chainValue chainBody)
             , isNothing (inlineJoinThunk cName chainValue chainBody)
             , isNothing (inlinePartialAppLet currentMod aritiesMap curBound cName chainValue chainBody)

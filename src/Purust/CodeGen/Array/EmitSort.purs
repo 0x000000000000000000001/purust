@@ -8,6 +8,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.StringLiteralEmit (emitPushLitIntoString)
 import Purust.Utf16 (rustStrLiteral)
 import Data.String as String
 import Data.String.CodeUnits as SCU
@@ -303,7 +304,7 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
       Nothing -> Tuple "" ""
       Just sepE -> case stripCodegenWrappers sepE of
         NeutralExpr (Lit (LitString s)) ->
-          Tuple "" ("if __jw_i > 0 { " <> outDot <> ".push_str(" <> rustStrLiteral s <> "); }\n")
+          Tuple "" ("if __jw_i > 0 { " <> emitPushLitIntoString outDot outMut s <> " }\n")
         _ ->
           let sepAlive = Set.unions [ alive, freeVariables fExpr, freeVariables arr ]
               sepCode = boxToWithAlive String bound sepAlive sepE
@@ -336,7 +337,7 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
       _ -> [ e ]
     emitPushPart stepReuse stepBound partAlive p = case stripCodegenWrappers p of
       NeutralExpr (Lit (LitString s)) ->
-        "        " <> outDot <> ".push_str(" <> rustStrLiteral s <> ");\n"
+        "        " <> emitPushLitIntoString outDot outMut s <> "\n"
       NeutralExpr (App f as) ->
         let asArr = NonEmptyArray.toArray as
             fNmMb = directCallName currentMod f

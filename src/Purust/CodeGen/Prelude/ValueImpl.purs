@@ -402,6 +402,21 @@ valueCoreMethodsSource funcUnwraps =
   "        }\n" <>
   "        self.array_get_slow(index)\n" <>
   "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_ref(&self, index: usize) -> Option<&UnknownType> {\n" <>
+  "        if let Value::Array(v) = self {\n" <>
+  "            return v.get(index);\n" <>
+  "        }\n" <>
+  "        self.array_get_ref_slow(index)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_ref_slow(&self, index: usize) -> Option<&UnknownType> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v.get(index),\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn array_get_slow(&self, index: usize) -> UnknownType {\n" <>
@@ -569,6 +584,14 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(always)]\n" <>
   "    pub fn box_shared<P: PurustBoxable>(rc: P) -> Value {\n" <>
   "        rc.purust_box_value()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn as_class_ref<T: 'static>(&self) -> Option<&T> {\n" <>
+  "        self.try_unwrap_class::<T>()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_class_ref<T: 'static>(&self) -> &T {\n" <>
+  "        self.unwrap_class::<T>()\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn try_unwrap_class<T: 'static>(&self) -> Option<&T> {\n" <>

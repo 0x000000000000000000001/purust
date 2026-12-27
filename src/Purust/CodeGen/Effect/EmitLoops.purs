@@ -24,6 +24,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (CountedLoopBounds, EmitExprFn, InlineEffectLoop(..), PureTailRecKind(..), ReuseContext, STArrElemKind(..), ScalarFieldInfo)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localIdentOf, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractStateValueBody, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr)
 import Purust.CodeGen.Ir.Analysis (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, resolveCountedOffsetWith, stripEffectLambda)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, wrapHoistedLoopArraySlices, wrapHoistedLoopArraySlicesMulti)
 import Purust.CodeGen.Loop.Analysis (analyzeClosedLoopCellWithSelf, analyzeClosedLoopCellWithSelfMany, analyzeScalarTailRecRecord, wrapClosedLoopCell, wrapClosedLoopCellMany)
@@ -55,7 +56,7 @@ emitInlineRefModify emitExpr renames valueEnums currentMod allZeroArity reuseCon
       Just nm -> case Map.lookup nm baseCtx.hoistedRefs of
         Just h | h.isST == isST -> { bind: "", arg: "&" <> h.cellVar, suffix: "cell_" }
         _ | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound spec.ref) == "crate::UnknownType" ->
-          { bind: "", arg: "&" <> nm, suffix: "ref_" }
+          { bind: "", arg: borrowValueLocalExpr baseCtx nm, suffix: "ref_" }
         _ -> { bind: "owned", arg: "__purust_ref", suffix: "" }
       Nothing -> { bind: "owned", arg: "__purust_ref", suffix: "" }
   in case stripCodegenWrappers spec.cb of

@@ -18,7 +18,7 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
@@ -28,10 +28,13 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Pair(..))
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, maySetFastExnWith)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, evalEffectCode, expandSmallDirectEffCalls, stripEffectLambda)
-import Purust.CodeGen.Ir.Core (exprSizeWithin, inferTypeExpr)
+import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedAdtArg)
+import Purust.CodeGen.Expr.LetBorrow (matchArrayIndexRead)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, continuesLoop, evalEffectCode, expandSmallDirectEffCalls, stripEffectLambda)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, exprSizeWithin, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
-import Purust.CodeGen.ReuseContextOps (shadowReuseVars)
+import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal, shadowReuseVars)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, freeVariables, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stArrParamRustType, stripCodegenWrappers)
 import Purust.CodeGen.Types (EmitExprFn, InlineEffectLoop(..), LoopContext, ReuseContext, StrBuilderVar)
 import Purust.DataLayout (ValueEnums)
@@ -40,7 +43,7 @@ import Purust.Opt.STCpBuilder (emitDiscardedSTCpBuilderEffect, tryEmitSTCpBuilde
 import Purust.Opt.STStringBuilderCross (checkOtherStArgs, matchJoinWithLit, matchSTFreeze, matchSTPush)
 import Purust.Opt.STStringBuilderCross (computeModuleSTStringBuilderWorkers) as SBReExport
 import Purust.Opt.StringInto (emitExprIntoStringBuilder)
-import Purust.Utf16 (rustStrLiteral)
+import Purust.Opt.StringLiteralEmit (emitPushLitIntoOutExpr)
 
 emitSTStringBuilderWorkerCompanion
   :: EmitExprFn
@@ -65,22 +68,36 @@ emitSTStringBuilderWorkerCompanion emitExpr renames valueEnums modNameStr allZer
           sbParamName = sanitizeIdent (fromMaybe "_" (Array.index deduped sbSpec.sbParamIdx))
           sbVar = "__purust_sb_" <> sbParamName
           otherStMap = Map.fromFoldable (map (\sp -> Tuple sp.paramIdx sp) sbSpec.otherStParams)
-          ltDecl = if Array.null sbSpec.otherStParams then "" else "<'__st>"
+          ltList = (if Array.null sbSpec.otherStParams then [] else [ "'__st" ]) <> (if isJust sbSpec.borrowedAdtParam then [ "'__fa" ] else [])
+          ltDecl = if Array.null ltList then "" else "<" <> String.joinWith ", " ltList <> ">"
           pCode = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
             let p = sanitizeIdent pName
             in if i == sbSpec.sbParamIdx then sbVar <> ": &mut String"
                else case Map.lookup i otherStMap of
                  Just sp -> "mut __purust_starr_vec_" <> p <> ": " <> stArrParamRustType "'__st" sp.elemKind sp.readOnly
-                 Nothing -> (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+                 Nothing -> case sbSpec.borrowedAdtParam of
+                   Just ab | ab.paramIdx == i -> (if p == "_" then "" else "mut ") <> p <> ": &'__fa " <> ab.innerAdt
+                   _ ->
+                     if Set.member i sbSpec.borrowedRefParams then p <> ": &crate::UnknownType"
+                     else (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
           ) paramPairs
           otherStEntries = Array.mapMaybe (\sp ->
             Array.index deduped sp.paramIdx <#> \pName ->
               let p = sanitizeIdent pName
               in Tuple p { vecVar: "__purust_starr_vec_" <> p, elemKind: sp.elemKind, readOnly: sp.readOnly }
           ) sbSpec.otherStParams
+          borrowedAdtName = sbSpec.borrowedAdtParam >>= \ab ->
+            Array.index deduped ab.paramIdx <#> sanitizeIdent
+          borrowedRefNames = Set.fromFoldable $ Array.mapMaybe (\i ->
+            if Set.member i sbSpec.borrowedRefParams then Array.index deduped i <#> sanitizeIdent else Nothing
+          ) (Array.range 0 (Array.length deduped - 1))
           sbReuse = fnReuseContext
             { strBuilderVars = Map.insert sbParamName { sbVar, sep: "", firstFlag: Nothing, isDirectOut: false } fnReuseContext.strBuilderVars
             , intSTArrVars = Map.union (Map.fromFoldable otherStEntries) fnReuseContext.intSTArrVars
+            , borrowedAdtVars = case borrowedAdtName of
+                Just nm | nm /= "_" -> Set.insert nm fnReuseContext.borrowedAdtVars
+                _ -> fnReuseContext.borrowedAdtVars
+            , borrowedRefValVars = Set.union borrowedRefNames fnReuseContext.borrowedRefValVars
             , hasLockedOuterSTArr = fnReuseContext.hasLockedOuterSTArr || not (Array.null sbSpec.otherStParams)
             , strBuilderDiscardRet = false
             , targetStrOut = Nothing
@@ -92,7 +109,7 @@ emitSTStringBuilderWorkerCompanion emitExpr renames valueEnums modNameStr allZer
           retSig = if sbSpec.discardsRet then "" else " -> crate::UnknownType"
           wrappedBody = if sbSpec.discardsRet then "let _ = {\n        " <> bodyCode <> "\n    };" else bodyCode
           inlineAttr = if exprSizeWithin 120 effBody && not (String.contains (Pattern (sbSpec.workerName <> "(")) bodyCode) then "#[inline]\n" else ""
-          vis = if not (Set.member identName fnReuseContext.privateWorkers) && Array.null sbSpec.otherStParams then "pub " else ""
+          vis = if not (Set.member identName fnReuseContext.privateWorkers) && Array.null sbSpec.otherStParams && isNothing sbSpec.borrowedAdtParam && Set.isEmpty sbSpec.borrowedRefParams then "pub " else ""
       in inlineAttr <> vis <> "fn " <> sbSpec.workerName <> ltDecl <> "(" <> pCode <> ")" <> retSig <> " {\n    " <> wrappedBody <> "\n}\n\n"
 
 -- | Analyze a local `buf <- STArray.new` scope to verify EVERY use of `buf`
@@ -299,7 +316,7 @@ emitPushIntoSB
 emitPushIntoSB emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive sb valE =
   let sepPrefix = case sb.firstFlag of
         Just fl | sb.sep /= "" ->
-          "if " <> fl <> " { " <> fl <> " = false; } else { " <> sb.sbVar <> ".push_str(" <> rustStrLiteral sb.sep <> "); }\n"
+          "if " <> fl <> " { " <> fl <> " = false; } else { " <> emitPushLitIntoOutExpr sb.sbVar sb.sep <> " }\n"
         _ -> ""
       streamCode = emitExprIntoStringBuilder emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields sb.sbVar reuseContext bound alive valE
   in "{ " <> sepPrefix <> streamCode <> " }"
@@ -403,6 +420,7 @@ tryEmitSTStringBuilderLetPush
   -> String
   -> Set String
   -> ReuseContext
+  -> Maybe LoopContext
   -> Map String ExprType
   -> Map String (Array (Tuple String ExprType))
   -> Map String ExprType
@@ -412,12 +430,16 @@ tryEmitSTStringBuilderLetPush
   -> NeutralExpr
   -> NeutralExpr
   -> Maybe String
-tryEmitSTStringBuilderLetPush emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock letName letVal letBody = do
+tryEmitSTStringBuilderLetPush emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock letName letVal letBody = do
   guard (inEffectBlock && not (Map.isEmpty reuseContext.strBuilderVars) && not (isEffectNode letVal))
+  let stripEffWrappers e = case stripCodegenWrappers e of
+        NeutralExpr (EffectDefer inner) -> stripEffWrappers inner
+        NeutralExpr (UncurriedEffectAbs [] inner) -> stripEffWrappers inner
+        other -> other
   case matchSTPush currentMod letBody of
     Just p | localVarName p.valE == Just letName && localVarName p.arrE /= Just letName ->
       tryEmitSTStringBuilderPushExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive true letVal p.arrE
-    _ -> case stripCodegenWrappers letBody of
+    _ -> case stripEffWrappers letBody of
       NeutralExpr (EffectBind ebId ebLvl ebVal ebRest) -> do
         let ebNm = localIdentOf ebId ebLvl
         p <- matchSTPush currentMod ebVal
@@ -426,7 +448,14 @@ tryEmitSTStringBuilderLetPush emitExpr renames valueEnums currentMod allZeroArit
         guard (not (exprMentionsVar letName ebRest))
         let pushAlive = Set.union alive (freeVariables ebRest)
         stmt <- tryEmitSTStringBuilderPushExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound pushAlive false letVal p.arrE
-        let tailCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive true ebRest
+        let tailReuse = shadowReuseVars [ letName, ebNm ] reuseContext
+            tailMbLoop = mbLoop >>= \l -> if l.name == letName || l.name == ebNm then Nothing else Just l
+            tailCode =
+              if not (executesInEffectBlockWith tailReuse currentMod ebRest) && not (continuesLoop currentMod tailMbLoop ebRest) && not (alwaysDiverges ebRest) then
+                let raw = emitExpr renames valueEnums currentMod allZeroArity tailReuse tailMbLoop aritiesMap globalClassFields bound alive false ebRest
+                in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound ebRest) raw)
+              else
+                emitExpr renames valueEnums currentMod allZeroArity tailReuse tailMbLoop aritiesMap globalClassFields bound alive true ebRest
         pure ("{\n    " <> stmt <> "\n    " <> tailCode <> "\n}")
       _ -> Nothing
 
@@ -460,19 +489,65 @@ tryEmitSTStringBuilderWorkerCall emitExpr renames valueEnums currentMod allZeroA
   let otherStMap = Map.fromFoldable (map (\sp -> Tuple sp.paramIdx sp) wSpec.otherStParams)
       boxCtx = reuseContext { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, targetStrOut = Nothing }
       argsFree = map freeVariables argsArr
-      argCodes = Array.mapWithIndex (\i arg ->
-        if i == wSpec.sbParamIdx then "&mut *" <> sb.sbVar
+      borrowEnv =
+        { emitExpr, renames, valueEnums, modNameStr: currentMod, allZeroArity
+        , reuseContext, argBaseCtx: boxCtx, mbLoop, aritiesMap, globalClassFields
+        , bound, alive, calleeDefArgs: paramTypes, argsArray: argsArr, argsFree, isTco: false
+        }
+      emitOneArg i arg =
+        if i == wSpec.sbParamIdx then { bind: "", code: "&mut *" <> sb.sbVar }
         else case Map.lookup i otherStMap of
           Just sp ->
             let stInfo = fromMaybe { vecVar: "", elemKind: sp.elemKind, readOnly: sp.readOnly } (localVarName arg >>= flip Map.lookup reuseContext.intSTArrVars)
-            in if sp.readOnly then "&" <> stInfo.vecVar <> "[..]" else "&mut *" <> stInfo.vecVar
+            in { bind: "", code: if sp.readOnly then "&" <> stInfo.vecVar <> "[..]" else "&mut *" <> stInfo.vecVar }
           Nothing ->
             let argAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
-                raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg
-                pTy = fromMaybe Any (Array.index paramTypes i)
-            in boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) raw
-      ) argsArr
-      call = wSpec.workerName <> "(" <> String.joinWith ", " argCodes <> ")"
+            in case wSpec.borrowedAdtParam of
+              Just ab | ab.paramIdx == i ->
+                case matchArrayIndexRead currentMod arg of
+                  Just { arrE, idxE }
+                    | Just arrNm <- localVarName arrE
+                    , isDirectValueLocal reuseContext arrNm
+                    , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound arrE) == "crate::UnknownType" ->
+                        let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.insert arrNm argAlive) false idxE
+                            idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+                        in case Map.lookup arrNm reuseContext.boxedArraySliceVars of
+                          Just slVar ->
+                            let mbBce = reuseContext.sliceBce >>= \bce -> emitBceUsizeIndex (activeInt32Vars reuseContext mbLoop) bce arrNm idxE
+                                readExpr = case mbBce of
+                                  Just "__BCE_STATIC__" -> "(unsafe { " <> slVar <> ".get_unchecked((" <> idxCode <> ") as usize) }).unwrap_class_ref::<" <> ab.innerAdt <> ">()"
+                                  Just uIdx -> "(unsafe { " <> slVar <> ".get_unchecked(" <> uIdx <> ") }).unwrap_class_ref::<" <> ab.innerAdt <> ">()"
+                                  Nothing -> "(&" <> slVar <> "[(" <> idxCode <> ") as usize]).unwrap_class_ref::<" <> ab.innerAdt <> ">()"
+                            in { bind: "", code: readExpr }
+                          Nothing ->
+                            let arrRef = borrowValueLocalExpr reuseContext arrNm
+                                idxVar = "__sb_i_" <> show i
+                                ownVar = "__sb_own_" <> show i
+                                refVar = "__sb_a_" <> show i
+                                bindCode =
+                                  "let " <> idxVar <> ": usize = (" <> idxCode <> ") as usize; "
+                                  <> "let " <> ownVar <> ": crate::UnknownType; "
+                                  <> "let " <> refVar <> ": &" <> ab.innerAdt <> " = if let std::option::Option::Some(__el) = (" <> arrRef <> ").array_get_ref(" <> idxVar <> ") { __el.unwrap_class_ref::<" <> ab.innerAdt <> ">() } else { " <> ownVar <> " = purust_core::cold_call(|| (" <> arrRef <> ").array_get(" <> idxVar <> ")); " <> ownVar <> ".unwrap_class_ref::<" <> ab.innerAdt <> ">() }; "
+                            in { bind: bindCode, code: refVar }
+                  _ ->
+                    { bind: "", code: emitBorrowedAdtArg borrowEnv { paramIdx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: ab.innerAdt, rcBorrow: false } arg argAlive }
+              _ ->
+                if Set.member i wSpec.borrowedRefParams then
+                  case localVarName arg of
+                    Just nm | isDirectValueLocal reuseContext nm && codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) == "crate::UnknownType" ->
+                      { bind: "", code: borrowValueLocalExpr reuseContext nm }
+                    _ ->
+                      let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg
+                          valCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) raw
+                      in { bind: "", code: "&(" <> valCode <> ")" }
+                else
+                  let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg
+                      pTy = fromMaybe Any (Array.index paramTypes i)
+                  in { bind: "", code: boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) raw }
+      argParts = Array.mapWithIndex emitOneArg argsArr
+      binds = String.joinWith "" (map _.bind argParts)
+      callCore = wSpec.workerName <> "(" <> String.joinWith ", " (map _.code argParts) <> ")"
+      call = if binds == "" then callCore else "{ " <> binds <> callCore <> " }"
   pure (if wSpec.discardsRet && wrapUnit then "{ " <> call <> "; crate::Value::Unit }" else call)
 
 -- | Emit a `()` statement for a discarded `EffectBind` RHS targeting a fused `strBuilderVars`

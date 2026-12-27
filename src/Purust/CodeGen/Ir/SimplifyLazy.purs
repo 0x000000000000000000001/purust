@@ -21,7 +21,7 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
@@ -311,11 +311,46 @@ inlineLocalCtorHelperLet currentMod helpers targetName targetMbId targetLvl val 
       Just (Ident n) -> sanitizeIdent n
       Nothing -> "lvl_" <> show (unwrap lvl)
     alphaPrefix = "__purust_ch_" <> targetName <> "_"
+    nonLetBoundNames = goB
+      where
+      goB (NeutralExpr syn) = case syn of
+        Abs ps b ->
+          Set.union (Set.fromFoldable (map (\(Tuple m l) -> identOf m l) (NonEmptyArray.toArray ps))) (goB b)
+        UncurriedAbs ps b ->
+          Set.union (Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)) (goB b)
+        UncurriedEffectAbs ps b ->
+          Set.union (Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)) (goB b)
+        LetRec _ bs b ->
+          let bNames = Set.fromFoldable (map (\(Tuple (Ident n) _) -> sanitizeIdent n) (NonEmptyArray.toArray bs))
+          in Array.foldl (\acc (Tuple _ v) -> Set.union acc (goB v)) (Set.union bNames (goB b)) (NonEmptyArray.toArray bs)
+        _ -> Array.foldl (\acc ch -> Set.union acc (goB ch)) Set.empty (case syn of
+          Typed _ inner -> [ inner ]
+          Syn.TypeApp inner _ -> [ inner ]
+          Let _ _ v b -> [ v, b ]
+          EffectBind _ _ v b -> [ v, b ]
+          EffectPure v -> [ v ]
+          EffectDefer v -> [ v ]
+          App f as -> Array.cons f (NonEmptyArray.toArray as)
+          UncurriedApp f as -> Array.cons f as
+          UncurriedEffectApp f as -> Array.cons f as
+          Branch pairs def -> Array.snoc (Array.concatMap (\(Pair c a) -> [ c, a ]) (NonEmptyArray.toArray pairs)) def
+          Accessor base _ -> [ base ]
+          Update base ps -> Array.cons base (map (\(Prop _ v) -> v) ps)
+          CtorSaturated _ _ _ _ fs -> map (\(Tuple _ v) -> v) fs
+          PrimOp (Op1 _ a) -> [ a ]
+          PrimOp (Op2 _ a b) -> [ a, b ]
+          Lit (LitArray xs) -> xs
+          Lit (LitRecord ps) -> map (\(Prop _ v) -> v) ps
+          _ -> [])
     alphaRename env e@(NeutralExpr syn) = case syn of
       Local mbId lvl ->
         let nm = identOf mbId lvl
         in case Map.lookup nm env of
-          Just fresh -> NeutralExpr (Local (Just (Ident fresh)) (Level (-960)))
+          Just { fresh, mbTy } ->
+            let loc = NeutralExpr (Local (Just (Ident fresh)) (Level (-960)))
+            in case mbTy of
+              Just ty -> NeutralExpr (Typed ty loc)
+              Nothing -> loc
           Nothing -> e
       Typed ty inner -> NeutralExpr (Typed ty (alphaRename env inner))
       Syn.TypeApp inner ts -> NeutralExpr (Syn.TypeApp (alphaRename env inner) ts)
@@ -323,13 +358,13 @@ inlineLocalCtorHelperLet currentMod helpers targetName targetMbId targetLvl val 
         let nm = identOf mbId lvl
             fresh = alphaPrefix <> nm
             v' = alphaRename env v
-            b' = alphaRename (Map.insert nm fresh env) b
+            b' = alphaRename (Map.insert nm { fresh, mbTy: Nothing } env) b
         in NeutralExpr (Let (Just (Ident fresh)) (Level (-961)) v' b')
       EffectBind mbId lvl v b ->
         let nm = identOf mbId lvl
             fresh = alphaPrefix <> nm
             v' = alphaRename env v
-            b' = alphaRename (Map.insert nm fresh env) b
+            b' = alphaRename (Map.insert nm { fresh, mbTy: Nothing } env) b
         in NeutralExpr (EffectBind (Just (Ident fresh)) (Level (-961)) v' b')
       Abs ps b ->
         let env' = Array.foldl (\acc (Tuple m l) -> Map.delete (identOf m l) acc) env (NonEmptyArray.toArray ps)
@@ -351,17 +386,36 @@ inlineLocalCtorHelperLet currentMod helpers targetName targetMbId targetLvl val 
          , Just fnNm <- directCallName currentMod fn
          , Just h <- Map.lookup fnNm helpers
          , Array.length argsArr == Array.length h.params ->
-             let paramMap = Map.fromFoldable (Array.mapWithIndex (\i p -> Tuple p (alphaPrefix <> "p" <> show i)) h.params)
+             let bodyBound = nonLetBoundNames h.body
+                 paramPlans = Array.mapWithIndex (\i (Tuple p arg) ->
+                   let expTy = fromMaybe Any (Array.index h.argTypes i)
+                       mbDirect = case localVarName arg of
+                         Just aNm
+                           | p /= "_"
+                           , aNm /= "_"
+                           , aNm /= targetName
+                           , not (String.contains (Pattern alphaPrefix) aNm)
+                           , not (Set.member aNm bodyBound) -> Just aNm
+                         _ -> Nothing
+                   in { i, p, arg, expTy, mbDirect }
+                 ) (Array.zip h.params argsArr)
+                 paramMap = Map.fromFoldable (map (\pl ->
+                   case pl.mbDirect of
+                     Just aNm -> Tuple pl.p { fresh: aNm, mbTy: if pl.expTy == Any then Nothing else Just pl.expTy }
+                     Nothing -> Tuple pl.p { fresh: alphaPrefix <> "p" <> show pl.i, mbTy: Nothing }
+                 ) paramPlans)
                  renamedBody = alphaRename paramMap h.body
-                 inlinedVal = Array.foldr (\(Tuple i (Tuple p arg)) acc ->
-                   let fresh = alphaPrefix <> "p" <> show i
-                       expTy = fromMaybe Any (Array.index h.argTypes i)
-                       typedArg = case expTy of
-                         Any -> arg
-                         _ -> NeutralExpr (Typed expTy arg)
-                   in if p == "_" then NeutralExpr (Let (Just (Ident ("__purust_ch_disc_" <> show i))) (Level (-962)) typedArg acc)
-                      else NeutralExpr (Let (Just (Ident fresh)) (Level (-960)) typedArg acc)
-                 ) renamedBody (Array.mapWithIndex Tuple (Array.zip h.params argsArr))
+                 inlinedVal = Array.foldr (\pl acc ->
+                   case pl.mbDirect of
+                     Just _ -> acc
+                     Nothing ->
+                       let fresh = alphaPrefix <> "p" <> show pl.i
+                           typedArg = case pl.expTy of
+                             Any -> pl.arg
+                             _ -> NeutralExpr (Typed pl.expTy pl.arg)
+                       in if pl.p == "_" then NeutralExpr (Let (Just (Ident ("__purust_ch_disc_" <> show pl.i))) (Level (-962)) typedArg acc)
+                          else NeutralExpr (Let (Just (Ident fresh)) (Level (-960)) typedArg acc)
+                 ) renamedBody paramPlans
              in inlineCtorBranchLet targetName targetMbId targetLvl inlinedVal cont
        _ -> Nothing
 

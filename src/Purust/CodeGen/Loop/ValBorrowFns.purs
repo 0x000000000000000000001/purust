@@ -18,10 +18,12 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ArrayIntrinsic(..))
+import Purust.CodeGen.Types (ArrayIntrinsic(..), InlineEffectLoop(..))
+import Purust.CodeGen.Array.ExnEffectAnalysis (executesInEffectBlock)
 import Purust.CodeGen.Ir.Core (dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall)
+import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Ir.TailJoin (matchTailUnitJoin)
-import Purust.CodeGen.Ir.Analysis (varyingLoopParams)
+import Purust.CodeGen.Ir.Analysis (stripEffectLambda, varyingLoopParams)
 
 -- | Pure top-level helpers (including recursive and mutually-recursive groups)
 -- | whose `Value` (`crate::UnknownType`) parameters are read-only (record/array/
@@ -99,29 +101,67 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
       Just (JoinWithMapArray { sep, fn: cb, arr }) ->
         map (\(Tuple ps cbBody) -> { extras: [ sep, arr ], params: ps, cbBody }) (extractDirectAbsParams 1 cb)
       _ -> Nothing
-    varCapturedInClosure target = goC
+    matchInlineSTRun fn argsArr =
+      case directCallName modNameStr fn, argsArr of
+        Just "Control_Monad_ST_Internal_run", [ action ] | executesInEffectBlock modNameStr action -> Just action
+        _, _ -> Nothing
+    containsInlineSTRun = goS
       where
-      goC e@(NeutralExpr syn) = case syn of
+      goS e@(NeutralExpr syn) = case syn of
+        App fn as | Just _ <- matchInlineSTRun fn (NonEmptyArray.toArray as) -> true
+        _ -> Array.any goS (exprChildren e)
+    varCapturedInClosure target = goC false
+      where
+      goC inSt e@(NeutralExpr syn) = case syn of
+        Typed _ inner -> goC inSt inner
+        Syn.TypeApp inner _ -> goC inSt inner
+        EffectDefer inner -> if inSt then goC true inner else exprMentionsVar target e
+        UncurriedEffectAbs [] inner -> if inSt then goC true inner else exprMentionsVar target e
+        EffectPure inner -> goC false inner
+        EffectBind mbId lvl v b ->
+          if not inSt then exprMentionsVar target e
+          else goC true v || (identOf mbId lvl /= target && goC true b)
         Abs _ _ -> exprMentionsVar target e
         UncurriedAbs _ _ -> exprMentionsVar target e
         UncurriedEffectAbs _ _ -> exprMentionsVar target e
         LetRec _ bs b -> case matchDirectLetRec bs b of
           Just lr ->
             let shadowedLr = lr.nSan == target || Array.elem target lr.params
-            in (not shadowedLr && goC lr.lrBody) || (lr.nSan /= target && goC b)
+            in (not shadowedLr && goC false lr.lrBody) || (lr.nSan /= target && goC inSt b)
           Nothing -> exprMentionsVar target e
-        App fn as -> case inlineArrayIntrinsicParts fn (NonEmptyArray.toArray as) of
-          Just ai -> Array.any goC ai.extras || (not (Array.elem target ai.params) && goC ai.cbBody)
-          Nothing -> Array.any goC (exprChildren e)
+        App fn as ->
+          let argsArr = NonEmptyArray.toArray as
+          in case matchInlineSTRun fn argsArr of
+            Just action -> goC true action
+            Nothing -> case (if inSt then inlineEffectLoopCall modNameStr fn argsArr else Nothing) of
+              Just (InlineForLoop false lo hi lpBody) ->
+                goC false lo || goC false hi || case stripCodegenWrappers lpBody of
+                  NeutralExpr (Abs ps inner) ->
+                    not (Array.any (\(Tuple m l) -> identOf m l == target) (NonEmptyArray.toArray ps)) && goC true (stripEffectLambda inner)
+                  _ -> exprMentionsVar target lpBody
+              Just (InlineWhileLoop false cond lpBody) ->
+                goC true (stripEffectLambda cond) || goC true (stripEffectLambda lpBody)
+              Just (InlineUntilLoop false cond) ->
+                goC true (stripEffectLambda cond)
+              Just (InlineForeachLoop false arr lpBody) ->
+                goC false arr || case stripCodegenWrappers lpBody of
+                  NeutralExpr (Abs ps inner) ->
+                    not (Array.any (\(Tuple m l) -> identOf m l == target) (NonEmptyArray.toArray ps)) && goC true (stripEffectLambda inner)
+                  _ -> exprMentionsVar target lpBody
+              _ -> case inlineArrayIntrinsicParts fn argsArr of
+                Just ai -> Array.any (goC false) ai.extras || (not (Array.elem target ai.params) && goC false ai.cbBody)
+                Nothing -> Array.any (goC false) (exprChildren e)
         UncurriedApp fn as -> case inlineArrayIntrinsicParts fn as of
-          Just ai -> Array.any goC ai.extras || (not (Array.elem target ai.params) && goC ai.cbBody)
-          Nothing -> Array.any goC (exprChildren e)
+          Just ai -> Array.any (goC false) ai.extras || (not (Array.elem target ai.params) && goC false ai.cbBody)
+          Nothing -> Array.any (goC false) (exprChildren e)
+        Branch pairs def ->
+          Array.any (\(Pair c a) -> goC false c || goC inSt a) (NonEmptyArray.toArray pairs) || goC inSt def
         Let mbId lvl v b ->
           let nm = identOf mbId lvl
           in case matchTailUnitJoin nm v b of
-            Just joinBody -> goC joinBody || (nm /= target && goC b)
-            Nothing -> goC v || (nm /= target && goC b)
-        _ -> Array.any goC (exprChildren e)
+            Just joinBody -> goC inSt joinBody || (nm /= target && goC inSt b)
+            Nothing -> goC false v || (nm /= target && goC inSt b)
+        _ -> Array.any (goC false) (exprChildren e)
     varMayFlow cMap target = goF
       where
       goF e = case stripCodegenWrappers e of
@@ -149,7 +189,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                 Array.any (\(Tuple i a) -> Set.member i cIdxs && goF a) (Array.mapWithIndex Tuple as)
               Nothing -> false
         _ -> false
-    varConsumedForReuse cMap allowSmallBindReuse target = goR false
+    varConsumedForReuse cMap allowSmallBindReuse target = goR false false
       where
       isClosedRecArrBind arr cb = case stripCodegenWrappers arr of
         NeutralExpr (UncurriedApp rFn [ loE, hiE ]) | directCallName modNameStr rFn == Just "Data_Array_rangeImpl" ->
@@ -189,6 +229,8 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                       || fnNm == "Data_Array_deleteAt" || fnNm == "Data_Array__deleteAt"
                       || fnNm == "Data_Array_insertAt" || fnNm == "Data_Array__insertAt"
                       || fnNm == "Data_Array_reverse" || fnNm == "Data_Array_sortBy"
+                      || fnNm == "Data_Array_ST_unsafeThaw" || fnNm == "Data_Array_ST_unsafeThawImpl"
+                      || fnNm == "Data_Array_ST_thaw" || fnNm == "Data_Array_ST_thawImpl"
                       || fnNm == "Data_Map_Internal_insert" || fnNm == "Data_Map_Internal_insertWith"
                       || fnNm == "Data_Map_Internal_delete" || fnNm == "Data_Map_Internal_alter"
                       || fnNm == "Data_Map_Internal_update" || fnNm == "Data_Map_Internal_union"
@@ -201,78 +243,139 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                        (Array.mapWithIndex Tuple args)
                    Nothing -> false
             Nothing -> false
-      goR inLoop e@(NeutralExpr syn) = case syn of
-        Typed _ inner -> goR inLoop inner
-        Syn.TypeApp inner _ -> goR inLoop inner
+      goR inLoop inSt e@(NeutralExpr syn) = case syn of
+        Typed _ inner -> goR inLoop inSt inner
+        Syn.TypeApp inner _ -> goR inLoop inSt inner
+        EffectDefer inner -> if inSt then goR inLoop true inner else false
+        UncurriedEffectAbs [] inner -> if inSt then goR inLoop true inner else false
+        EffectPure inner -> goR inLoop false inner
+        EffectBind mbId lvl v b ->
+          if not inSt then false
+          else goR inLoop true v || (identOf mbId lvl /= target && goR inLoop true b)
         Update base _ | rootOf base == Just target -> true
-        App fn as
-          | isOwningCall inLoop fn (NonEmptyArray.toArray as) -> true
-          | Just ai <- inlineArrayIntrinsicParts fn (NonEmptyArray.toArray as) ->
-              Array.any (goR inLoop) ai.extras || (not (Array.elem target ai.params) && goR inLoop ai.cbBody)
+        App fn as ->
+          let argsArr = NonEmptyArray.toArray as
+          in if isOwningCall inLoop fn argsArr then true
+             else case matchInlineSTRun fn argsArr of
+               Just action -> goR inLoop true action
+               Nothing -> case (if inSt then inlineEffectLoopCall modNameStr fn argsArr else Nothing) of
+                 Just (InlineForLoop false lo hi lpBody) ->
+                   goR inLoop false lo || goR inLoop false hi || case stripCodegenWrappers lpBody of
+                     NeutralExpr (Abs ps inner) ->
+                       not (Array.any (\(Tuple m l) -> identOf m l == target) (NonEmptyArray.toArray ps)) && goR true true (stripEffectLambda inner)
+                     _ -> false
+                 Just (InlineWhileLoop false cond lpBody) ->
+                   goR true true (stripEffectLambda cond) || goR true true (stripEffectLambda lpBody)
+                 Just (InlineUntilLoop false cond) ->
+                   goR true true (stripEffectLambda cond)
+                 Just (InlineForeachLoop false arr lpBody) ->
+                   goR inLoop false arr || case stripCodegenWrappers lpBody of
+                     NeutralExpr (Abs ps inner) ->
+                       not (Array.any (\(Tuple m l) -> identOf m l == target) (NonEmptyArray.toArray ps)) && goR true true (stripEffectLambda inner)
+                     _ -> false
+                 _ -> case inlineArrayIntrinsicParts fn argsArr of
+                   Just ai -> Array.any (goR inLoop false) ai.extras || (not (Array.elem target ai.params) && goR inLoop false ai.cbBody)
+                   Nothing -> Array.any (goR inLoop false) (exprChildren e)
         UncurriedApp fn as
           | isOwningCall inLoop fn as -> true
           | Just ai <- inlineArrayIntrinsicParts fn as ->
-              Array.any (goR inLoop) ai.extras || (not (Array.elem target ai.params) && goR inLoop ai.cbBody)
+              Array.any (goR inLoop false) ai.extras || (not (Array.elem target ai.params) && goR inLoop false ai.cbBody)
+        UncurriedEffectApp fn as
+          | isOwningCall inLoop fn as -> true
+          | otherwise -> Array.any (goR inLoop false) (exprChildren e)
+        Branch pairs def ->
+          Array.any (\(Pair c a) -> goR inLoop false c || goR inLoop inSt a) (NonEmptyArray.toArray pairs) || goR inLoop inSt def
         Let mbId lvl v b ->
           let nm = identOf mbId lvl
           in case matchTailUnitJoin nm v b of
-            Just joinBody -> goR inLoop joinBody || (nm /= target && goR inLoop b)
-            Nothing -> goR inLoop v || (nm /= target && goR inLoop b) || (nm /= target && varMayFlow cMap target v && varConsumedForReuse cMap false nm b)
+            Just joinBody -> goR inLoop inSt joinBody || (nm /= target && goR inLoop inSt b)
+            Nothing -> goR inLoop false v || (nm /= target && goR inLoop inSt b) || (nm /= target && varMayFlow cMap target v && varConsumedForReuse cMap false nm b)
         LetRec _ bs b -> case matchDirectLetRec bs b of
           Just lr ->
             let shadowedLr = lr.nSan == target || Array.elem target lr.params
-            in (not shadowedLr && goR true lr.lrBody) || (lr.nSan /= target && goR inLoop b)
+            in (not shadowedLr && goR true false lr.lrBody) || (lr.nSan /= target && goR inLoop inSt b)
           Nothing -> false
         Abs _ _ -> false
         UncurriedAbs _ _ -> false
         UncurriedEffectAbs _ _ -> false
-        _ -> Array.any (goR inLoop) (exprChildren e)
-    hasValBorrowUse knownBorrows target = goU
+        _ -> Array.any (goR inLoop false) (exprChildren e)
+    walkValBorrowUse callsOnly selfName knownBorrows target = goU false
       where
       isReadArrayCall fn args = case directCallName modNameStr fn of
         Just fnNm ->
           (fnNm == "Data_Array_indexImpl" || fnNm == "Data_Array_unsafeIndexImpl" || fnNm == "Data_Array_length" || fnNm == "Data_Array_slice")
             && Array.any (\a -> localVarName a == Just target) args
         Nothing -> false
-      isBorrowedCallArg fn args = case directCallName modNameStr fn >>= \fnNm -> Map.lookup fnNm knownBorrows of
-        Just bIdxs ->
-          Array.any (\(Tuple i a) -> Set.member i bIdxs && localVarName a == Just target)
-            (Array.mapWithIndex Tuple args)
-        Nothing -> false
-      goU e@(NeutralExpr syn) = if isEffectNode e then false else case syn of
-        Typed _ inner -> goU inner
-        Syn.TypeApp inner _ -> goU inner
-        Accessor base (GetProp _) | localVarName base == Just target -> true
-        Accessor base (GetIndex _) | localVarName base == Just target -> true
-        Accessor base (GetCtorField _ _ _ _ _ _) | localVarName base == Just target -> true
-        PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just target -> true
-        PrimOp (Op1 OpArrayLength a) | localVarName a == Just target -> true
-        PrimOp (Op2 OpArrayIndex a _) | localVarName a == Just target -> true
-        App fn as
-          | isReadArrayCall fn (NonEmptyArray.toArray as) || isBorrowedCallArg fn (NonEmptyArray.toArray as) -> true
-          | Just ai <- inlineArrayIntrinsicParts fn (NonEmptyArray.toArray as) ->
-              Array.any goU ai.extras || (not (Array.elem target ai.params) && goU ai.cbBody)
+      isBorrowedCallArg fn args = case directCallName modNameStr fn of
+        Just fnNm | not callsOnly || fnNm /= selfName -> case Map.lookup fnNm knownBorrows of
+          Just bIdxs ->
+            Array.any (\(Tuple i a) -> Set.member i bIdxs && localVarName a == Just target)
+              (Array.mapWithIndex Tuple args)
+          Nothing -> false
+        _ -> false
+      goU inSt e@(NeutralExpr syn) = if not inSt && isEffectNode e then false else case syn of
+        Typed _ inner -> goU inSt inner
+        Syn.TypeApp inner _ -> goU inSt inner
+        EffectDefer inner -> if inSt then goU true inner else false
+        UncurriedEffectAbs [] inner -> if inSt then goU true inner else false
+        EffectPure inner -> goU false inner
+        EffectBind mbId lvl v b ->
+          if not inSt then false
+          else goU true v || (identOf mbId lvl /= target && goU true b)
+        Accessor base (GetProp _) | not callsOnly && localVarName base == Just target -> true
+        Accessor base (GetIndex _) | not callsOnly && localVarName base == Just target -> true
+        Accessor base (GetCtorField _ _ _ _ _ _) | not callsOnly && localVarName base == Just target -> true
+        PrimOp (Op1 (OpIsTag _) a) | not callsOnly && localVarName a == Just target -> true
+        PrimOp (Op1 OpArrayLength a) | not callsOnly && localVarName a == Just target -> true
+        PrimOp (Op2 OpArrayIndex a _) | not callsOnly && localVarName a == Just target -> true
+        App fn as ->
+          let argsArr = NonEmptyArray.toArray as
+          in if (not callsOnly && isReadArrayCall fn argsArr) || isBorrowedCallArg fn argsArr then true
+             else case matchInlineSTRun fn argsArr of
+               Just action -> goU true action
+               Nothing -> case (if inSt then inlineEffectLoopCall modNameStr fn argsArr else Nothing) of
+                 Just (InlineForLoop false lo hi lpBody) ->
+                   goU false lo || goU false hi || case stripCodegenWrappers lpBody of
+                     NeutralExpr (Abs ps inner) ->
+                       not (Array.any (\(Tuple m l) -> identOf m l == target) (NonEmptyArray.toArray ps)) && goU true (stripEffectLambda inner)
+                     _ -> false
+                 Just (InlineWhileLoop false cond lpBody) ->
+                   goU true (stripEffectLambda cond) || goU true (stripEffectLambda lpBody)
+                 Just (InlineUntilLoop false cond) ->
+                   goU true (stripEffectLambda cond)
+                 Just (InlineForeachLoop false arr lpBody) ->
+                   goU false arr || case stripCodegenWrappers lpBody of
+                     NeutralExpr (Abs ps inner) ->
+                       not (Array.any (\(Tuple m l) -> identOf m l == target) (NonEmptyArray.toArray ps)) && goU true (stripEffectLambda inner)
+                     _ -> false
+                 _ -> case inlineArrayIntrinsicParts fn argsArr of
+                   Just ai -> Array.any (goU false) ai.extras || (not (Array.elem target ai.params) && goU false ai.cbBody)
+                   Nothing -> Array.any (goU false) (exprChildren e)
         UncurriedApp fn as
-          | isReadArrayCall fn as || isBorrowedCallArg fn as -> true
+          | (not callsOnly && isReadArrayCall fn as) || isBorrowedCallArg fn as -> true
           | Just ai <- inlineArrayIntrinsicParts fn as ->
-              Array.any goU ai.extras || (not (Array.elem target ai.params) && goU ai.cbBody)
+              Array.any (goU false) ai.extras || (not (Array.elem target ai.params) && goU false ai.cbBody)
         Branch pairs def ->
           let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray pairs)) def
-          in Array.any (\a -> not (exprMentionsVar target a)) arms || Array.any goU (exprChildren e)
+          in (not callsOnly && Array.any (\a -> not (exprMentionsVar target a)) arms)
+            || Array.any (\(Pair c a) -> goU false c || goU inSt a) (NonEmptyArray.toArray pairs)
+            || goU inSt def
         Let mbId lvl v b ->
           let nm = identOf mbId lvl
           in case matchTailUnitJoin nm v b of
-            Just joinBody -> goU joinBody || (nm /= target && goU b)
-            Nothing -> goU v || (nm /= target && goU b)
+            Just joinBody -> goU inSt joinBody || (nm /= target && goU inSt b)
+            Nothing -> goU false v || (nm /= target && goU inSt b)
         LetRec _ bs b -> case matchDirectLetRec bs b of
           Just lr ->
             let shadowedLr = lr.nSan == target || Array.elem target lr.params
-            in (not shadowedLr && goU lr.lrBody) || (lr.nSan /= target && goU b)
+            in (not shadowedLr && goU false lr.lrBody) || (lr.nSan /= target && goU inSt b)
           Nothing -> false
         Abs _ _ -> false
         UncurriedAbs _ _ -> false
         UncurriedEffectAbs _ _ -> false
-        _ -> Array.any goU (exprChildren e)
+        _ -> Array.any (goU false) (exprChildren e)
+    hasValBorrowUse = walkValBorrowUse false ""
+    hasBorrowedCallArg = walkValBorrowUse true
     extractConsumedSpec (Tuple (Ident rawNm) expr) =
       let identName = modNameStr <> "_" <> sanitizeIdent rawNm
           fnTy = fromMaybe Any (Map.lookup identName aritiesMap)
@@ -282,7 +385,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
             _ -> expr
       in if rawNm == "main" || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
-           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 4000 body ->
+           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin (if containsInlineSTRun body then 900 else 4000) body ->
              let deduped = dedupArgs params
                  retIsClosedRecArr = case unwrapType (extractFinalRetType fnTy) of
                    Array elTy -> case unwrapType elTy of
@@ -328,37 +431,46 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
           fnConsumed = fromMaybe Set.empty (Map.lookup identName consumedMap)
       in if rawNm == "main" || Set.member identName excluded || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
-           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 4000 body ->
-             let deduped = dedupArgs params
-                 mbLoop = if isSelfRec then Just { name: identName, params: deduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty } else Nothing
-                 tailVarying =
-                   if isSelfRec && hasTailSelfCall modNameStr mbLoop body then
-                     varyingLoopParams modNameStr identName deduped body
-                   else Set.empty
-                 elig = Array.mapMaybe (\(Tuple i (Tuple pNm ty)) ->
-                   let pSan = sanitizeIdent pNm
-                       repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
-                   in if pSan /= "_"
-                         && repr == "crate::UnknownType"
-                         && not (Set.member pSan tailVarying)
-                         && exprMentionsVar pSan body
-                         && localVarName (stripCodegenWrappers body) /= Just pSan
-                         && not (varCapturedInClosure pSan body)
-                         && not (Set.member i fnConsumed)
-                      then Just { idx: i, pSan }
-                      else Nothing
-                 ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
-             in if Array.null elig then Nothing else Just { identName, body, elig }
+           Just (Tuple params body) | not (isEffectNode body) ->
+             let isSTRun = containsInlineSTRun body
+             in if not (exprSizeWithin (if isSTRun then 900 else 4000) body) then Nothing
+                else
+                  let deduped = dedupArgs params
+                      mbLoop = if isSelfRec then Just { name: identName, params: deduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty } else Nothing
+                      tailVarying =
+                        if isSelfRec && hasTailSelfCall modNameStr mbLoop body then
+                          varyingLoopParams modNameStr identName deduped body
+                        else Set.empty
+                      elig = Array.mapMaybe (\(Tuple i (Tuple pNm ty)) ->
+                        let pSan = sanitizeIdent pNm
+                            repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
+                        in if pSan /= "_"
+                              && repr == "crate::UnknownType"
+                              && not (Set.member pSan tailVarying)
+                              && exprMentionsVar pSan body
+                              && localVarName (stripCodegenWrappers body) /= Just pSan
+                              && not (varCapturedInClosure pSan body)
+                              && not (Set.member i fnConsumed)
+                           then Just { idx: i, pSan }
+                           else Nothing
+                      ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
+                  in if Array.null elig then Nothing else Just { identName, body, elig, isSTRun, isSmallST: isSTRun && exprSizeWithin 150 body }
            _ -> Nothing
     candidates = Array.concatMap (\g ->
       let isSelfRec = g.recursive && Array.length g.bindings == 1
       in Array.mapMaybe (analyzeCandidate isSelfRec) g.bindings) groups
     stepMap curMap = Map.fromFoldable $ Array.mapMaybe (\c ->
       let curSet = fromMaybe Set.empty (Map.lookup c.identName curMap)
-          nextSet = Set.fromFoldable $ Array.mapMaybe (\e ->
-            if Set.member e.idx curSet || hasValBorrowUse curMap e.pSan c.body
-              then Just e.idx
-              else Nothing) c.elig
+          stEligible =
+            not c.isSTRun
+              || c.isSmallST
+              || Array.any (\e -> hasBorrowedCallArg c.identName curMap e.pSan c.body) c.elig
+          nextSet =
+            if not stEligible then curSet
+            else Set.fromFoldable $ Array.mapMaybe (\e ->
+              if Set.member e.idx curSet || hasValBorrowUse curMap e.pSan c.body
+                then Just e.idx
+                else Nothing) c.elig
       in if Set.isEmpty nextSet then Nothing else Just (Tuple c.identName nextSet)
     ) candidates
     fixpoint n curMap
@@ -366,4 +478,4 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
       | otherwise =
           let nextMap = stepMap curMap
           in if nextMap == curMap then curMap else fixpoint (n - 1) nextMap
-  in fixpoint 5 Map.empty
+  in fixpoint 6 Map.empty

@@ -8,6 +8,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.StringLiteralEmit (emitPushLitIntoStackStr, emitPushLitIntoString)
 import Purust.Utf16 (rustStrLiteral)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
@@ -193,7 +194,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
           in case stripCodegenWrappers p of
             NeutralExpr (Lit (LitString s)) ->
               let lit = rustStrLiteral s
-              in { decl: "", cap: lit <> ".len()", push: "    __sb.push_str(" <> lit <> ");\n" }
+              in { decl: "", cap: lit <> ".len()", push: "    " <> emitPushLitIntoString "__sb" "&mut *__sb" s <> "\n" }
             _ -> case matchShowCall p of
               Just { kind: "int", arg } ->
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arg
@@ -429,7 +430,7 @@ tryEmitStackStrAppend emitExpr renames valueEnums currentMod allZeroArity reuseC
                    varName = "__sp_" <> show i
                in case stripCodegenWrappers p of
                  NeutralExpr (Lit (LitString s)) ->
-                   { decl: "", push: "    __sb.push_str(" <> rustStrLiteral s <> ");\n", sliceExpr: Just (rustStrLiteral s), charExpr: Nothing }
+                   { decl: "", push: "    " <> emitPushLitIntoStackStr "__sb" s <> "\n", sliceExpr: Just (rustStrLiteral s), charExpr: Nothing }
                  _ -> case matchRawChar p of
                    Just arg ->
                      let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arg

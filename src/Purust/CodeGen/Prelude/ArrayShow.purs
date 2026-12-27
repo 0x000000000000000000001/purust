@@ -228,8 +228,19 @@ arrayAndShowRuntimeSource =
   "    if neg { i -= 1; buf[i] = b'-'; }\n" <>
   "    PursString::from_ascii_bytes(&buf[i..])\n" <>
   "}\n\n" <>
-  "#[inline]\npub fn purust_show_bool_into(out: &mut String, b: bool) {\n" <>
-  "    out.push_str(if b { \"true\" } else { \"false\" });\n" <>
+  "#[inline(always)]\npub fn purust_push_short_ascii<const N: usize>(out: &mut String, bytes: &[u8; N]) {\n" <>
+  "    let v = unsafe { out.as_mut_vec() };\n" <>
+  "    let len = v.len();\n" <>
+  "    if v.capacity() - len < N {\n" <>
+  "        v.reserve(N);\n" <>
+  "    }\n" <>
+  "    unsafe {\n" <>
+  "        std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr().add(len), N);\n" <>
+  "        v.set_len(len + N);\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\npub fn purust_show_bool_into(out: &mut String, b: bool) {\n" <>
+  "    if b { purust_push_short_ascii(out, b\"true\"); } else { purust_push_short_ascii(out, b\"false\"); }\n" <>
   "}\n\n" <>
   "#[inline]\nfn purust_show_escape_code(code: u16) -> Option<&'static str> {\n" <>
   "    match code {\n" <>

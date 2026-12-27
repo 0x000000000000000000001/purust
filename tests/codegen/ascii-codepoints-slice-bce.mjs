@@ -427,7 +427,7 @@ test('structural codegen assertions for is_ascii_fast, CodePoints/joinWith intri
 
   // Pass 2: CodePoints & joinWith intrinsics + __into lowering
   const rtFn = fnSlice(`pub fn ${M}_roundTripCps`, `pub fn ${M}_joinDirect`);
-  assert.match(rtFn, /purust_core::purust_to_code_point_array\(/, 'toCodePointArray must lower to purust_to_code_point_array');
+  assert.match(rtFn, /purust_core::purust_(?:str_)?to_code_point_array\(/, 'toCodePointArray must lower to purust_(str_)to_code_point_array');
   assert.match(rtFn, /purust_core::purust_from_code_point_array\(/, 'fromCodePointArray must lower to purust_from_code_point_array');
 
   const jwFn = fnSlice(`pub fn ${M}_joinDirect`, `fn ${M}_wrapJoinInto`);

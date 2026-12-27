@@ -29,6 +29,7 @@ import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal,
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, FusedOptCall(..), ReuseContext, StringIntoSpec)
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.StringLiteralEmit (emitPushLitIntoOutExpr)
 import Purust.Utf16 (rustStrLiteral)
 
 isSimpleCrossStringIntoRepr :: String -> Boolean
@@ -119,6 +120,11 @@ computeStringIntoFns valueEnums modNameStr aritiesMap strBorrowFns adtBorrowFns 
 
     candSet = Set.fromFoldable (map _.identName candidates)
 
+    isPushVar nm x = case stripCodegenWrappers x of
+      NeutralExpr (EffectDefer inner) -> isPushVar nm inner
+      NeutralExpr (App f as) | directCallName modNameStr f == Just "Data_Array_ST_push", [ v, _ ] <- NonEmptyArray.toArray as -> localVarName v == Just nm
+      NeutralExpr (UncurriedEffectApp f [ v, _ ]) | directCallName modNameStr f == Just "Data_Array_ST_pushImpl" -> localVarName v == Just nm
+      _ -> false
     collectCallsInSink :: Boolean -> NeutralExpr -> Set.Set String
     collectCallsInSink inSink e = case stripCodegenWrappers e of
       NeutralExpr (PrimOp (Op2 OpStringAppend l r)) ->
@@ -142,14 +148,29 @@ computeStringIntoFns valueEnums modNameStr aritiesMap strBorrowFns adtBorrowFns 
               _ -> case directCallName modNameStr fn, argsArr of
                 Just "Data_Semigroup_concatString", [ l, r ] ->
                   Set.union (collectCallsInSink true l) (collectCallsInSink true r)
+                Just "Data_Array_ST_push", [ valE, arrE ] ->
+                  Set.union (collectCallsInSink true valE) (collectCallsInSink false arrE)
                 _, _ ->
                   Array.foldl (\acc a -> Set.union acc (collectCallsInSink false a)) Set.empty argsArr
         in Set.union selfCall innerFromIntr
+      NeutralExpr (UncurriedEffectApp fn argsArr) -> case directCallName modNameStr fn, argsArr of
+        Just "Data_Array_ST_pushImpl", [ valE, arrE ] ->
+          Set.union (collectCallsInSink true valE) (collectCallsInSink false arrE)
+        _, _ -> Array.foldl (\acc a -> Set.union acc (collectCallsInSink false a)) Set.empty argsArr
+      NeutralExpr (EffectDefer inner) -> collectCallsInSink inSink inner
+      NeutralExpr (UncurriedEffectAbs _ inner) -> collectCallsInSink inSink inner
+      NeutralExpr (EffectPure inner) -> collectCallsInSink inSink inner
+      NeutralExpr (EffectBind _ _ v b) -> Set.union (collectCallsInSink false v) (collectCallsInSink inSink b)
       NeutralExpr (Branch pairs def) ->
         Array.foldl (\acc (Pair c arm) -> Set.unions [ acc, collectCallsInSink false c, collectCallsInSink inSink arm ])
           (collectCallsInSink inSink def) (NonEmptyArray.toArray pairs)
-      NeutralExpr (Let _ _ val b) ->
-        Set.union (collectCallsInSink false val) (collectCallsInSink inSink b)
+      NeutralExpr (Let mbId lvl val b) ->
+        let nm = localIdentOf mbId lvl
+            isPushSink = case stripCodegenWrappers b of
+              NeutralExpr (EffectDefer (NeutralExpr (EffectBind _ _ ebV _))) -> isPushVar nm ebV
+              NeutralExpr (EffectBind _ _ ebV _) -> isPushVar nm ebV
+              other -> isPushVar nm other
+        in Set.union (collectCallsInSink isPushSink val) (collectCallsInSink inSink b)
       NeutralExpr (LetRec _ bs b) ->
         let bsCalls = Array.foldl (\acc (Tuple _ v) -> Set.union acc (collectCallsInSink false v)) Set.empty (NonEmptyArray.toArray bs)
         in Set.union bsCalls (collectCallsInSink inSink b)
@@ -372,7 +393,7 @@ emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesM
 
   go curReuse curBound curAlive expr = case stripCodegenWrappers expr of
     NeutralExpr (Lit (LitString "")) -> "{}"
-    NeutralExpr (Lit (LitString s)) -> outExpr <> ".push_str(" <> rustStrLiteral s <> ");"
+    NeutralExpr (Lit (LitString s)) -> emitPushLitIntoOutExpr outExpr s
     NeutralExpr (Fail _) -> "unimplemented!()"
     NeutralExpr (PrimOp (Op2 OpStringAppend l r)) ->
       let lCode = go curReuse curBound (Set.union curAlive (freeVariables r)) l

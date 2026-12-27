@@ -83,6 +83,8 @@ type StrBuilderWorkerSpec =
   , arity :: Int
   , sbParamIdx :: Int
   , otherStParams :: Array STWorkerParam
+  , borrowedAdtParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
+  , borrowedRefParams :: Set Int
   , captures :: Array String
   , discardsRet :: Boolean
   }

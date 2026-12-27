@@ -213,6 +213,7 @@ emitBorrowedAdtArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
   in case localVarName arg of
     Just nm | ab.rcBorrow && Set.member nm reuseContext.borrowedRcAdtVars -> nm
     Just nm | not ab.rcBorrow && Set.member nm reuseContext.borrowedAdtVars -> nm
+    Just nm | not ab.rcBorrow && Set.member nm reuseContext.borrowedRefValVars -> "(" <> nm <> ").unwrap_class_ref::<" <> ab.innerAdt <> ">()"
     Just nm
       | not (Set.member nm reuseContext.borrowedAdtVars)
       , not (Set.member nm reuseContext.borrowedRefValVars)
@@ -473,12 +474,50 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                              let bVar = "__si_s_" <> show i
                              in { bind: "let " <> bVar <> ": &str = (" <> nm <> ").unwrap_string_ref(); ", arg: bVar, ascii: Just ("(" <> nm <> ").str_is_ascii_fast()") }
                            _ ->
-                             let isCtorLive = case stripCodegenWrappers argExpr of
+                             let mbCtorFastAscii = case stripCodegenWrappers argExpr of
+                                   NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
+                                     | Just bNm <- localVarName base
+                                     , not (Map.member bNm reuseContext.borrowedTupleVars)
+                                     , not (Map.member bNm reuseContext.unboxedVars)
+                                     , not (Map.member bNm reuseContext.stackListParams) ->
+                                         let bMod = case mbMod of
+                                               Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                                               Nothing -> modNameStr
+                                             bCtor = sanitizeIdent bCn
+                                             baseEnum = if bMod == modNameStr then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
+                                             bEnum = arenaEnumForVar reuseContext.activeArena bNm baseEnum
+                                             fTy = case Map.lookup (bMod <> "_" <> bCtor) aritiesMap of
+                                               Just cT -> fromMaybe Any (Array.index (extractAllArgTypes cT) fIdx)
+                                               Nothing -> Any
+                                             fRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false fTy
+                                             bRepr = operandTypeOf env base
+                                             mArgs = String.joinWith ", " (map (\k -> if k == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
+                                             mbBRef =
+                                               if Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm then Just bNm
+                                               else if Set.member bNm reuseContext.borrowedRcAdtVars then Just ("(" <> bNm <> ").as_ref()")
+                                               else if bRepr == "std::rc::Rc<" <> baseEnum <> ">" then Just ("(" <> bNm <> ").as_ref()")
+                                               else Nothing
+                                             mbPair =
+                                               if fRepr == "purust_core::PursString" then Just "((&**__bf), __bf.is_ascii_fast())"
+                                               else if fRepr == "String" then Just "((&**__bf), __bf.is_ascii())"
+                                               else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just "(__bf.unwrap_string_ref(), __bf.str_is_ascii_fast())"
+                                               else Nothing
+                                         in if bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map" then Nothing
+                                            else case mbBRef, mbPair of
+                                              Just bRef, Just pairE ->
+                                                let bVar = "__si_s_" <> show i
+                                                    aVar = "__si_a_" <> show i
+                                                in Just { bind: "let (" <> bVar <> ", " <> aVar <> "): (&str, bool) = { match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => " <> pairE <> ", _ => unreachable!() } }; ", arg: bVar, ascii: Just aVar }
+                                              _, _ -> Nothing
+                                   _ -> Nothing
+                                 isCtorLive = case stripCodegenWrappers argExpr of
                                    NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) -> case localVarName base of
                                      Just bNm -> not (Map.member bNm reuseContext.unboxedVars) && not (Map.member bNm reuseContext.stackListParams)
                                      Nothing -> false
                                    _ -> false
-                             in if isCtorLive then
+                             in case mbCtorFastAscii of
+                               Just r -> r
+                               Nothing -> if isCtorLive then
                                   let bVar = "__si_s_" <> show i
                                       borrowed = emitBorrowedStrArg env true argExpr argAlive
                                   in { bind: "let " <> bVar <> ": &str = " <> borrowed <> "; ", arg: bVar, ascii: Just (bVar <> ".is_ascii()") }

@@ -269,6 +269,12 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "        if let Value::SharedString(v) = self {\n" <>
   "            return Value::SharedString(v.clone());\n" <>
   "        }\n" <>
+  "        if let Value::FastClass(v) = self {\n" <>
+  "            return Value::FastClass(v.clone());\n" <>
+  "        }\n" <>
+  "        if let Value::ClassShared(v) = self {\n" <>
+  "            return Value::ClassShared(std::rc::Rc::clone(v));\n" <>
+  "        }\n" <>
   "        self.clone_slow()\n" <>
   "    }\n" <>
   "}\n\n" <>

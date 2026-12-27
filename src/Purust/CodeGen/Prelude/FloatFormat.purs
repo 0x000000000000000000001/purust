@@ -112,7 +112,7 @@ floatFormatRuntimeSource =
   "#[inline(always)]\nfn ryu_multiple_of_pow2(value: u64, p: u32) -> bool {\n" <>
   "    (value & ((1u64 << p) - 1)) == 0\n" <>
   "}\n\n" <>
-  "#[inline]\nfn ryu_d2s_core(abs_n: f64) -> (u64, i32) {\n" <>
+  "#[inline(always)]\nfn ryu_d2s_core(abs_n: f64) -> (u64, i32) {\n" <>
   "    let bits = abs_n.to_bits();\n" <>
   "    let ieee_mantissa = bits & ((1u64 << 52) - 1);\n" <>
   "    let ieee_exponent = ((bits >> 52) & ((1u64 << 11) - 1)) as u32;\n" <>
@@ -208,18 +208,24 @@ floatFormatRuntimeSource =
   "        let vm_div100 = vm / 100;\n" <>
   "        if vp_div100 > vm_div100 {\n" <>
   "            let vr_div100 = vr / 100;\n" <>
-  "            let vr_mod100 = (vr - 100 * vr_div100) as u8;\n" <>
-  "            round_up = vr_mod100 >= 50;\n" <>
+  "            round_up = (vr - 100 * vr_div100) >= 50;\n" <>
   "            vr = vr_div100; vp = vp_div100; vm = vm_div100;\n" <>
   "            removed += 2;\n" <>
+  "            loop {\n" <>
+  "                let vp2 = vp / 100;\n" <>
+  "                let vm2 = vm / 100;\n" <>
+  "                if vp2 <= vm2 { break; }\n" <>
+  "                let vr2 = vr / 100;\n" <>
+  "                round_up = (vr - 100 * vr2) >= 50;\n" <>
+  "                vr = vr2; vp = vp2; vm = vm2;\n" <>
+  "                removed += 2;\n" <>
+  "            }\n" <>
   "        }\n" <>
-  "        loop {\n" <>
-  "            let vp_div10 = vp / 10;\n" <>
-  "            let vm_div10 = vm / 10;\n" <>
-  "            if vp_div10 <= vm_div10 { break; }\n" <>
+  "        let vp_div10 = vp / 10;\n" <>
+  "        let vm_div10 = vm / 10;\n" <>
+  "        if vp_div10 > vm_div10 {\n" <>
   "            let vr_div10 = vr / 10;\n" <>
-  "            let vr_mod10 = (vr - 10 * vr_div10) as u8;\n" <>
-  "            round_up = vr_mod10 >= 5;\n" <>
+  "            round_up = (vr - 10 * vr_div10) >= 5;\n" <>
   "            vr = vr_div10; vp = vp_div10; vm = vm_div10;\n" <>
   "            removed += 1;\n" <>
   "        }\n" <>
@@ -269,18 +275,39 @@ floatFormatRuntimeSource =
   "    }\n" <>
   "    ptr\n" <>
   "}\n\n" <>
-  "#[inline(always)]\nunsafe fn purust_write_number_ptr(dst: *mut u8, n: f64) -> usize {\n" <>
-  "    if n.is_nan() {\n" <>
-  "        std::ptr::copy_nonoverlapping(b\"NaN\".as_ptr(), dst, 3);\n" <>
-  "        return 3;\n" <>
-  "    }\n" <>
-  "    if n == 0.0 {\n" <>
+  "#[inline(always)]\nfn ryu_decimal_length17(v: u64) -> usize {\n" <>
+  "    if v >= 100_000_000_000_000_000 { 18 }\n" <>
+  "    else if v >= 10_000_000_000_000_000 { 17 }\n" <>
+  "    else if v >= 1_000_000_000_000_000 { 16 }\n" <>
+  "    else if v >= 100_000_000_000_000 { 15 }\n" <>
+  "    else if v >= 10_000_000_000_000 { 14 }\n" <>
+  "    else if v >= 1_000_000_000_000 { 13 }\n" <>
+  "    else if v >= 100_000_000_000 { 12 }\n" <>
+  "    else if v >= 10_000_000_000 { 11 }\n" <>
+  "    else if v >= 1_000_000_000 { 10 }\n" <>
+  "    else if v >= 100_000_000 { 9 }\n" <>
+  "    else if v >= 10_000_000 { 8 }\n" <>
+  "    else if v >= 1_000_000 { 7 }\n" <>
+  "    else if v >= 100_000 { 6 }\n" <>
+  "    else if v >= 10_000 { 5 }\n" <>
+  "    else if v >= 1_000 { 4 }\n" <>
+  "    else if v >= 100 { 3 }\n" <>
+  "    else if v >= 10 { 2 }\n" <>
+  "    else { 1 }\n" <>
+  "}\n\n" <>
+  "#[inline]\nunsafe fn purust_write_number_ptr(dst: *mut u8, n: f64) -> usize {\n" <>
+  "    let bits = n.to_bits();\n" <>
+  "    let abs_bits = bits & 0x7fff_ffff_ffff_ffff;\n" <>
+  "    if abs_bits == 0 {\n" <>
   "        std::ptr::copy_nonoverlapping(b\"0.0\".as_ptr(), dst, 3);\n" <>
   "        return 3;\n" <>
   "    }\n" <>
-  "    let neg = n < 0.0;\n" <>
-  "    let abs_n = if neg { -n } else { n };\n" <>
-  "    if abs_n.is_infinite() {\n" <>
+  "    let neg = (bits >> 63) != 0;\n" <>
+  "    if abs_bits >= 0x7ff0_0000_0000_0000 {\n" <>
+  "        if abs_bits > 0x7ff0_0000_0000_0000 {\n" <>
+  "            std::ptr::copy_nonoverlapping(b\"NaN\".as_ptr(), dst, 3);\n" <>
+  "            return 3;\n" <>
+  "        }\n" <>
   "        return if neg {\n" <>
   "            std::ptr::copy_nonoverlapping(b\"-Infinity\".as_ptr(), dst, 9);\n" <>
   "            9\n" <>
@@ -289,7 +316,8 @@ floatFormatRuntimeSource =
   "            8\n" <>
   "        };\n" <>
   "    }\n" <>
-  "    if abs_n < 9_007_199_254_740_992.0 && abs_n.fract() == 0.0 {\n" <>
+  "    let abs_n = f64::from_bits(abs_bits);\n" <>
+  "    if abs_n < 9_007_199_254_740_992.0 && abs_n.trunc() == abs_n {\n" <>
   "        let mut d_buf = std::mem::MaybeUninit::<[u8; 24]>::uninit();\n" <>
   "        let end_ptr = d_buf.as_mut_ptr().cast::<u8>().add(24);\n" <>
   "        let mut start_ptr = end_ptr;\n" <>
@@ -312,6 +340,45 @@ floatFormatRuntimeSource =
   "        return pos + 2;\n" <>
   "    }\n" <>
   "    let (mut mant, mut exp10) = ryu_d2s_core(abs_n);\n" <>
+  "    let k0 = ryu_decimal_length17(mant);\n" <>
+  "    let point0 = exp10 + k0 as i32;\n" <>
+  "    if point0 > 0 && point0 < k0 as i32 {\n" <>
+  "        let mut pos = 0usize;\n" <>
+  "        if neg { *dst = b'-'; pos = 1; }\n" <>
+  "        let mut ptr = dst.add(pos + 1 + k0);\n" <>
+  "        let mut m = mant;\n" <>
+  "        if m >= 100_000_000 {\n" <>
+  "            let q = m / 100_000_000;\n" <>
+  "            let r = (m - q * 100_000_000) as u32;\n" <>
+  "            m = q;\n" <>
+  "            ptr = ptr.sub(8);\n" <>
+  "            ryu_write_8digits(ptr, r);\n" <>
+  "            if m >= 100_000_000 {\n" <>
+  "                let q2 = m / 100_000_000;\n" <>
+  "                let r2 = (m - q2 * 100_000_000) as u32;\n" <>
+  "                m = q2;\n" <>
+  "                ptr = ptr.sub(8);\n" <>
+  "                ryu_write_8digits(ptr, r2);\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        ryu_write_u32_back(ptr, m as u32);\n" <>
+  "        let split = point0 as usize;\n" <>
+  "        let mut end = k0;\n" <>
+  "        while end > split && *dst.add(pos + end) == b'0' {\n" <>
+  "            end -= 1;\n" <>
+  "        }\n" <>
+  "        let mut j = 0usize;\n" <>
+  "        while j < split {\n" <>
+  "            *dst.add(pos + j) = *dst.add(pos + j + 1);\n" <>
+  "            j += 1;\n" <>
+  "        }\n" <>
+  "        *dst.add(pos + split) = b'.';\n" <>
+  "        if end == split {\n" <>
+  "            *dst.add(pos + split + 1) = b'0';\n" <>
+  "            return pos + split + 2;\n" <>
+  "        }\n" <>
+  "        return pos + end + 1;\n" <>
+  "    }\n" <>
   "    let mut d_buf = std::mem::MaybeUninit::<[u8; 24]>::uninit();\n" <>
   "    let base_end = d_buf.as_mut_ptr().cast::<u8>().add(24);\n" <>
   "    let mut start_ptr = base_end;\n" <>
@@ -409,7 +476,9 @@ floatFormatRuntimeSource =
   "}\n\n" <>
   "#[inline]\npub fn purust_show_number_into(out: &mut String, n: f64) {\n" <>
   "    let vec = unsafe { out.as_mut_vec() };\n" <>
-  "    vec.reserve(32);\n" <>
+  "    if vec.capacity() - vec.len() < 32 {\n" <>
+  "        vec.reserve(32);\n" <>
+  "    }\n" <>
   "    let old_len = vec.len();\n" <>
   "    let len = unsafe { purust_write_number_ptr(vec.as_mut_ptr().add(old_len), n) };\n" <>
   "    unsafe { vec.set_len(old_len + len); }\n" <>

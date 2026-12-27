@@ -354,7 +354,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineReplicateIntoThawLet currentMod name val body) else Nothing
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
     , \_ -> tryEmitSpeculativeOptPush emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock name val body
-    , \_ -> tryEmitSTStringBuilderLetPush emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock name val body
+    , \_ -> tryEmitSTStringBuilderLetPush emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive inEffectBlock name val body
     , \_ -> if isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLetsWith (maybe Set.empty (\lp -> Set.singleton lp.name) mbLoop) mbId lvl val body)
     , \_ -> tryEmitFusedMapLookup exprCtx name newBound newMbLoop val body
     , \_ -> if isJust reuseContext.targetArrayPush then Nothing else tryEmitFusedMapFindMinMax exprCtx name newBound newMbLoop val body

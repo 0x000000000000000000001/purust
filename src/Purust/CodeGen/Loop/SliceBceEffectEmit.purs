@@ -22,6 +22,7 @@ import Purust.CodeGen.Ir.Analysis (wrapColdFallback)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Loop.SliceBceAnalysis (matchLimitGuard, scanArmSliceReads, sliceVarsOf)
 import Purust.CodeGen.Loop.SliceBceEmit (buildBceGuard, isNonEmptyScan, limitExprCode, matchVarPlusPosConst, mkArmBceCtx)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr)
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, exprChildren, freeVariables, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext)
 import Purust.DataLayout (ValueEnums)
@@ -234,7 +235,7 @@ tryWrapWhileSliceBce inp = do
         Just _ -> Nothing
         Nothing ->
           if not (Map.member rVar r.valRefVars) && not (Map.member rVar sliceMap) && not (Map.member rVar r.intSTArrVars) then
-            let readCall = "Purs_Control_Monad_ST_Internal::Control_Monad_ST_Internal_read_int_ref_now(&" <> rVar <> ")"
+            let readCall = "Purs_Control_Monad_ST_Internal::Control_Monad_ST_Internal_read_int_ref_now(" <> borrowValueLocalExpr r rVar <> ")"
             in Just { isUnscalarized: true, initDecl: "    let __bce_p0: i64 = " <> readCall <> ";\n", startExpr: "__bce_p0", readExpr: readCall }
           else Nothing
   case stripCodegenWrappers inp.condReal of

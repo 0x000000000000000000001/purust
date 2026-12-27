@@ -217,7 +217,7 @@ readStrBuilderWorkerSpec r = do
   sbParamIdx <- readVarInt r
   otherStParams <- readArray r readSTWorkerParam
   discardsRet <- readBool r
-  pure { workerName, arity, sbParamIdx, otherStParams, captures: [], discardsRet }
+  pure { workerName, arity, sbParamIdx, otherStParams, borrowedAdtParam: Nothing, borrowedRefParams: Set.empty, captures: [], discardsRet }
 
 writeStrBuilderWorkers :: BinWriter -> Map String StrBuilderWorkerSpec -> Effect Unit
 writeStrBuilderWorkers w = writeMap w writeStr writeStrBuilderWorkerSpec

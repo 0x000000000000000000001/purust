@@ -160,6 +160,10 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
                      goMode isSubslice v predE && (localVarName sE == Just v || goMode isSubslice v sE)
                    Just "Data_String_CodeUnits_slice", [ bE, eE, sE ] ->
                      goMode isSubslice v bE && goMode isSubslice v eE && (localVarName sE == Just v || goMode isSubslice v sE)
+                   Just "Data_String_CodePoints_toCodePointArray", [ sE ] ->
+                     localVarName sE == Just v || goMode isSubslice v sE
+                   Just "Data_String_CodePoints__toCodePointArray", [ _, _, sE ] ->
+                     localVarName sE == Just v || goMode isSubslice v sE
                    Just "Data_Int_fromString", [ sE ] ->
                      localVarName sE == Just v || goMode isSubslice v sE
                    Just "Data_Int_fromStringAsImpl", [ jE, nE, rE, sE ] ->
@@ -213,6 +217,10 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
                 localVarName sE == Just v || goMode isSubslice v sE
               Just "Data_String_CodeUnits_slice", [ bE, eE, sE ] ->
                 goMode isSubslice v bE && goMode isSubslice v eE && (localVarName sE == Just v || goMode isSubslice v sE)
+              Just "Data_String_CodePoints_toCodePointArray", [ sE ] ->
+                localVarName sE == Just v || goMode isSubslice v sE
+              Just "Data_String_CodePoints__toCodePointArray", [ _, _, sE ] ->
+                localVarName sE == Just v || goMode isSubslice v sE
               Just "Data_Int_fromStringAsImpl", [ jE, nE, rE, sE ] ->
                 goMode isSubslice v jE && goMode isSubslice v nE && goMode isSubslice v rE && (localVarName sE == Just v || goMode isSubslice v sE)
               Just "Data_Number_fromStringImpl", [ sE, finE, jE, nE ] ->

@@ -216,7 +216,7 @@ stringCodePointsRuntimeSource =
   "    }\n" <>
   "}\n\n" <>
   "pub struct PurustCpBuilder {\n" <>
-  "    stack: std::mem::MaybeUninit<[u8; 64]>,\n" <>
+  "    stack: std::mem::MaybeUninit<[u8; 256]>,\n" <>
   "    len: usize,\n" <>
   "    heap: Option<Vec<u8>>,\n" <>
   "    ascii: bool,\n" <>
@@ -228,17 +228,23 @@ stringCodePointsRuntimeSource =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn push(&mut self, cp: i64) {\n" <>
-  "        if (cp as u64) < 0x80 && self.heap.is_none() && self.len < 64 {\n" <>
-  "            unsafe { *self.stack.as_mut_ptr().cast::<u8>().add(self.len) = cp as u8; }\n" <>
-  "            self.len += 1;\n" <>
-  "            return;\n" <>
+  "        if (cp as u64) < 0x80 {\n" <>
+  "            if let Some(ref mut v) = self.heap {\n" <>
+  "                v.push(cp as u8);\n" <>
+  "                return;\n" <>
+  "            }\n" <>
+  "            if self.len < 256 {\n" <>
+  "                unsafe { *self.stack.as_mut_ptr().cast::<u8>().add(self.len) = cp as u8; }\n" <>
+  "                self.len += 1;\n" <>
+  "                return;\n" <>
+  "            }\n" <>
   "        }\n" <>
   "        self.push_slow(cp);\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn push_slow(&mut self, cp: i64) {\n" <>
-  "        if self.heap.is_none() && self.len + 6 <= 64 {\n" <>
+  "        if self.heap.is_none() && self.len + 6 <= 256 {\n" <>
   "            unsafe {\n" <>
   "                let base = self.stack.as_mut_ptr().cast::<u8>().add(self.len);\n" <>
   "                let mut dst = base;\n" <>
@@ -249,7 +255,7 @@ stringCodePointsRuntimeSource =
   "            return;\n" <>
   "        }\n" <>
   "        if self.heap.is_none() {\n" <>
-  "            let mut v = Vec::with_capacity((self.len + 64).max(128));\n" <>
+  "            let mut v = Vec::with_capacity((self.len + 128).max(512));\n" <>
   "            let s = unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), self.len) };\n" <>
   "            v.extend_from_slice(s);\n" <>
   "            self.heap = Some(v);\n" <>
