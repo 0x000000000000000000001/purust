@@ -431,7 +431,9 @@ emitTailRecStepBody cfg = genStepBody
                       then detectUnboxedLetKind valueEnums currentMod curReuse aritiesMap globalClassFields curBound val
                       else Nothing
                     mbBorrowedRefJust =
-                      if Set.member bName bodyVars && onlyBorrowedRefPropUses bName body then
+                      if Set.member bName bodyVars
+                         && codegenExprTypeWithValueEnums valueEnums currentMod false valTy == "crate::UnknownType"
+                         && onlyBorrowedRefPropUses bName body then
                         case stripCodegenWrappers val of
                           NeutralExpr (Accessor optBase (GetCtorField _ _ (ProperName "Maybe") (Ident "Just") _ 0))
                             | Just optNm <- localVarName optBase

@@ -504,7 +504,11 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                 UncurriedEffectAbs _ _ -> false
                 LetRec _ _ _ -> false
                 _ -> Array.all goBA (exprChildren e)
-          onlyBorrowedValRefUse isUnknownVal = goBV
+          isBorrowableAdtRepr r =
+            r /= "std::rc::Rc<Vec<u8>>"
+              && String.indexOf (Pattern "std::rc::Rc<") r == Just 0
+              && SCU.takeRight 1 r == ">"
+          onlyBorrowedValRefUse = goBV
             where
             isSafeCall fnE args =
               let callAllowed = case localVarName fnE of
@@ -512,13 +516,13 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                       let notSelfTco = maybe true (\lp -> lp.name /= gNm) newMbLoop
                       in Array.all (\(Tuple idx a) ->
                            if localVarName a /= Just name then goBV a
-                           else (isUnknownVal && Set.member idx lf.borrowedRefParams)
+                           else Set.member idx lf.borrowedRefParams
                              || (notSelfTco && Map.member idx lf.borrowedRcParams)
                          ) (Array.mapWithIndex Tuple args)
                     _ -> case directCallName currentMod fnE of
-                      Just fqn | isUnknownVal, Just vSet <- Map.lookup fqn bodyReuse.valBorrowFns ->
+                      Just fqn | Just vSet <- Map.lookup fqn bodyReuse.valBorrowFns ->
                         Array.all (\(Tuple idx a) -> (Set.member idx vSet && localVarName a == Just name) || goBV a) (Array.mapWithIndex Tuple args)
-                      Just fqn | isUnknownVal && (fqn == "Data_Array_index" || fqn == "Data_Array_indexImpl" || fqn == "Data_Array_length" || fqn == "Data_Array_slice" || fqn == "Data_Array_unsafeIndexImpl") ->
+                      Just fqn | fqn == "Data_Array_index" || fqn == "Data_Array_indexImpl" || fqn == "Data_Array_length" || fqn == "Data_Array_slice" || fqn == "Data_Array_unsafeIndexImpl" ->
                         Array.all (\a -> localVarName a == Just name || goBV a) args
                       _ -> false
               in not (Set.member name (freeVariables fnE)) && (callAllowed || Array.all goBV args)
@@ -528,11 +532,11 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                 Typed _ inner -> goBV inner
                 Syn.TypeApp inner _ -> goBV inner
                 EffectDefer _ -> false
-                Accessor b' (GetProp _) | isUnknownVal && localVarName b' == Just name -> true
+                Accessor b' (GetProp _) | localVarName b' == Just name -> true
                 PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just name -> true
                 Accessor b' (GetCtorField _ _ _ _ _ _) | localVarName b' == Just name -> true
-                PrimOp (Op1 OpArrayLength a) | isUnknownVal && localVarName a == Just name -> true
-                PrimOp (Op2 OpArrayIndex a b) | isUnknownVal && localVarName a == Just name -> goBV b
+                PrimOp (Op1 OpArrayLength a) | localVarName a == Just name -> true
+                PrimOp (Op2 OpArrayIndex a b) | localVarName a == Just name -> goBV b
                 App fnE as -> isSafeCall fnE (NonEmptyArray.toArray as)
                 UncurriedApp fnE as -> isSafeCall fnE as
                 Local _ _ -> localVarName e /= Just name
@@ -577,9 +581,11 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
           , Map.lookup mbNm reuseContext.unboxedVars == Just UnboxedMaybeRef ->
               let valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
                   valRepr = codegenExprTypeWithValueEnums valueEnums currentMod false valTy
-                  isUnk = valRepr == "crate::UnknownType"
-                  isAdt = String.indexOf (Pattern "std::rc::Rc<") valRepr == Just 0 && SCU.takeRight 1 valRepr == ">"
-              in if (isUnk || isAdt) && onlyBorrowedValRefUse isUnk body then
+              in if isBorrowableAdtRepr valRepr && onlyBorrowedAdtUse valRepr body then
+                   let innerAdt = SCU.dropRight 1 (SCU.drop 12 valRepr)
+                       baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }
+                   in Just ("{\n    let " <> name <> ": &" <> innerAdt <> " = match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf.unwrap_class::<" <> innerAdt <> ">(), _ => unreachable!() };\n    " <> emitExpr renames valueEnums currentMod allZeroArity baReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
+                 else if valRepr == "crate::UnknownType" && onlyBorrowedValRefUse body then
                    let brReuse = bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }
                    in Just ("{\n    let " <> name <> ": &crate::UnknownType = match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() };\n    " <> emitExpr renames valueEnums currentMod allZeroArity brReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
                  else Nothing
@@ -594,7 +600,7 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                   valRepr = codegenExprTypeWithValueEnums valueEnums currentMod false valTy
                   fIdent = recordFieldIdent renames k
                   mbRefK = lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k
-              in if String.indexOf (Pattern "std::rc::Rc<") valRepr == Just 0 && SCU.takeRight 1 valRepr == ">" && onlyBorrowedAdtUse valRepr body then
+              in if isBorrowableAdtRepr valRepr && onlyBorrowedAdtUse valRepr body then
                    let innerAdt = SCU.dropRight 1 (SCU.drop 12 valRepr)
                        baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }
                    in case mbRefK of
@@ -603,7 +609,7 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                      Nothing ->
                        Just ("{\n    let " <> name <> ": &" <> innerAdt <> " = " <> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_class::<" <> innerAdt <> ">();\n    " <> emitExpr renames valueEnums currentMod allZeroArity baReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
                      _ -> Nothing
-                 else if valRepr == "crate::UnknownType" && isNothing mbRefK && onlyBorrowedValRefUse true body then
+                 else if valRepr == "crate::UnknownType" && isNothing mbRefK && onlyBorrowedValRefUse body then
                    let brReuse = bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }
                    in Just ("{\n    let " <> name <> ": &crate::UnknownType = " <> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap();\n    " <> emitExpr renames valueEnums currentMod allZeroArity brReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
                  else Nothing
@@ -620,11 +626,11 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
               in case borrowedAdtBaseRef base bEnum of
                 Nothing -> Nothing
                 Just bRef ->
-                  if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && String.indexOf (Pattern "std::rc::Rc<") fRepr == Just 0 && SCU.takeRight 1 fRepr == ">" && onlyBorrowedAdtUse fRepr body then
+                  if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && isBorrowableAdtRepr fRepr && onlyBorrowedAdtUse fRepr body then
                     let innerAdt = SCU.dropRight 1 (SCU.drop 12 fRepr)
                         baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }
                     in Just ("{\n    let mut " <> name <> ": &" <> innerAdt <> " = { match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() } };\n    " <> emitExpr renames valueEnums currentMod allZeroArity baReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
-                  else if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") && onlyBorrowedValRefUse true body then
+                  else if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") && onlyBorrowedValRefUse body then
                     let brReuse = bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }
                     in Just ("{\n    let " <> name <> ": &crate::UnknownType = { match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() } };\n    " <> emitExpr renames valueEnums currentMod allZeroArity brReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
                   else Nothing
