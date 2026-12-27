@@ -14,11 +14,11 @@ fn loop_and_done_through_pure_and_suspended_free() {
 
 #[test]
 fn done_preserves_payloads_and_shared_free_is_replayable() {
-    let array = Rc::new(vec![mk_int(42)]);
+    let array = PerceusPtr::new(vec![mk_int(42)]);
     let computation = FreeMonadRecProbe_payload(Value::Array(array.clone()));
     for _ in 0..2 {
         let returned = FreeMonadRecProbe_run(computation.clone()).unwrap_array();
-        assert!(Rc::ptr_eq(&array, &returned));
+        assert!(PerceusPtr::ptr_eq(&array, &returned));
     }
     let value = FreeMonadRecProbe_run(FreeMonadRecProbe_payload(mk_string("done")));
     assert_eq!(value.unwrap_string(), "done");

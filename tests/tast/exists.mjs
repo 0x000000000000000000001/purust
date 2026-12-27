@@ -66,10 +66,10 @@ fn main() {
     let text = Data_Exists_mkExists(mk_string("same value"));
     let identity = Func1::Static(|value: Value| value);
     assert_eq!(Data_Exists_runExists(identity.clone(), text).unwrap_string(), "same value");
-    let array = Rc::new(vec![mk_int(7)]);
+    let array = PerceusPtr::new(vec![mk_int(7)]);
     let hidden = Data_Exists_mkExists(Value::Array(array.clone()));
     let returned = Data_Exists_runExists(identity.clone(), hidden).unwrap_array();
-    assert!(Rc::ptr_eq(&array, &returned), "packing must preserve payload identity");
+    assert!(PerceusPtr::ptr_eq(&array, &returned), "packing must preserve payload identity");
 
     let seen = calls.clone();
     let action = Func1::Shared(Rc::new(move |_| {

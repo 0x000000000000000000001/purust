@@ -116,8 +116,9 @@ fn payload_references_are_preserved_and_released() {
     struct Payload { count: i64 }
     let record = Rc::new(Payload { count: 42 });
     let weak_record = Rc::downgrade(&record);
-    let array = Rc::new(vec![mk_int(1), mk_int(2)]);
-    let weak_array = Rc::downgrade(&array);
+    let array_elem = Rc::new(Payload { count: 99 });
+    let weak_array = Rc::downgrade(&array_elem);
+    let array = PerceusPtr::new(vec![mk_int(1), Value::Class(array_elem)]);
     let object = fresh();
     run(Foreign_Object_ST_poke("record".into(), Value::Class(record.clone()), object.clone()));
     run(Foreign_Object_ST_poke("array".into(), Value::Array(array.clone()), object.clone()));
@@ -126,7 +127,7 @@ fn payload_references_are_preserved_and_released() {
     if let Value::Class(payload) = stored {
         assert!(std::ptr::eq(payload.as_ref().downcast_ref::<Payload>().unwrap(), record.as_ref()));
     } else { panic!("Record payload was replaced"); }
-    assert!(Rc::ptr_eq(&peek("array", object.clone()).unwrap_array(), &array));
+    assert!(PerceusPtr::ptr_eq(&peek("array", object.clone()).unwrap_array(), &array));
     drop(record); drop(array);
     assert!(weak_record.upgrade().is_some()); assert!(weak_array.upgrade().is_some());
     run(Foreign_Object_ST_delete("record".into(), object.clone()));

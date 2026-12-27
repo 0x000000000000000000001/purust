@@ -8,6 +8,7 @@ fn count() -> i64 { run(ModuleInitProbe_Counter_readCount()).unwrap_int() }
 fn same(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Class(left), Value::Class(right)) => Rc::ptr_eq(left, right),
+        (Value::FastClass(left), Value::FastClass(right)) => left.as_ptr() == right.as_ptr(),
         _ => panic!("Expected actual Ref handles"),
     }
 }

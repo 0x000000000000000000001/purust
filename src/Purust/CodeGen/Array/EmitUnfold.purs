@@ -295,8 +295,14 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                 "}"
           in boxUnbox renames valueEnums globalClassFields currentMod appTy Any fusedCode
         Nothing ->
-          let mCode = boxToWithAlive mapTy bound alive mp
-          in boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ let __mv_m = " <> mCode <> "; " <> mapPfx <> "__purust_map_values_to_array(__mv_m.as_ref()) }")
+          case localVarName mp of
+            Just mNm | Set.member mNm reuseContext.borrowedAdtVars ->
+              boxUnbox renames valueEnums globalClassFields currentMod appTy Any (mapPfx <> "__purust_map_values_to_array(" <> mNm <> ")")
+            Just mNm | Set.member mNm reuseContext.borrowedRcAdtVars ->
+              boxUnbox renames valueEnums globalClassFields currentMod appTy Any (mapPfx <> "__purust_map_values_to_array(" <> mNm <> ".as_ref())")
+            _ ->
+              let mCode = boxToWithAlive mapTy bound alive mp
+              in boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ let __mv_m = " <> mCode <> "; " <> mapPfx <> "__purust_map_values_to_array(__mv_m.as_ref()) }")
 
     UnfoldrArray { step, init } ->
       case extractDirectAbsParams 1 step of

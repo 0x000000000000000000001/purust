@@ -374,7 +374,7 @@ export const scanPurustCoreUsageRaw = sources => {
   const structs = new Set(), gets = new Set(), borrows = new Set(), sets = new Set(), mats = new Set(), mutated = new Set();
   for (const src of sources) {
     for (const m of src.matchAll(/\b(Record_[A-Za-z0-9_]+|TypedRecord_[A-Za-z0-9_]+|ClosedRecord_a)\b/g)) structs.add(m[1]);
-    for (const m of src.matchAll(/\b(Record_[A-Za-z0-9_]+|TypedRecord_[A-Za-z0-9_]+|ClosedRecord_a)::make_mut_in_value\(/g)) mutated.add(m[1]);
+    for (const m of src.matchAll(/\b(Record_[A-Za-z0-9_]+|TypedRecord_[A-Za-z0-9_]+|ClosedRecord_a)::(?:make_mut_in_value\(|try_unique_mut_in_value\((?!&mut __purust_dm\b))/g)) mutated.add(m[1]);
     for (const m of src.matchAll(/\.get_([A-Za-z0-9_]+)\(/g)) gets.add(m[1]);
     for (const m of src.matchAll(/\.__purust_borrow_([A-Za-z0-9_]+?)(?:_slow)?\(/g)) borrows.add(m[1]);
     for (const m of src.matchAll(/\.set_([A-Za-z0-9_]+)\(/g)) sets.add(m[1]);

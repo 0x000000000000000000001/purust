@@ -322,8 +322,8 @@ pub fn Main_printOk() -> crate::UnknownType {
       const coreRs = readFileSync(join(outDir, 'purust_core/src/lib.rs'), 'utf8');
 
       // 1. SSO SharedString fast path inside clone_heap / drop_heap (zero __TEXT bloat)
-      assert.match(coreRs, /if !v\.needs_drop\(\) \{ return unsafe \{ std::ptr::read\(self\) \}; \}/, `${mode}: clone_heap must short-circuit inline SSO SharedString`);
-      assert.match(coreRs, /fn drop_heap\(self\)[\s\S]*?if !s\.needs_drop\(\) \{/, `${mode}: drop_heap must short-circuit inline SSO SharedString`);
+      assert.match(coreRs, /fn clone_heap\(&self\) -> Self \{\s*if let Value::SharedString\(v\) = self \{\s*if v\.needs_drop\(\) \{[\s\S]*?\}\s*return unsafe \{ std::ptr::read\(self\) \};\s*\}/, `${mode}: clone_heap must short-circuit inline SSO SharedString`);
+      assert.match(coreRs, /fn drop_heap\(self\)[\s\S]*?if !s\.needs_drop\(\)/, `${mode}: drop_heap must short-circuit inline SSO SharedString`);
 
       // 2. Parametric AdtMonomorph: Tri crossing Either/Maybe IS monomorphized; EscTri crossing unsafeCoerce is NOT!
       assert.match(workerRs, /pub enum Mono_Tri_/, `${mode}: private Tri crossing Either/Maybe must monomorphize`);

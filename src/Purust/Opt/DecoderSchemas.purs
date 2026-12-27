@@ -469,7 +469,7 @@ emit layouts arrays representation name schema =
             _ -> Nothing
           Tuple container item = fromMaybe (Tuple "Array" (name <> "_item(item, absent)?")) packed
           wrap = if container == "Array" || container == "IntArray"
-            then "purust_core::Value::" <> container <> "(std::rc::Rc::new(out))"
+            then "purust_core::Value::" <> container <> "(perceus_ptr::PerceusPtr::new(out))"
             else "purust_core::Value::NativeArray(std::rc::Rc::new(purust_core::" <> container <> "(out).into()))"
       in "let items = raw.array()?;\nlet mut out = Vec::with_capacity(items.len());\nfor item in items { out.push(" <> item <> "); }\nSome(" <> wrap <> ")"
     ObjectSchema fields ->

@@ -357,7 +357,6 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
         isFoldableArray e = isVarIn currentMod "Data.Foldable" "foldableArray" e
         isFoldableList e = isVarIn currentMod "Data.List.Types" "foldableList" e
         isFoldableSet e = isVarIn currentMod "Data.Set" "foldableSet" e
-        isFoldableMap e = isVarIn currentMod "Data.Map.Internal" "foldableMap" e
         isUnfoldableArray e = isVarIn currentMod "Data.Unfoldable" "unfoldableArray" e
         isStepUnfoldr e = isVarIn currentMod "Data.Map.Internal" "stepUnfoldr" e
           || isVarIn currentMod "Data.Map.Internal" "stepUnfoldrUnordered" e
@@ -478,8 +477,6 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
               Just (SetToArray { map: mp })
             "Data_Array", "fromFoldable", [ foldDict, mp ] | isFoldableSet foldDict ->
               Just (SetToArray { map: mp })
-            "Data_Array", "fromFoldable", [ foldDict, mp ] | isFoldableMap foldDict ->
-              Just (MapValuesToArray { map: mp })
             "Data_Array", "fromFoldable", [ foldDict, lst ]
               | isFoldableList foldDict
               , Just mp <- extractMapUnary "values" lst ->

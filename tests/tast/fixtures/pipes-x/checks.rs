@@ -19,9 +19,9 @@ fn closed_and_its_constructor_have_uninhabited_native_inputs() {
 #[test]
 fn retaining_closed_does_not_execute_it_or_change_the_result() {
     assert_eq!(PipesXProbe_keepClosed(mk_int(42)).unwrap_int(), 42);
-    let array = Rc::new(vec![mk_int(42)]);
+    let array = PerceusPtr::new(vec![mk_int(42)]);
     let result = PipesXProbe_keepClosed(Value::Array(array.clone())).unwrap_array();
-    assert!(Rc::ptr_eq(&array, &result));
+    assert!(PerceusPtr::ptr_eq(&array, &result));
     let calls = Rc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let callback = Func1::Shared(Rc::new(move |_: Void| {

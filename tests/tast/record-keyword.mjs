@@ -50,8 +50,8 @@ try {
     assert.match(prelude, /pub final_kw: Option<UnknownType>/);
     assert.match(prelude, /pub self_kw: Option<UnknownType>/);
     assert.match(prelude, /pub fn get_self_kw\(/);
-    assert.match(prelude, /pub gen_kw: Option<UnknownType>/);
-    assert.match(prelude, /pub gen_kw_1: Option<UnknownType>/);
+    assert.match(prelude, /pub gen_kw: (?:i32|Option<UnknownType>)/);
+    assert.match(prelude, /pub gen_kw_1: (?:i32|Option<UnknownType>)/);
     assert.match(prelude, /pub fn get_gen_kw_1\(/);
     assert.match(prelude, /pub _01: Option<UnknownType>/);
     assert.match(prelude, /pub _2: Option<UnknownType>/);
@@ -65,10 +65,10 @@ try {
     assert.match(generated, /pub fn RecordKeywordProbe_readSelf\([^\n]+\) -> i64/);
     assert.match(generated, /pub fn RecordKeywordProbe_readGen\([^\n]+\) -> i64/);
     assert.match(generated, /pub fn RecordKeywordProbe_readNumeric01\([^\n]+\) -> i64/);
-    assert.match(generated, /Record_final_final_kw \{ r#final:/);
-    assert.match(generated, /Record_other_self_kw \{ self_kw:/);
-    assert.match(generated, /Record_gen_kw_gen_kw_1 \{ gen_kw:/);
-    assert.match(generated, /Record__01__2_other \{ _01:/);
+    assert.match(generated, /Record_final_final_kw \{ [^}]*r#final:/);
+    assert.match(generated, /Record_other_self_kw \{ [^}]*self_kw:/);
+    assert.match(generated, /Record_gen_kw_gen_kw_1 \{ [^}]*gen_kw:/);
+    assert.match(generated, /Record__01__2_other \{ [^}]*_01:/);
     const tests = join(rust, 'Purs_RecordKeywordProbe/tests'); mkdirSync(tests);
     writeFileSync(join(tests, 'keyword.rs'), readFileSync(join(fixtures, 'checks.rs')));
     const result = run('cargo', ['test', '--offline', '--manifest-path', manifest,

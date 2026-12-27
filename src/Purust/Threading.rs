@@ -785,7 +785,7 @@ pub fn Purust_Threading_scanPurustCoreUsageRaw(sources_val: Value) -> Value {
                     if j > i + 7 {
                         let nm = &src[i..j];
                         structs.insert(nm.to_owned());
-                        if src[j..].starts_with("::make_mut_in_value(") {
+                        if src[j..].starts_with("::make_mut_in_value(") || (src[j..].starts_with("::try_unique_mut_in_value(") && !src[j..].starts_with("::try_unique_mut_in_value(&mut __purust_dm")) {
                             mutated.insert(nm.to_owned());
                         }
                     }
@@ -796,14 +796,14 @@ pub fn Purust_Threading_scanPurustCoreUsageRaw(sources_val: Value) -> Value {
                     if j > i + 12 {
                         let nm = &src[i..j];
                         structs.insert(nm.to_owned());
-                        if src[j..].starts_with("::make_mut_in_value(") {
+                        if src[j..].starts_with("::make_mut_in_value(") || (src[j..].starts_with("::try_unique_mut_in_value(") && !src[j..].starts_with("::try_unique_mut_in_value(&mut __purust_dm")) {
                             mutated.insert(nm.to_owned());
                         }
                     }
                     i = j; continue;
                 } else if b == b'C' && src[i..].starts_with("ClosedRecord_a") && (i + 14 == n || !purust_rust_word(bytes[i + 14])) {
                     structs.insert("ClosedRecord_a".to_owned());
-                    if src[i + 14..].starts_with("::make_mut_in_value(") {
+                    if src[i + 14..].starts_with("::make_mut_in_value(") || (src[i + 14..].starts_with("::try_unique_mut_in_value(") && !src[i + 14..].starts_with("::try_unique_mut_in_value(&mut __purust_dm")) {
                         mutated.insert("ClosedRecord_a".to_owned());
                     }
                     i += 14; continue;

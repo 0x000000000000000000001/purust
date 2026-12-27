@@ -47,8 +47,8 @@ fn show_preserves_unicode_payload() {
 #[test]
 fn generic_payload_preserves_handles() {
     assert_eq!(VariantPublicProbe_generic(Value::Int(42)).get_value().unwrap_int(), 42);
-    let array = Rc::new(vec![Value::Int(1)]);
-    assert!(Rc::ptr_eq(&array, &VariantPublicProbe_generic(Value::Array(array.clone())).get_value().unwrap_array()));
+    let array = purust_core::PerceusPtr::new(vec![Value::Int(1)]);
+    assert!(purust_core::PerceusPtr::ptr_eq(&array, &VariantPublicProbe_generic(Value::Array(array.clone())).get_value().unwrap_array()));
     let handle = Rc::new(String::from("opaque"));
     let value = VariantPublicProbe_generic(Value::Class(Rc::new(handle.clone()))).get_value();
     assert!(Rc::ptr_eq(&handle, value.unwrap_class::<Rc<String>>()));

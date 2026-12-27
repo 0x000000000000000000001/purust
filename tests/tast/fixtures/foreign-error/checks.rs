@@ -65,8 +65,8 @@ fn primitive_foreign_roundtrips() {
 fn generic_foreign_preserves_values_and_handles() {
     assert_eq!(ForeignProbe_carrier(Value::Int(42)).unwrap_int(), 42);
     assert_eq!(ForeignProbe_carrier(Value::String("ok".into())).unwrap_string(), "ok");
-    let array = Rc::new(vec![Value::Int(1)]);
-    assert!(Rc::ptr_eq(&array, &ForeignProbe_carrier(Value::Array(array.clone())).unwrap_array()));
+    let array = purust_core::PerceusPtr::new(vec![Value::Int(1)]);
+    assert!(purust_core::PerceusPtr::ptr_eq(&array, &ForeignProbe_carrier(Value::Array(array.clone())).unwrap_array()));
     let handle = Rc::new(String::from("opaque"));
     assert!(Rc::ptr_eq(&handle, ForeignProbe_carrier(Value::Class(Rc::new(handle.clone()))).unwrap_class::<Rc<String>>()));
 }

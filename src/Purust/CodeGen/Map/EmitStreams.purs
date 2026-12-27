@@ -464,7 +464,30 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                       argTys = extractAllArgTypes fTy
                       rawRet = extractFinalRetType fTy
                       srcAlive = Set.union alive (freeVariables stepFn)
-                      Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive srcExpr
+                      mbFlatSrc = localVarName srcExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatMapVars)
+                      kArgStr kT owned = if unwrapType kT == String then (if owned then "purust_core::PursString::from_std_string(__k_s)" else "purust_core::PursString::from_str_slice(__k_r)") else boxUnbox renames valueEnums globalClassFields currentMod kT Any (if owned then "purust_core::Value::String(__k_s)" else "purust_core::Value::String(__k_r.to_owned())")
+                      vArgInt vT = if unwrapType vT == Int then "__v_i" else boxUnbox renames valueEnums globalClassFields currentMod vT Any "crate::mk_int(__v_i)"
+                      kArgTup kT = boxUnbox renames valueEnums globalClassFields currentMod kT tupleTy ("std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__k0), purust_core::Value::String(__k1.to_owned())))")
+                      kArgInt kT = if unwrapType kT == Int then "__k_i" else boxUnbox renames valueEnums globalClassFields currentMod kT Any "crate::mk_int(__k_i)"
+                      emitFlatCall accTyStr kTy vTy invokeKV = case mbFlatSrc of
+                        Just (Tuple mNm FlatIntSet) ->
+                          let callE = invokeKV (kArgInt kTy) (boxUnbox renames valueEnums globalClassFields currentMod vTy Any "purust_core::Value::Unit")
+                          in Just (mNm <> ".fold(__mf_init, |__mf_acc: " <> accTyStr <> ", __k_i: i64| -> " <> accTyStr <> " { " <> callE <> " })")
+                        Just (Tuple mNm FlatSortedMap) ->
+                          Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k, __v) in " <> mNm <> ".iter() { __mf_acc = " <> invokeKV (unboxValRef kTy "__k") (unboxValRef vTy "__v") <> "; } __mf_acc }")
+                        Just (Tuple mNm FlatStrIntBorrowedHashMap) ->
+                          if isWithIdx || isSetKey then
+                            Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k_s, __v_i) in " <> mapPrefix <> "__purust_strref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgStr kTy true) (vArgInt vTy) <> "; } __mf_acc }")
+                          else
+                            Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for __v_i in " <> mapPrefix <> "__purust_strref_i64hm_sorted_vals(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV "" (vArgInt vTy) <> "; } __mf_acc }")
+                        Just (Tuple mNm fKind) | fKind == FlatStrHashMap || fKind == FlatStrBorrowedHashMap ->
+                          let hFn = if fKind == FlatStrHashMap then "__purust_strhm_sorted_refs" else "__purust_strref_hm_sorted_refs"
+                          in Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (_, __k_r, __v) in " <> mapPrefix <> hFn <> "(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgStr kTy false) (unboxValRef vTy "__v") <> "; } __mf_acc }")
+                        Just (Tuple mNm FlatTupleHashMap) ->
+                          Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k0, _, __k1, __v) in " <> mapPrefix <> "__purust_tuplehm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgTup kTy) (unboxValRef vTy "__v") <> "; } __mf_acc }")
+                        Just (Tuple mNm FlatTupleBorrowedIntHashMap) ->
+                          Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k0, _, __k1, __v_i) in " <> mapPrefix <> "__purust_tupleref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgTup kTy) (vArgInt vTy) <> "; } __mf_acc }")
+                        _ -> Nothing
                   in if isWithIdx then
                        let kT = fromMaybe Any (Array.index argTys 0)
                            aT0 = fromMaybe Any (Array.index argTys 1)
@@ -476,8 +499,13 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                            accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
                            fnCode = emitBoxed (Func [ kTy, accTy, vTy ] accTy) (Set.unions [ alive, freeVariables initExpr, freeVariables srcExpr ]) stepFn
                            initCode = emitBoxed accTy (Set.union alive (freeVariables srcExpr)) initExpr
+                           foldBody = case emitFlatCall accTyStr kTy vTy (\ka va -> "(__mf_fn).invoke(" <> ka <> ", __mf_acc, " <> va <> ")") of
+                             Just fb -> fb
+                             Nothing ->
+                               let Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive srcExpr
+                               in mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(" <> unboxValRef kTy "__k" <> ", __mf_acc, " <> unboxValRef vTy "__v" <> ") })"
                        in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy
-                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(" <> unboxValRef kTy "__k" <> ", __mf_acc, " <> unboxValRef vTy "__v" <> ") }) }"))
+                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> foldBody <> " }"))
                      else
                        let aT0 = fromMaybe Any (Array.index argTys 0)
                            eT = fromMaybe Any (Array.index argTys 1)
@@ -488,8 +516,13 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                            fnCode = emitBoxed (Func [ accTy, elTy ] accTy) (Set.unions [ alive, freeVariables initExpr, freeVariables srcExpr ]) stepFn
                            initCode = emitBoxed accTy (Set.union alive (freeVariables srcExpr)) initExpr
                            elArg = unboxValRef elTy (if isSetKey then "__k" else "__v")
+                           foldBody = case emitFlatCall accTyStr (if isSetKey then elTy else Any) (if isSetKey then Any else elTy) (\ka va -> "(__mf_fn).invoke(__mf_acc, " <> (if isSetKey then ka else va) <> ")") of
+                             Just fb -> fb
+                             Nothing ->
+                               let Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive srcExpr
+                               in mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(__mf_acc, " <> elArg <> ") })"
                        in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy
-                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(__mf_acc, " <> elArg <> ") }) }"))
+                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> foldBody <> " }"))
                 Just st ->
                   let accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true st.accTy
                       initCode = emitBoxed st.accTy (Set.union alive (Set.union (freeVariables stepFn) (freeVariables srcExpr))) initExpr
@@ -557,12 +590,35 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                                     Tuple lBind lRef = emitBorrowedMapTag "__mf_l" (Set.union srcAlive (freeVariables rExpr)) lExpr
                                     Tuple rBind rRef = emitBorrowedMapTag "__mf_r" srcAlive rExpr
                                 in "{ let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> cmp.bind <> lBind <> rBind <> mapPrefix <> "__purust_map_fold_difference_by(" <> cmp.ref <> ", " <> lRef <> ", " <> rRef <> ", __mf_init, " <> stepClosure <> ") }"
-                        StreamLeaf mExpr -> case flatIntSetVar mExpr, flatSortedMapVar mExpr of
-                          Just mNm, _ ->
+                        StreamLeaf mExpr -> case localVarName mExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatMapVars) of
+                          Just (Tuple mNm FlatIntSet) ->
                             "{ let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mNm <> ".fold(__mf_init, " <> intSetStepClosure <> ") }"
-                          Nothing, Just mNm ->
+                          Just (Tuple mNm FlatSortedMap) ->
                             "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepClosure <> "; for (__k, __v) in " <> mNm <> ".iter() { __mf_acc = __mf_step(__mf_acc, __k, __v); } __mf_acc }"
-                          Nothing, Nothing ->
+                          Just (Tuple mNm FlatStrIntBorrowedHashMap) ->
+                            let bindVInt = if st.vP == "_" then "" else if unwrapType st.vTy == Int then "let mut " <> st.vP <> ": i64 = __v_i; " else "let mut " <> st.vP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.vTy Any "crate::mk_int(__v_i)" <> "; "
+                            in if st.kP == "_" then
+                                 let stepVI = "|" <> accPat <> ": " <> accTyStr <> ", __v_i: i64| -> " <> accTyStr <> " { " <> bindVInt <> bodyCode <> " }"
+                                 in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepVI <> "; for __v_i in " <> mapPrefix <> "__purust_strref_i64hm_sorted_vals(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __v_i); } __mf_acc }"
+                               else
+                                 let bindKO = if unwrapType st.kTy == String then "let mut " <> st.kP <> " = purust_core::PursString::from_std_string(__k_s); " else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy Any "purust_core::Value::String(__k_s)" <> "; "
+                                     stepKVI = "|" <> accPat <> ": " <> accTyStr <> ", __k_s: String, __v_i: i64| -> " <> accTyStr <> " { " <> bindKO <> bindVInt <> bodyCode <> " }"
+                                 in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepKVI <> "; for (__k_s, __v_i) in " <> mapPrefix <> "__purust_strref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k_s, __v_i); } __mf_acc }"
+                          Just (Tuple mNm fKind) | fKind == FlatStrHashMap || fKind == FlatStrBorrowedHashMap ->
+                            let helperFn = if fKind == FlatStrHashMap then "__purust_strhm_sorted_refs" else "__purust_strref_hm_sorted_refs"
+                                bindKR = if st.kP == "_" then "" else if unwrapType st.kTy == String then "let mut " <> st.kP <> " = purust_core::PursString::from_str_slice(__k_r); " else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy Any "purust_core::Value::String(__k_r.to_owned())" <> "; "
+                                stepSR = "|" <> accPat <> ": " <> accTyStr <> ", __k_r: &str, __v: &crate::UnknownType| -> " <> accTyStr <> " { " <> bindKR <> bindV <> bodyCode <> " }"
+                            in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepSR <> "; for (_, __k_r, __v) in " <> mapPrefix <> helperFn <> "(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k_r, __v); } __mf_acc }"
+                          Just (Tuple mNm FlatTupleHashMap) ->
+                            let bindKT = if st.kP == "_" then "" else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy tupleTy ("std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__k0), purust_core::Value::String(__k1.to_owned())))") <> "; "
+                                stepT = "|" <> accPat <> ": " <> accTyStr <> ", __k0: i64, __k1: &str, __v: &crate::UnknownType| -> " <> accTyStr <> " { " <> bindKT <> bindV <> bodyCode <> " }"
+                            in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepT <> "; for (__k0, _, __k1, __v) in " <> mapPrefix <> "__purust_tuplehm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k0, __k1, __v); } __mf_acc }"
+                          Just (Tuple mNm FlatTupleBorrowedIntHashMap) ->
+                            let bindKT = if st.kP == "_" then "" else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy tupleTy ("std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__k0), purust_core::Value::String(__k1.to_owned())))") <> "; "
+                                bindVInt = if st.vP == "_" then "" else if unwrapType st.vTy == Int then "let mut " <> st.vP <> ": i64 = __v_i; " else "let mut " <> st.vP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.vTy Any "crate::mk_int(__v_i)" <> "; "
+                                stepTI = "|" <> accPat <> ": " <> accTyStr <> ", __k0: i64, __k1: &str, __v_i: i64| -> " <> accTyStr <> " { " <> bindKT <> bindVInt <> bodyCode <> " }"
+                            in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepTI <> "; for (__k0, _, __k1, __v_i) in " <> mapPrefix <> "__purust_tupleref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k0, __k1, __v_i); } __mf_acc }"
+                          _ ->
                             let Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive mExpr
                             in "{ let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, " <> stepClosure <> ") }"
                         _ ->

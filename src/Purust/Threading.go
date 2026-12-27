@@ -940,7 +940,7 @@ func ScanPurustCoreUsageRaw(sources []string) []string {
 					if j > i+7 {
 						name := src[i:j]
 						structs[name] = struct{}{}
-						if strings.HasPrefix(src[j:], "::make_mut_in_value(") {
+						if strings.HasPrefix(src[j:], "::make_mut_in_value(") || (strings.HasPrefix(src[j:], "::try_unique_mut_in_value(") && !strings.HasPrefix(src[j:], "::try_unique_mut_in_value(&mut __purust_dm")) {
 							mutated[name] = struct{}{}
 						}
 					}
@@ -954,7 +954,7 @@ func ScanPurustCoreUsageRaw(sources []string) []string {
 					if j > i+12 {
 						name := src[i:j]
 						structs[name] = struct{}{}
-						if strings.HasPrefix(src[j:], "::make_mut_in_value(") {
+						if strings.HasPrefix(src[j:], "::make_mut_in_value(") || (strings.HasPrefix(src[j:], "::try_unique_mut_in_value(") && !strings.HasPrefix(src[j:], "::try_unique_mut_in_value(&mut __purust_dm")) {
 							mutated[name] = struct{}{}
 						}
 					}
@@ -962,7 +962,7 @@ func ScanPurustCoreUsageRaw(sources []string) []string {
 					continue
 				} else if b == 'C' && strings.HasPrefix(src[i:], "ClosedRecord_a") && (i+14 == n || !isWordByte(src[i+14])) {
 					structs["ClosedRecord_a"] = struct{}{}
-					if strings.HasPrefix(src[i+14:], "::make_mut_in_value(") {
+					if strings.HasPrefix(src[i+14:], "::make_mut_in_value(") || (strings.HasPrefix(src[i+14:], "::try_unique_mut_in_value(") && !strings.HasPrefix(src[i+14:], "::try_unique_mut_in_value(&mut __purust_dm")) {
 						mutated["ClosedRecord_a"] = struct{}{}
 					}
 					i += 14

@@ -125,11 +125,27 @@ fn absent_values_are_owned_by_the_result_and_released_with_it() {
     let result = SchemaProbe_decodeText(raw.into());
     let Either::Right(document) = result.as_ref() else { panic!("document"); };
     let note = document.__purust_get_field("note").unwrap();
-    let weak = Rc::downgrade(&note.unwrap_class_shared::<Purs_Data_Maybe::Maybe>());
+    let note_rc = note.unwrap_class_shared::<Purs_Data_Maybe::Maybe>();
+    let weak = Rc::downgrade(&note_rc);
     assert!(matches!(weak.upgrade().unwrap().as_ref(), Purs_Data_Maybe::Maybe::Nothing));
+    drop(note_rc);
     drop(note);
     drop(result);
-    assert!(weak.upgrade().is_none(), "decoding must not retain a global optional cache");
+    if let Some(retained) = weak.upgrade() {
+        assert!(
+            Rc::ptr_eq(&retained, &Purs_Data_Maybe::Maybe::__purust_ctor_Nothing()),
+            "decoding must not retain a global optional cache beyond the nullary Nothing singleton"
+        );
+    }
+    let raw_present = r#"{"actions":[],"active":true,"note":"ephemeral-note"}"#;
+    let present = SchemaProbe_decodeText(raw_present.into());
+    let Either::Right(doc_present) = present.as_ref() else { panic!("present document"); };
+    let p_note = doc_present.__purust_get_field("note").unwrap();
+    let p_weak = Rc::downgrade(&p_note.unwrap_class_shared::<Purs_Data_Maybe::Maybe>());
+    assert!(matches!(p_weak.upgrade().unwrap().as_ref(), Purs_Data_Maybe::Maybe::Just(_)));
+    drop(p_note);
+    drop(present);
+    assert!(p_weak.upgrade().is_none(), "present optional values must be released with the decoded result");
 }
 
 #[test]

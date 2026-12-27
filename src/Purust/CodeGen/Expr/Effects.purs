@@ -55,7 +55,10 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               in if iNm == "_" || iNm == name || not (Set.member iNm (freeVariables body)) then
                    Just (NeutralExpr (EffectBind iMbId iLvl iVal (NeutralExpr (EffectBind mbIdent lvl iCont body))))
                  else Nothing
-            NeutralExpr (EffectPure pureVal) | isEffectNode body || executesInEffectBlockWith reuseContext currentMod body ->
+            NeutralExpr (EffectPure pureVal)
+              | (isEffectNode body || executesInEffectBlockWith reuseContext currentMod body)
+              && Set.member name (freeVariables body)
+              && not (isJust (localVarName pureVal >>= flip Map.lookup reuseContext.unboxedVars)) ->
               Just (NeutralExpr (Let mbIdent lvl pureVal body))
             _ -> Nothing
           else Nothing

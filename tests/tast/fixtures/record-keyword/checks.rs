@@ -104,8 +104,8 @@ fn keyword_and_twin_fields_get_distinct_rust_names() {
 #[test]
 fn collision_fields_keep_the_purescript_dynamic_keys() {
     let mut value = purust_core::Record_gen_kw_gen_kw_1::into_value(purust_core::Record_gen_kw_gen_kw_1 {
-        gen_kw: Some(purust_core::mk_int(7)),
-        gen_kw_1: Some(purust_core::mk_int(11)),
+        gen_kw: 7,
+        gen_kw_1: 11,
         ..Default::default()
     });
     assert_eq!(value.get_gen_kw().unwrap_int(), 7);

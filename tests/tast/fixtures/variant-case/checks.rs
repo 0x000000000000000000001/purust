@@ -46,9 +46,9 @@ fn missing_ordering_callback_throws() { VariantProbe_missingOrd(1, 1); }
 fn carrier_preserves_payloads_and_handles() {
     assert_eq!(VariantProbe_rep("int".into(), Value::Int(42)).get_value().unwrap_int(), 42);
     assert_eq!(VariantProbe_rep("text".into(), Value::String("ok".into())).get_value().unwrap_string(), "ok");
-    let array = Rc::new(vec![Value::Int(1)]);
+    let array = purust_core::PerceusPtr::new(vec![Value::Int(1)]);
     let rep = VariantProbe_rep("array".into(), Value::Array(array.clone()));
-    assert!(Rc::ptr_eq(&array, &rep.get_value().unwrap_array()));
+    assert!(purust_core::PerceusPtr::ptr_eq(&array, &rep.get_value().unwrap_array()));
     let handle = Rc::new(String::from("opaque native payload"));
     let rep = VariantProbe_rep("object".into(), Value::Class(Rc::new(handle.clone())));
     assert!(Rc::ptr_eq(&handle, rep.get_value().unwrap_class::<Rc<String>>()));

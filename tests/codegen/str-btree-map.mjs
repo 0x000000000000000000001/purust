@@ -77,6 +77,7 @@ import Prelude
 import Data.Array as A
 import Data.Foldable (foldl, foldr)
 import Data.FoldableWithIndex (foldlWithIndex, foldrWithIndex)
+import Data.FunctorWithIndex (mapWithIndex)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Number as Num
@@ -223,16 +224,21 @@ main = do
   let mAlt1 = alterInc (makeKey 42) (alterInc "brand_new_alter_key" base500)
   let mAltDel = alterInc (makeKey 200) (Map.insert (makeKey 200) 101 base500)
   let mMapped = map (\\v -> v * 2 + 1) base500
+  let mMapIdx = mapWithIndex (\\k v -> if k == makeKey 10 then v + 777 else v * 3) base500
   let mFilt = Map.filterWithKey (\\_ v -> mod v 3 == 0) base500
   let mFiltKeys = Map.filterKeys (\\k -> k < "m") base500
   let small10 = Map.fromFoldable (map (\\i -> Tuple (makeKey i) (9000 + i)) (iota 10))
+  let other300 = Map.fromFoldable (map (\\i -> Tuple (makeKey (i + 200)) (7000 + i)) (iota 300))
   let uSmallIntoBig = unionMaps base500 small10
   let uBigIntoSmall = unionMaps small10 base500
   let uSelf = unionMaps base500 base500
   let uEq = unionMaps base500 (buildSeq 400)
   let uWith = Map.unionWith (+) base500 small10
   let inter = Map.intersection base500 small10
+  let interBig = Map.intersection base500 other300
+  let interWith = Map.intersectionWith (+) base500 other300
   let diff = Map.difference base500 small10
+  let diffBig = Map.difference base500 other300
   let cowOk =
         -- base500 MUST remain 100% untouched!
         Map.size base500 == 500
@@ -249,6 +255,7 @@ main = do
           && Map.lookup (makeKey 42) mAlt1 == Just 43 && Map.lookup "brand_new_alter_key" mAlt1 == Just 1
           && Map.lookup (makeKey 200) mAltDel == Nothing && Map.size mAltDel == 499
           && Map.lookup (makeKey 10) mMapped == Just 21 && Map.size mMapped == 500
+          && Map.lookup (makeKey 10) mMapIdx == Just 787 && Map.lookup (makeKey 11) mMapIdx == Just 33 && Map.size mMapIdx == 500
           && Map.size mFilt == 167 && checkSorted (A.fromFoldable (Map.keys mFilt))
           && checkSorted (A.fromFoldable (Map.keys mFiltKeys))
           -- Left-biased union checks
@@ -258,7 +265,10 @@ main = do
           && Map.size uEq == 500
           && Map.lookup (makeKey 5) uWith == Just 9010
           && Map.size inter == 10 && Map.lookup (makeKey 5) inter == Just 5
+          && Map.size interBig == 300 && Map.lookup (makeKey 250) interBig == Just 250 && Map.lookup (makeKey 50) interBig == Nothing
+          && Map.size interWith == 300 && Map.lookup (makeKey 250) interWith == Just 7300
           && Map.size diff == 490 && Map.lookup (makeKey 5) diff == Nothing && Map.lookup (makeKey 50) diff == Just 50
+          && Map.size diffBig == 200 && Map.lookup (makeKey 199) diffBig == Just 199 && Map.lookup (makeKey 200) diffBig == Nothing
 
   -- 5. Multi-type payloads (Number IEEE-754 edge values, Record, ADT, newtype, String, Boolean)
   let numMap = foldl (\\m i ->
@@ -393,6 +403,8 @@ main = do
       const mainRs = readFileSync(join(outDir, 'purust_output/Purs_Main/src/lib.rs'), 'utf8');
       assert.ok(mainRs.includes('__purust_map_union_str'), `${mode}: expected __purust_map_union_str in Main`);
       assert.ok(mainRs.includes('__purust_map_alter_opt_str'), `${mode}: expected __purust_map_alter_opt_str in Main`);
+      assert.ok(mainRs.includes('__purust_map_intersection_str'), `${mode}: expected __purust_map_intersection_str in Main`);
+      assert.ok(mainRs.includes('__purust_map_difference_str'), `${mode}: expected __purust_map_difference_str in Main`);
 
       const run = spawnSync(binPath, [], { cwd: dir, encoding: 'utf8' });
       assert.equal(run.status, 0, `${mode} execution failed:\n${run.stdout}\n${run.stderr}`);
