@@ -20,7 +20,7 @@ import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
-import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.String.Pattern (Pattern(..))
 import Data.Traversable (for_)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -31,12 +31,10 @@ import Effect.Exception as Exception
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Main.Options (CliOptions)
-import Mu.Api as Mu
 import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile, untypedPrivateGlobals)
 import PureScript.Backend.Optimizer.Cache as PboCache
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Ident, Module(..), Qualified)
-import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
 import PureScript.Backend.Optimizer.Observation as Observation
 import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..), OptimizationProfile(..))
 import PureScript.Backend.Optimizer.Semantics as Semantics
@@ -44,10 +42,10 @@ import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Cache.Bin as Bin
-import Purust.Cargo.Deps (checkLegacyCargoSidecar, loadCargoCatalog)
-import Purust.Cache.ModuleSummary (ModuleSummary, computeModuleSummary, emptyStubModule, hashGlobalLayout)
+import Purust.Cargo.Deps (loadCargoCatalog)
+import Purust.Cache.ModuleSummary (ModuleSummary, canonicalShape, computeModuleSummary, dedupShapes, emptyStubModule, hashGlobalLayout, sanitizeModKey, scanCacheInput)
 import Purust.Cache.RoutingWire (insertMaybeGpuExport, transitiveDepOwners)
-import Purust.Cache.Store (DaemonWarmState, LoadedEntry, ModuleCacheInput, NativeSession, emptyDaemonWarmState)
+import Purust.Cache.Store (DaemonWarmState, LoadedEntry, NativeSession, emptyDaemonWarmState)
 import Purust.Cache.Store as Store
 import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, GlobalCacheState, hashImplementations, hashInterface)
 import Purust.CodeGen (fieldRenames, recordStructName)
@@ -59,7 +57,7 @@ import Purust.IdiomaticFfi (collectFfiDirectInfo)
 import Purust.Metrics as Metrics
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
-import Purust.Opt.Monomorphization (addModuleTypes, buildGlobalTypes, monomorphizeLocalConstrained)
+import Purust.Opt.Monomorphization (addModuleTypes, buildGlobalTypes, monomorphizeLocalConstrainedWithInfo)
 import Purust.Parallel as Parallel
 import Purust.Threading (detectThreadedReasonFromPrecomputed, scanPurustCoreUsageRaw)
 import Purust.Workspace (WorkspaceModule(..), emitWorkspaceIncremental)
@@ -595,19 +593,19 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
         else Map.fromFoldable $ map (\(Module m) ->
           Tuple (unwrap m.name) { declCount: Array.length m.decls, dataCount: Array.length m.dataDecls }
         ) preMonoArr
-      monoList =
-        if opts.devMode then rawList
+      monoResult =
+        if opts.devMode then { modules: rawList, modifiedMods: Set.empty }
         else
           let
             gt0 = buildGlobalTypes preMonoArr
-            mono1 = monomorphizeLocalConstrained gt0 rawList
+            mono1Res = monomorphizeLocalConstrainedWithInfo gt0 rawList
             gt1 = Array.foldl (\acc mod@(Module m) ->
               case Map.lookup (unwrap m.name) preMonoMap of
                 Just p | Array.length m.decls == p.declCount -> acc
                 _ -> addModuleTypes acc mod
-            ) gt0 (Array.fromFoldable mono1)
-          in monomorphizeAdts gt1 mono1
-      finalArr = List.toUnfoldable monoList :: Array (Module Ann)
+            ) gt0 (Array.fromFoldable mono1Res.modules)
+          in { modules: monomorphizeAdts gt1 mono1Res.modules, modifiedMods: mono1Res.modifiedMods }
+      finalArr = List.toUnfoldable monoResult.modules :: Array (Module Ann)
   inputsArr <- liftEffect $ Parallel.parMapEffect jobs (readModuleInput opts.ffiDir) finalArr
   let inputsMap = Map.fromFoldable inputsArr
   sumsArr <- liftEffect $ Parallel.parMapEffect jobs (\mod@(Module m) -> do
@@ -622,7 +620,7 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
         let dotted = unwrap m.name
             pre = Map.lookup dotted preMonoMap
             cur = Map.lookup dotted sumsMap
-            changed = case pre of
+            changed = Set.member dotted monoResult.modifiedMods || case pre of
               Just p -> Array.length m.decls /= p.declCount || Array.length m.dataDecls /= p.dataCount
               Nothing -> true
         in Tuple dotted (if changed then "MODIFIED" else fromMaybe "" (map _.monoSigHash cur))
@@ -756,45 +754,3 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     , autoThreadedReason
     , globalLayoutHash
     }
-
-scanCacheInput :: Maybe String -> Mu.ModuleManifestEntry -> Effect ModuleCacheInput
-scanCacheInput ffiDir entry = do
-  let adjRs = case String.stripSuffix (Pattern ".purs") entry.path of
-        Just base -> base <> ".rs"
-        Nothing -> ""
-  adjStamp <- if adjRs == "" then pure "" else Bin.fileStamp adjRs
-  Tuple ffiPath ffiStamp <-
-    if adjStamp /= "" then pure (Tuple (Just adjRs) adjStamp)
-    else case ffiDir of
-      Nothing -> pure (Tuple Nothing "")
-      Just _ -> findFfiFile ".rs" [] ffiDir entry.name (Just entry.path) >>= case _ of
-        Nothing -> pure (Tuple Nothing "")
-        Just p -> Tuple (Just p) <$> Bin.fileStamp p
-  case ffiPath of
-    Just p -> checkLegacyCargoSidecar p >>= case _ of
-      Left err -> Exception.throw err
-      Right _ -> pure unit
-    Nothing -> pure unit
-  pure
-    { name: entry.name
-    , path: entry.path
-    , digest: entry.digest
-    , deps: entry.deps
-    , ffiPath
-    , ffiStamp
-    }
-
-sanitizeModKey :: String -> String
-sanitizeModKey = String.replaceAll (Pattern ".") (Replacement "_")
-
-canonicalShape :: String -> String
-canonicalShape shape =
-  String.joinWith "," (Array.nub (Array.sortBy compare (Array.filter (not <<< String.null) (String.split (Pattern ",") shape))))
-
-dedupShapes :: Array { literal :: Boolean, shape :: String } -> Array { literal :: Boolean, shape :: String }
-dedupShapes occs =
-  (foldl (\acc occ ->
-    let k = Tuple occ.literal occ.shape
-    in if Set.member k acc.seen then acc
-       else { seen: Set.insert k acc.seen, out: Array.snoc acc.out occ }
-  ) { seen: Set.empty, out: [] } occs).out

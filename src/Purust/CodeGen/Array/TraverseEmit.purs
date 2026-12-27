@@ -18,7 +18,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), EmitExprFn, LoopContext, PayloadGuess(..), ReuseContext, SortOrdKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFoldStep2, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, extractStateValueBody, inferTypeExpr, isNativeInt32Expr, matchIntRefRead, shadowReuseVars, unsafeInt32Vars)
+import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, extractStateValueBody, inferTypeExpr, isNativeInt32Expr, matchIntRefRead, shadowReuseVars, unsafeInt32Vars, unwrapEffectResultTy)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, stripEffectLambda, mergePayload, evalEffectCode)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
@@ -71,9 +71,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                     let nm = case mbId of
                           Just (Ident n) -> sanitizeIdent n
                           Nothing -> "lvl_" <> show (unwrap lvl)
-                        vTy = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB' v) of
-                          ADT _ _ [t] -> t
-                          _ -> Any
+                        vTy = unwrapEffectResultTy (inferTypeExpr currentMod aritiesMap globalClassFields curB' v)
                     in inferEff (Map.insert nm vTy curB') b
                   NeutralExpr (App fn args)
                     | Just fnNm <- directCallName currentMod fn

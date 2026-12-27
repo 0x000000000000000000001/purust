@@ -164,7 +164,7 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
   threshold <- Grouping.readGroupThreshold
   let useGrouped = Map.size allModules > threshold
   freshResolvedArr <- Parallel.parMapEffect jobs (\{ key: k, generated: g, hasFfi } -> do
-    let tcDepSet = Set.delete k (fromMaybe Set.empty (Map.lookup k finalTcMap))
+    let tcDepSet = Set.filter (\d -> Map.member d allModules) (Set.delete k (fromMaybe Set.empty (Map.lookup k finalTcMap)))
         tcDepList = Array.sort (Set.toUnfoldable tcDepSet :: Array String)
         usedDirect = Set.fromFoldable (directRustDeps tcDepList g.code)
         keptRaw = if hasFfi then Set.intersection tcDepSet (Set.fromFoldable g.imports) else Set.empty
@@ -755,6 +755,7 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
       FieldString -> "S"
       FieldBoxedRecord sn -> "BR:" <> sn
       FieldPerceus -> "P"
+      FieldBoxedArray -> "BA"
     layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
     ) (Map.toUnfoldable (copyLayoutsOf typedRecordLayouts) :: Array _)
@@ -763,7 +764,7 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
     ) (Map.toUnfoldable (refLayoutsOf typedRecordLayouts) :: Array _)
   in
     Bin.sha256Utf8 $ String.joinWith "\x00"
-      [ "core-v7"
+      [ "core-v8"
       , exeFp
       , show threaded
       , String.joinWith "," tokens

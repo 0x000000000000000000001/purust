@@ -45,7 +45,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (DirectEffFnInfo, FusedOptCall(..), LoopContext, ReuseContext)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, dedupArgs, eqPureKeyExpr, exprSizeWithin, extractStateValueBody, inferTypeExpr, isUnconvertedLocal, nullaryValue)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, dedupArgs, eqPureKeyExpr, exprSizeWithin, extractStateValueBody, inferTypeExpr, isUnconvertedLocal, nullaryValue, unwrapEffectResultTy)
 import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall, matchInlineEffectLetRec, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (bodyMayThrowWith, inlineRefModifyCall)
 import Purust.CodeGen.Array.Analysis (isGuaranteedEffectBody)
@@ -321,9 +321,7 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
         let nm = identOf mbId lvl
         if nm == targetVar then pure uV
         else do
-          let vTy = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB v) of
-                ADT _ _ [ t ] -> t
-                _ -> Any
+          let vTy = unwrapEffectResultTy (inferTypeExpr currentMod aritiesMap globalClassFields curB v)
           uB <- go (Map.delete nm recMap) (Map.insert nm vTy curB) b
           pure (uV || uB)
       NeutralExpr (Let mbId lvl v b) ->

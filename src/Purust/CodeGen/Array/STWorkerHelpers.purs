@@ -31,7 +31,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
 import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufEnsureMutMethod, stArrBufSliceMethod, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, extractPeekImplCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, extractPeekImplCall, inferTypeExpr, unwrapEffectResultTy)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
 
 wrapSTWorkerLockBlock
@@ -387,9 +387,7 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
         Nothing ->
           let ebTy = case matchActiveSTWorkerCall currentMod reuseContext eReal of
                 Just (STRetScalar stTy) -> stTy
-                _ -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curBound eVal) of
-                  ADT _ _ [t] -> t
-                  _ -> Any
+                _ -> unwrapEffectResultTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound eVal)
           in go mbSelf (Map.insert eNm ebTy curBound) eBody
     _ -> case matchActiveSTWorkerCall currentMod reuseContext e of
       Just (STRetScalar stTy) -> Just stTy

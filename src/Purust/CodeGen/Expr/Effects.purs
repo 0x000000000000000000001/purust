@@ -1,6 +1,6 @@
 -- | PrimEffect and EffectBind arms for expression emission.
 module Purust.CodeGen.Expr.Effects
-  ( emitPrimEffectArm
+  ( module EffectRefs
   , emitEffectBindArm
   ) where
 
@@ -19,64 +19,15 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), STArrElemKind(..), STWorkerRetKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boundNames, exprChildren, stArrElemType, stArrElemRustType, stArrLogicalRustType, stArrLoadVal, stArrStoreVal, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, stripCodegenWrappers, directCallName, isEffectNode, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, countDirectPropReads, hasLitRecordMentioning, extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchIntRefRead, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, countDirectPropReads, hasLitRecordMentioning, extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchIntRefRead, shadowReuseVars, unwrapEffectResultTy)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, stripEffectLambda, resolveCountedOffset, resolveAffineOffset, resolveBoundedRoIdx, countedUsizeExpr, extractFusedPeekBranch, extractFusedTryBranch, extractFusedPeekLet, evalEffectCode, varUsesTagOrField)
 import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
 import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, pureExprMayThrowWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
 import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUsesInEff, canScalarizeLocalIntRef, canScalarizeLocalValRef)
 import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect)
+import Purust.CodeGen.Expr.EffectRefs (emitPrimEffectArm) as EffectRefs
 import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup, matchBorrowedFrozenSTArr)
 import Purust.Opt.STArrayOpt (matchSTArrSwapBind, matchSameIdxScalarPokeGroup, resolveUnboxedMaybeEff)
-
-emitPrimEffectArm :: ExprCtx -> BackendEffect NeutralExpr -> String
-emitPrimEffectArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive } operation =
-    let prefix = if currentMod == "Control_Monad_ST_Internal" then "crate::" else "Purs_Control_Monad_ST_Internal::"
-        operand otherAlive value = boxUnbox renames valueEnums globalClassFields currentMod Any
-          (inferTypeExpr currentMod aritiesMap globalClassFields bound value)
-          (emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound otherAlive false value)
-        intSTRef refExpr = localVarName refExpr >>= \nm -> case Map.lookup nm reuseContext.intRefVars of
-          Just h | h.isST -> Just h
-          _ -> Nothing
-        valSTRef refExpr = localVarName refExpr >>= \nm -> case Map.lookup nm reuseContext.valRefVars of
-          Just h | h.isST -> Just h
-          _ -> Nothing
-        hoistedSTRef refExpr = localVarName refExpr >>= \nm -> case Map.lookup nm reuseContext.hoistedRefs of
-          Just h | h.isST -> Just h.cellVar
-          _ -> Nothing
-        borrowedSTRef refExpr = case localVarName refExpr of
-          Just nm | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound refExpr) == "crate::UnknownType" ->
-            Just nm
-          _ -> Nothing
-    in case operation of
-      EffectRefRead reference | Just h <- intSTRef reference ->
-        "crate::mk_int(" <> h.valVar <> ")"
-      EffectRefRead reference | Just h <- valSTRef reference ->
-        h.valVar <> ".clone()"
-      EffectRefWrite reference value | Just h <- intSTRef reference ->
-        let valRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false value
-            valInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound value) valRaw
-            markWr = case h.trackWritten of
-              Just wv -> wv <> " = true; "
-              Nothing -> ""
-        in "{ let __rw_v: i64 = " <> valInt <> "; " <> h.valVar <> " = __rw_v; " <> markWr <> "crate::mk_int(__rw_v) }"
-      EffectRefWrite reference value | Just h <- valSTRef reference ->
-        "{ let __rw_v: crate::UnknownType = " <> operand alive value <> "; " <> h.valVar <> " = __rw_v.clone(); __rw_v }"
-      _ ->
-        let call = case operation of
-              EffectRefNew value -> "Control_Monad_ST_Internal_new_now(" <> operand alive value <> ")"
-              EffectRefRead reference -> case hoistedSTRef reference of
-                Just cellVar -> "Control_Monad_ST_Internal_read_cell_now(&" <> cellVar <> ")"
-                Nothing -> case borrowedSTRef reference of
-                  Just nm -> "Control_Monad_ST_Internal_read_ref_now(&" <> nm <> ")"
-                  Nothing -> "Control_Monad_ST_Internal_read_now(" <> operand alive reference <> ")"
-              EffectRefWrite reference value ->
-                let valCode = operand (Set.union alive (freeVariables reference)) value
-                in case hoistedSTRef reference of
-                  Just cellVar -> "Control_Monad_ST_Internal_write_cell_now(" <> valCode <> ", &" <> cellVar <> ")"
-                  Nothing -> case borrowedSTRef reference of
-                    Just nm -> "Control_Monad_ST_Internal_write_ref_now(" <> valCode <> ", &" <> nm <> ")"
-                    Nothing -> "Control_Monad_ST_Internal_write_now(" <> valCode <> ", " <> operand alive reference <> ")"
-        in prefix <> call
 
 emitEffectBindArm :: ExprCtx -> Maybe Ident -> Level -> NeutralExpr -> NeutralExpr -> String
 emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } mbIdent lvl val body =
@@ -95,6 +46,19 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           _ -> e
           
         realVal = stripEffectDefer val
+        flattenedBind =
+          if inEffectBlock then case stripCodegenWrappers realVal of
+            NeutralExpr (EffectBind iMbId iLvl iVal iCont) ->
+              let iNm = case iMbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show (unwrap iLvl)
+              in if iNm == "_" || iNm == name || not (Set.member iNm (freeVariables body)) then
+                   Just (NeutralExpr (EffectBind iMbId iLvl iVal (NeutralExpr (EffectBind mbIdent lvl iCont body))))
+                 else Nothing
+            NeutralExpr (EffectPure pureVal) | isEffectNode body || executesInEffectBlockWith reuseContext currentMod body ->
+              Just (NeutralExpr (Let mbIdent lvl pureVal body))
+            _ -> Nothing
+          else Nothing
         fusedEffProj = simplifyEffectBindCtorProj name realVal body
         fusedTry = do
           actionRaw <- extractTryImplCall currentMod realVal
@@ -116,7 +80,12 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
         fusedSTArrSwap =
           if inEffectBlock then matchSTArrSwapBind currentMod reuseContext.intSTArrVars name realVal body
           else Nothing
-    in case fusedEffProj, fusedTry, fusedPeek, fusedPeekLet, fusedSTArrSwap of
+    in if isJust flattenedBind then
+      case flattenedBind of
+        Just flatExpr ->
+          emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock flatExpr
+        Nothing -> ""
+    else case fusedEffProj, fusedTry, fusedPeek, fusedPeekLet, fusedSTArrSwap of
       Just ep, _, _, _, _ ->
         emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock
           (NeutralExpr (EffectBind (Just (Ident ep.newName)) (Level (-955)) ep.newVal ep.newBody))
@@ -623,9 +592,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               valTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound val
               rawBoundTy = case mbIntReadVar of
                 Just _ -> Int
-                Nothing -> case unwrapType valTy of
-                  ADT _ _ [t] -> t
-                  _ -> Any
+                Nothing -> unwrapEffectResultTy valTy
               tailEffVal = goTail
                 where
                 goTail e = case stripCodegenWrappers e of

@@ -19,6 +19,7 @@ recordDescRuntimeSource hasValueEnums =
   "    String,\n" <>
   "    Perceus,\n" <>
   "    BoxedRecord(&'static RecordVTable),\n" <>
+  "    BoxedArray,\n" <>
   "}\n\n" <>
   "#[cfg(target_pointer_width = \"64\")]\n" <>
   "const _: () = assert!(std::mem::size_of::<Option<perceus_ptr::PerceusPtr<()>>>() == std::mem::size_of::<*mut u8>());\n\n" <>
@@ -52,6 +53,7 @@ recordDescRuntimeSource hasValueEnums =
   "                Some(std::borrow::Cow::Owned(Value::Record(unsafe { PurustRecord::from_raw_parts(raw, vt) })))\n" <>
   "            }\n" <>
   "        }\n" <>
+  "        RecordFieldTag::BoxedArray => Some(std::borrow::Cow::Owned(Value::from_boxed_array_opt_ref(unsafe { &*(fp as *const Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) }))),\n" <>
   "    }\n" <>
   "}\n\n" <>
   "#[inline(never)]\n" <>
@@ -109,6 +111,7 @@ recordDescRuntimeSource hasValueEnums =
   "                    unsafe { (vt.freeze_raw)(&tmp); }\n" <>
   "                }\n" <>
   "            }\n" <>
+  "            RecordFieldTag::BoxedArray => unsafe { (&*(fp as *const Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>)).freeze_immortal(); },\n" <>
   "            _ => {}\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -197,6 +200,12 @@ recordDescRuntimeSource hasValueEnums =
   "            }\n" <>
   "            Ok(())\n" <>
   "        }\n" <>
+  "        (RecordFieldTag::BoxedArray, Value::EmptyArray | Value::Array(_)) => {\n" <>
+  "            let sv = value.into_boxed_array_opt();\n" <>
+  "            unsafe { __purust_ensure_unique_fast(r); }\n" <>
+  "            unsafe { *(r.ptr.0.add(r.vtable.data_offset as usize + d.offset as usize) as *mut Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) = sv; }\n" <>
+  "            Ok(())\n" <>
+  "        }\n" <>
   "        _ => Err(value),\n" <>
   "    }\n" <>
   "}\n\n" <>
@@ -232,6 +241,7 @@ recordDescRuntimeSource hasValueEnums =
     "            RecordFieldTag::ValueEnum(_) => unreachable!(),\n") <>
   "            RecordFieldTag::String => unsafe { *(fp as *mut PursString) = raw.map(|v| v.into_purs_string()).unwrap_or_default(); },\n" <>
   "            RecordFieldTag::Perceus => unsafe { *(fp as *mut Option<PurustPerceus>) = raw.map(|v| v.into_purust_perceus()); },\n" <>
+  "            RecordFieldTag::BoxedArray => unsafe { *(fp as *mut Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) = raw.and_then(|v| v.into_boxed_array_opt()); },\n" <>
   "            RecordFieldTag::BoxedRecord(_) => unreachable!(),\n" <>
   "        }\n" <>
   "    }\n" <>

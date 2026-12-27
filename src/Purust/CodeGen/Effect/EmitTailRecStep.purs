@@ -26,7 +26,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerRetKind(..), ScalarFieldInfo, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemType, stArrGetOpt, stArrGetOptTyped, stripCodegenWrappers, unboxedRetRustType, unwrapType)
-import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchIntRefRead, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchIntRefRead, shadowReuseVars, unwrapEffectResultTy)
 import Purust.CodeGen.Ir.Analysis (evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractFusedTryBranch, matchFusedOptCall, stripEffectLambda, varUsesTagOrField)
 import Purust.CodeGen.Ir.Simplify (detectBoxedAdtSwitch)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, inlineEffectLetWith, matchActiveSTWorkerCall, maySetFastExn, maySetFastExnWith, mayThrowInTryWith)
@@ -292,9 +292,7 @@ emitTailRecStepBody cfg = genStepBody
             valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
             boundTy = case mbIntReadVar of
               Just _ -> Int
-              Nothing -> case unwrapType valTy of
-                ADT _ _ [t] -> t
-                _ -> Any
+              Nothing -> unwrapEffectResultTy valTy
             mbUnboxedMaybeEff =
               if Set.member bName contVars
                 && isNothing mbIntReadVar

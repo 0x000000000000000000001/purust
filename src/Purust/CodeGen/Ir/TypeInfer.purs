@@ -209,6 +209,15 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
   UncurriedEffectApp fn _ ->
     case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound fn) of
       Func _ retTy -> retTy
+      ADT _ [ "Control", "Monad", "ST", "Uncurried", nm ] typeArgs
+        | SCU.indexOf (Pattern "STFn") nm == Just 0
+        , Just retTy <- Array.last typeArgs
+        , Just regTy <- Array.index typeArgs (Array.length typeArgs - 2) ->
+            ADT "ST" [ "Control", "Monad", "ST", "Internal", "ST" ] [ regTy, retTy ]
+      ADT _ [ "Effect", "Uncurried", nm ] typeArgs
+        | SCU.indexOf (Pattern "EffectFn") nm == Just 0
+        , Just retTy <- Array.last typeArgs ->
+            ADT "Effect" [ "Effect", "Effect" ] [ retTy ]
       _ -> Any
   Abs params _ -> Func (map (\_ -> Any) (NonEmptyArray.toArray params)) Any
   UncurriedAbs params _ -> Func (map (\_ -> Any) params) Any

@@ -18,7 +18,7 @@ import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), Expr(..), ExprType(..), Ident(..), Meta(..), Module(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), CaseAlternative(..), CaseGuard(..), Expr(..), ExprType(..), Guard(..), Ident(..), Meta(..), Module(..), Qualified(..))
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.CodeGen (sanitizeIdent, uncurriedFnSignature)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
@@ -127,10 +127,20 @@ stageCoreFnFuncType rootExpr ty =
         ExprAccessor _ _ _ -> true
         other -> extractMeta other == Just IsSyntheticApp
 
+  isTrivialScrutinee s = case stripTypeApp s of
+    ExprVar _ _ -> true
+    ExprLit _ _ -> true
+    ExprAccessor _ base _ -> isTrivialScrutinee base
+    _ -> false
+
   isFnExpr fnBinds e = case stripNewtypeAndTypeApp e of
     ExprAbs _ _ _ -> true
     ExprVar _ (Qualified Nothing ident) -> Set.member ident fnBinds
     ExprLet _ binds body -> isFnExpr (collectFnBinds fnBinds binds) body
+    ExprCase _ _ alts ->
+      let altHasFn (CaseAlternative _ (Unconditional body)) = isFnExpr fnBinds body
+          altHasFn (CaseAlternative _ (Guarded gs)) = Array.any (\(Guard _ body) -> isFnExpr fnBinds body) gs
+      in Array.any altHasFn alts
     _ -> false
 
   collectFnBinds fnBinds binds = foldl addBind fnBinds binds
@@ -143,6 +153,21 @@ stageCoreFnFuncType rootExpr ty =
               if isFnExpr a rhs then Set.insert ident a else a) s bs
         in pass (pass acc)
 
+  hasBranchStagingWork fnBinds = go
+    where
+    go expr = case stripNewtypeAndTypeApp expr of
+      ExprLet _ binds body ->
+        let fnBinds' = collectFnBinds fnBinds binds
+        in if Array.all isSyntheticStagingBind binds then go body
+           else isFnExpr fnBinds' body
+      ExprCase _ scrutinees alts ->
+        (Array.any (not <<< isTrivialScrutinee) scrutinees && isFnExpr fnBinds expr)
+          || Array.any (\alt -> case alt of
+               CaseAlternative _ (Unconditional body) -> go body
+               CaseAlternative _ (Guarded gs) -> Array.any (\(Guard _ body) -> go body) gs
+             ) alts
+      _ -> false
+
   stagedPrefixArity k fnBinds e = case stripTypeApp e of
     ExprAbs _ ident body -> stagedPrefixArity (k + 1) (Set.delete ident fnBinds) body
     ExprLet _ binds body
@@ -151,6 +176,10 @@ stageCoreFnFuncType rootExpr ty =
           in if Array.all isSyntheticStagingBind binds then stagedPrefixArity k fnBinds' body
              else if isFnExpr fnBinds' body then Just k
              else Nothing
+    ExprCase _ _ _
+      | k >= 1
+      , hasBranchStagingWork fnBinds e
+      , isFnExpr fnBinds e -> Just k
     _ -> Nothing
 
   splitFuncTypeAt k = case _ of

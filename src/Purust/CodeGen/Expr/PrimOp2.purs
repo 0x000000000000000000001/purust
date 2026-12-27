@@ -528,7 +528,15 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
               _, _ -> Nothing
             emitBorrowedArrStrEq { arrBase, idx, lit } =
               let callSuffix = ".array_get_str_eq(" <> show idx <> ", " <> rustStrLiteral lit <> ")"
+                  boxedSliceEq fExpr = "(" <> fExpr <> ".as_deref().and_then(|v| v.get(" <> show idx <> ")).is_some_and(|el| el.as_str() == std::option::Option::Some(" <> rustStrLiteral lit <> ")))"
               in case stripCodegenWrappers arrBase of
+                NeutralExpr (Accessor recBase (GetProp k))
+                  | Just bNm <- localVarName recBase
+                  , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                  , Set.member k dr.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+                  , lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k == Just FieldBoxedArray ->
+                      Just (boxedSliceEq (dr.ptrVar <> "." <> recordFieldIdent renames k))
                 NeutralExpr (Accessor recBase (GetProp k))
                   | Just bNm <- localVarName recBase
                   , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
@@ -536,6 +544,19 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
                   , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
                       Just ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> callSuffix <> ")")
+                NeutralExpr (Accessor recBase (GetProp k))
+                  | Just bNm <- localVarName recBase
+                  , not (Map.member bNm reuseContext.unboxedVars)
+                  , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                  , not (Map.member bNm reuseContext.directRecPtrVars)
+                  , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+                  , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
+                  , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
+                  , Set.member k rec.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+                  , lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k == Just FieldBoxedArray ->
+                      let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+                      in Just ("({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> boxedSliceEq ("__rr." <> recordFieldIdent renames k) <> " } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")" <> callSuffix <> " } })")
                 NeutralExpr (Accessor recBase (GetProp k))
                   | Just bNm <- localVarName recBase
                   , not (Map.member bNm reuseContext.unboxedVars)

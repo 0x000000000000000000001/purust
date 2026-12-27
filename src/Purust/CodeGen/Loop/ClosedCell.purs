@@ -24,7 +24,7 @@ import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ClosedLoopCell(..), ReuseContext, STArrElemKind(..))
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, isEffectNode, localVarName, sanitizeIdent, stArrBufEnsureMutMethod, stArrBufSliceMethod, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr, unwrapEffectResultTy)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
@@ -254,9 +254,7 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
           let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
               boundTy =
                 if isRefRead isST targetVar realVal then Int
-                else case unwrapType valTy of
-                  ADT _ _ [t] -> t
-                  _ -> Any
+                else unwrapEffectResultTy valTy
               nextBound = if bName == "_" then curBound else Map.insert bName boundTy curBound
           r2 <- goR inTail nextBound cont
           pure (mergeRW r1 r2)
@@ -470,18 +468,14 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
                   _ -> do
                     guard hasMaybe
                     let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                        boundTy = case unwrapType valTy of
-                          ADT _ _ [t] -> t
-                          _ -> Any
+                        boundTy = unwrapEffectResultTy valTy
                         nextBound = if bName == "_" then curBound else Map.insert bName boundTy curBound
                     rCont <- goA inTail nextBound cont
                     pure (mergeRes (recOp arrNm false Nothing) rCont)
             Nothing -> do
               r1 <- goA false curBound realVal
               let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                  boundTy = case unwrapType valTy of
-                    ADT _ _ [t] -> t
-                    _ -> Any
+                  boundTy = unwrapEffectResultTy valTy
                   nextBound = if bName == "_" then curBound else Map.insert bName boundTy curBound
               r2 <- goA inTail nextBound cont
               pure (mergeRes r1 r2)

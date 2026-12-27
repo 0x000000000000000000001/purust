@@ -23,7 +23,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (DirectEffFnInfo, InlineEffectLoop(..), STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemKindFromType, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unwrapEffectResultTy)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Array.ExnEffectAnalysis (inlineEffectLet)
@@ -469,18 +469,14 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                       _ -> do
                         guard hasMaybe
                         let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                            boundTy = case unwrapType valTy of
-                              ADT _ _ [t] -> t
-                              _ -> Any
+                            boundTy = unwrapEffectResultTy valTy
                             nextBound = if bName == "_" then curBound else Map.insert bName boundTy curBound
                         rCont <- goA inTail nextBound nextAliases cont
                         pure (mergeRes (recOp arrNm false Nothing) rCont)
                 Nothing -> do
                   r1 <- goA false curBound stAliases realVal
                   let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                      boundTy = case unwrapType valTy of
-                        ADT _ _ [t] -> t
-                        _ -> Any
+                      boundTy = unwrapEffectResultTy valTy
                       nextBound = if bName == "_" then curBound else Map.insert bName boundTy curBound
                   r2 <- goA inTail nextBound nextAliases cont
                   pure (mergeRes r1 r2)
@@ -661,9 +657,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                       Nothing ->
                         let ebTy = case callTargetOf rVal >>= \(Tuple nm ar) -> lookupCalleeRet retMap nm ar of
                               Just (STRetScalar st) -> st
-                              _ -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB val) of
-                                ADT _ _ [t] -> t
-                                _ -> Any
+                              _ -> unwrapEffectResultTy (inferTypeExpr currentMod aritiesMap globalClassFields curB val)
                         in collectLeaves optimistic retMap b (Map.insert bNm ebTy curB) cont
                   other -> case callTargetOf other of
                     Just (Tuple nm ar) | nm == b.ch.name && ar == Array.length b.it.params -> Just []

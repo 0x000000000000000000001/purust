@@ -5,11 +5,16 @@ module Purust.Cache.ModuleSummary
   , computeModuleSummary
   , hashGlobalLayout
   , emptyStubModule
+  , scanCacheInput
+  , sanitizeModKey
+  , canonicalShape
+  , dedupShapes
   ) where
 
 import Prelude
 
 import Data.Array as Array
+import Data.Either (Either(..))
 import Data.Foldable (foldl)
 import Data.List as List
 import Data.Map (Map)
@@ -22,6 +27,8 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
+import Effect.Exception as Exception
+import Mu.Api as Mu
 import PureScript.Backend.Optimizer.CoreFn
   ( Ann(..)
   , Bind(..)
@@ -40,9 +47,12 @@ import PureScript.Backend.Optimizer.CoreFn
   , Qualified(..)
   , importName
   )
+import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
 import Purust.Analysis.ASTCollector as ASTCollector
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns)
+import Purust.Cache.Store (ModuleCacheInput)
+import Purust.Cargo.Deps (checkLegacyCargoSidecar)
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, copyLayoutsOf, refLayoutsOf)
 import Purust.Cache.Bin as Bin
 import Purust.Cache.Wire.ExprType (writeExprType)
@@ -264,6 +274,7 @@ hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayo
       FieldString -> "S"
       FieldBoxedRecord sn -> "BR:" <> sn
       FieldPerceus -> "P"
+      FieldBoxedArray -> "BA"
     layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
     ) (Map.toUnfoldable (copyLayoutsOf typedRecordLayouts) :: Array _)
@@ -289,3 +300,45 @@ emptyStubModule name imports =
     , dataDecls: []
     , classDecls: []
     }
+
+scanCacheInput :: Maybe String -> Mu.ModuleManifestEntry -> Effect ModuleCacheInput
+scanCacheInput ffiDir entry = do
+  let adjRs = case String.stripSuffix (Pattern ".purs") entry.path of
+        Just base -> base <> ".rs"
+        Nothing -> ""
+  adjStamp <- if adjRs == "" then pure "" else Bin.fileStamp adjRs
+  Tuple ffiPath ffiStamp <-
+    if adjStamp /= "" then pure (Tuple (Just adjRs) adjStamp)
+    else case ffiDir of
+      Nothing -> pure (Tuple Nothing "")
+      Just _ -> findFfiFile ".rs" [] ffiDir entry.name (Just entry.path) >>= case _ of
+        Nothing -> pure (Tuple Nothing "")
+        Just p -> Tuple (Just p) <$> Bin.fileStamp p
+  case ffiPath of
+    Just p -> checkLegacyCargoSidecar p >>= case _ of
+      Left err -> Exception.throw err
+      Right _ -> pure unit
+    Nothing -> pure unit
+  pure
+    { name: entry.name
+    , path: entry.path
+    , digest: entry.digest
+    , deps: entry.deps
+    , ffiPath
+    , ffiStamp
+    }
+
+sanitizeModKey :: String -> String
+sanitizeModKey = String.replaceAll (Pattern ".") (Replacement "_")
+
+canonicalShape :: String -> String
+canonicalShape shape =
+  String.joinWith "," (Array.nub (Array.sortBy compare (Array.filter (not <<< String.null) (String.split (Pattern ",") shape))))
+
+dedupShapes :: Array { literal :: Boolean, shape :: String } -> Array { literal :: Boolean, shape :: String }
+dedupShapes occs =
+  (foldl (\acc occ ->
+    let k = Tuple occ.literal occ.shape
+    in if Set.member k acc.seen then acc
+       else { seen: Set.insert k acc.seen, out: Array.snoc acc.out occ }
+  ) { seen: Set.empty, out: [] } occs).out

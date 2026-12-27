@@ -12,8 +12,6 @@ import Purust.DataLayout (ValueEnums, isValueEnum)
 import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldStoreFromValue)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..), MapStream(..))
 import Purust.MapIntrinsics as MapIntrinsics
-import Purust.ListIntrinsics (ListCall(..), peelListTransforms)
-import Purust.CodeGen.List.Emit (emitListCallWithTransforms)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -29,7 +27,7 @@ import Purust.Opt.ScopedEnvMap (scopedEnvBoxVal, scopedEnvMatchesKeyOrd)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMutWithRef, extractAllArgTypes, freeVariables, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
-import Purust.CodeGen.Map.Analysis (extractMapAlterOpt)
+import Purust.CodeGen.Map.EmitAlterOps (emitMapAlterAndBulkCall)
 import Purust.CodeGen.Map.EmitStreams (mkMapEmitHelpers)
 
 emitMapIntrinsicCall
@@ -200,17 +198,15 @@ emitMapIntrinsicCallResolved
   -> Maybe String
 emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr =
   let
+    h = mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
     { hasMapAdt
     , hasTupleAdt
     , mapPrefix
     , mapTy
-    , alterFnTy
     , emitBoxed
-    , emitBorrowedMapTag
     , emitBorrowedMap
     , emitBorrowedStr
     , emitOrdValueCmp
-    , emitFnValueCmp
     , emitBorrowedKeyAndCmp
     , emitStackTupleInsertKey
     , emitPairIntKey
@@ -220,12 +216,11 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
     , retMaybe
     , retBool
     , emitCombine
-    , emitPredClosure
     , emitMapStreamToVec
     , emitMapStreamToStrHm
     , emitMapFoldCall
     , callToStream
-    } = mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
+    } = h
     flatSizeCall = case directCallName currentMod fn, argsArr of
       Just fnNm, [ mp ]
         | fnNm == "Data_Map_Internal_size" || fnNm == "Data_Set_size" ->
@@ -729,167 +724,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                       cmp = emitOrdValueCmp keyKind ord restAfterOrd
                       kCode = emitBoxed Any restAfterKey key
                   in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_insert_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> kCode <> ", " <> vCode <> ", " <> mCode <> ") }")
-            MapAlter { ord, keyKind, alterFn, key, map: mp } ->
-              let alterFree = freeVariables alterFn
-                  restAfterKey = Set.unions [ alive, freeVariables mp, alterFree ]
-                  mCode = emitBoxed mapTy (Set.unions [ alive, alterFree, if keyKind == Just OrdString then freeVariables key else Set.empty ]) mp
-              in case extractMapAlterOpt alterFn of
-                Just optInfo ->
-                  let someBound = Map.insert optInfo.fieldVar Any bound
-                      emitOptArm armBound mbExpr = case mbExpr of
-                        Nothing -> "std::option::Option::None"
-                        Just e ->
-                          let outerFree = Set.delete optInfo.fieldVar (freeVariables e)
-                              armAlive = Set.delete optInfo.fieldVar (Set.unions [ alive, outerFree, if keyKind == Just OrdString then freeVariables key else Set.empty ])
-                              raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields armBound armAlive false e
-                              ty = inferTypeExpr currentMod aritiesMap globalClassFields armBound e
-                          in "std::option::Option::Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any ty raw <> ")"
-                      someCode = emitOptArm someBound optInfo.someArm
-                      noneCode = emitOptArm bound optInfo.noneArm
-                      optFn = "&|__ma_opt: std::option::Option<crate::UnknownType>| -> std::option::Option<crate::UnknownType> { match __ma_opt { std::option::Option::Some(mut " <> optInfo.fieldVar <> ") => " <> someCode <> ", std::option::Option::None => " <> noneCode <> " } }"
-                  in case keyKind of
-                    Just OrdString ->
-                      let Tuple kBind kRef = emitBorrowedStr restAfterKey key
-                      in retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&" <> mapPrefix <> "__purust_cmp_key_str, " <> optFn <> ", true, __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), " <> mCode <> ") }")
-                    Just OrdInt ->
-                      let kInt = emitBoxed Int restAfterKey key
-                          altFn = "|__ma_opt: std::option::Option<crate::UnknownType>| -> (std::option::Option<crate::UnknownType>, ()) { (match __ma_opt { std::option::Option::Some(mut " <> optInfo.fieldVar <> ") => " <> someCode <> ", std::option::Option::None => " <> noneCode <> " }, ()) }"
-                      in retMap ("{ let __mk_k: i64 = " <> kInt <> "; " <> mapPrefix <> "__purust_map_alter_in_place_int(__mk_k, " <> altFn <> ", " <> mCode <> ").0 }")
-                    Just (OrdTuple OrdInt OrdInt) ->
-                      let pk = emitPairIntKey restAfterKey key
-                          altFn = "|__ma_opt: std::option::Option<crate::UnknownType>| -> (std::option::Option<crate::UnknownType>, ()) { (match __ma_opt { std::option::Option::Some(mut " <> optInfo.fieldVar <> ") => " <> someCode <> ", std::option::Option::None => " <> noneCode <> " }, ()) }"
-                      in retMap ("{ " <> pk.bind <> "let __mk_p: (i64, i64) = " <> pk.pairExpr <> "; " <> mapPrefix <> "__purust_map_alter_in_place_pair(__mk_p, " <> altFn <> ", " <> mCode <> ").0 }")
-                    Just OrdNumber ->
-                      let kNum = emitBoxed Number restAfterKey key
-                      in retMap ("{ let __mk_k: f64 = " <> kNum <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&" <> mapPrefix <> "__purust_cmp_key_num, " <> optFn <> ", true, &__mk_k, &|| purust_core::Value::Number(__mk_k), " <> mCode <> ") }")
-                    Just (OrdTuple ka kb) | Just tk <- emitStackTupleInsertKey ka kb restAfterKey key ->
-                      retMap ("{ " <> tk.bind <> "let __mk_cmp = " <> tk.cmpExpr <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&__mk_cmp, " <> optFn <> ", true, " <> tk.keyRef <> ", " <> tk.mkKeyExpr <> ", " <> mCode <> ") }")
-                    _ ->
-                      let restAfterOrd = Set.unions [ alive, freeVariables alterFn, freeVariables key, freeVariables mp ]
-                          cmp = emitOrdValueCmp keyKind ord restAfterOrd
-                          kCode = emitBoxed Any restAfterKey key
-                      in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_alter_opt_by(" <> cmp.ref <> ", " <> optFn <> ", " <> cmp.keepExisting <> ", " <> kCode <> ", " <> mCode <> ") }")
-                Nothing ->
-                  let restAfterOrd = Set.unions [ alive, freeVariables alterFn, freeVariables key, freeVariables mp ]
-                      cmp = emitOrdValueCmp keyKind ord restAfterOrd
-                      kCode = emitBoxed Any restAfterKey key
-                      fCode = emitBoxed alterFnTy (Set.unions [ alive, freeVariables key, freeVariables mp ]) alterFn
-                  in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_alter_by(" <> cmp.ref <> ", &|__a| __mk_f(__a), " <> kCode <> ", " <> mCode <> ") }")
-            MapUnion { ord, keyKind, left, right } ->
-              let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
-                  rCode = emitBoxed mapTy alive right
-              in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_union_by(" <> cmp.ref <> ", " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapUnionWith { ord, keyKind, combine, left, right } ->
-              let combFree = freeVariables combine
-                  cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])
-                  comb = emitCombine combine (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.unions [ alive, combFree, freeVariables right ]) left
-                  rCode = emitBoxed mapTy (Set.union alive combFree) right
-              in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_union_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapUnsafeUnionWith { cmpFn, keyKind, combine, left, right } ->
-              let combFree = freeVariables combine
-                  cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])
-                  comb = emitCombine combine (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.unions [ alive, combFree, freeVariables right ]) left
-                  rCode = emitBoxed mapTy (Set.union alive combFree) right
-              in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_union_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapIntersection { ord, keyKind, left, right } ->
-              let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
-                  rCode = emitBoxed mapTy alive right
-              in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_intersection_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapIntersectionWith { ord, keyKind, combine, left, right } ->
-              let combFree = freeVariables combine
-                  cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])
-                  comb = emitCombine combine (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.unions [ alive, combFree, freeVariables right ]) left
-                  rCode = emitBoxed mapTy (Set.union alive combFree) right
-              in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_intersection_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapUnsafeIntersectionWith { cmpFn, keyKind, combine, left, right } ->
-              let combFree = freeVariables combine
-                  cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])
-                  comb = emitCombine combine (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.unions [ alive, combFree, freeVariables right ]) left
-                  rCode = emitBoxed mapTy (Set.union alive combFree) right
-              in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_intersection_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapDifference { ord, keyKind, left, right } ->
-              let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
-                  rCode = emitBoxed mapTy alive right
-              in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_difference_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapUnsafeDifference { cmpFn, keyKind, left, right } ->
-              let cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
-                  rCode = emitBoxed mapTy alive right
-              in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_difference_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
-            MapFilterWithKey { pred, map: mp } ->
-              let mCode = emitBoxed mapTy (Set.union alive (freeVariables pred)) mp
-                  p = emitPredClosure pred alive
-              in retMap ("{ let __mk_m = " <> mCode <> "; " <> p.bind <> mapPrefix <> "__purust_map_filter_with_key_owned_by(&" <> p.fn <> ", __mk_m) }")
-            MapFromFoldableArray { ord, keyKind, arr } ->
-              let aCode = emitBoxed Any alive arr
-              in case keyKind of
-                Just OrdInt -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_int(&__mk_arr) }")
-                Just OrdString -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_str(&__mk_arr) }")
-                _ -> let cmp = emitOrdValueCmp keyKind ord (Set.union alive (freeVariables arr)) in retMap ("{ " <> cmp.bind <> "let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_by(" <> cmp.ref <> ", &__mk_arr) }")
-            MapFromFoldableList { ord, keyKind, list } ->
-              if not (Map.member "Data_List_Types_Cons" aritiesMap) then Nothing
-              else let peeled = peelListTransforms currentMod reuseContext.localListMapAliases reuseContext.localListFilterAliases list
-                   in emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive Any peeled.transforms (ListToArray { list: peeled.source, reversed: false }) >>= \aCode -> case keyKind of
-                     Just OrdInt -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_int(&__mk_arr) }")
-                     Just OrdString -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_str(&__mk_arr) }")
-                     _ -> let cmp = emitOrdValueCmp keyKind ord (Set.union alive (freeVariables list)) in retMap ("{ " <> cmp.bind <> "let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_by(" <> cmp.ref <> ", &__mk_arr) }")
-            MapFromFoldableWithArray { ord, keyKind, combine, arr } -> case keyKind of
-              Just OrdString ->
-                let combFree = freeVariables combine
-                    comb = emitCombine combine (Set.union alive (freeVariables arr))
-                    aCode = emitBoxed Any (Set.union alive combFree) arr
-                in retMap ("{ " <> comb.bind <> "let __mk_arr = " <> aCode <> "; let mut __mk_v = " <> mapPrefix <> "__purust_map_vec_from_array_with_str(" <> comb.ref <> ", &__mk_arr); " <> mapPrefix <> "__purust_map_from_sorted_slice(&mut __mk_v) }")
-              _ ->
-                let combFree = freeVariables combine
-                    cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, combFree, freeVariables arr ])
-                    comb = emitCombine combine (Set.union alive (freeVariables arr))
-                    aCode = emitBoxed Any (Set.union alive combFree) arr
-                in retMap ("{ " <> cmp.bind <> comb.bind <> "let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", &__mk_arr) }")
-            SetFromFoldableArray { ord, keyKind, arr } ->
-              let aCode = emitBoxed Any alive arr
-              in case keyKind of
-                Just OrdInt -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_int(&__mk_arr) }")
-                Just OrdString -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_str(&__mk_arr) }")
-                _ -> let cmp = emitOrdValueCmp keyKind ord (Set.union alive (freeVariables arr)) in retMap ("{ " <> cmp.bind <> "let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_by(" <> cmp.ref <> ", &__mk_arr) }")
-            SetFromFoldableList { ord, keyKind, list } ->
-              if not (Map.member "Data_List_Types_Cons" aritiesMap) then Nothing
-              else let peeled = peelListTransforms currentMod reuseContext.localListMapAliases reuseContext.localListFilterAliases list
-                   in emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive Any peeled.transforms (ListToArray { list: peeled.source, reversed: false }) >>= \aCode -> case keyKind of
-                     Just OrdInt -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_int(&__mk_arr) }")
-                     Just OrdString -> retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_str(&__mk_arr) }")
-                     _ -> let cmp = emitOrdValueCmp keyKind ord (Set.union alive (freeVariables list)) in retMap ("{ " <> cmp.bind <> "let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_by(" <> cmp.ref <> ", &__mk_arr) }")
             MapToArray { map: mp } -> let Tuple mBind mRef = emitBorrowedMap alive mp in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ " <> mBind <> mapPrefix <> "__purust_map_to_array(" <> mRef <> ") }"))
             SetToArray { map: mp } -> let Tuple mBind mRef = emitBorrowedMap alive mp in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ " <> mBind <> mapPrefix <> "__purust_map_keys_to_array(" <> mRef <> ") }"))
             MapValuesToArray { map: mp } -> let Tuple mBind mRef = emitBorrowedMap alive mp in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ " <> mBind <> mapPrefix <> "__purust_map_values_to_array(" <> mRef <> ") }"))
-            MapPop { ord, keyKind, key, map: mp } -> let mCode = emitBoxed mapTy (if keyKind == Just OrdString then Set.union alive (freeVariables key) else alive) mp in case keyKind of
-              Just OrdInt -> retMaybe ("{ let __mk_k: i64 = " <> emitBoxed Int (Set.union alive (freeVariables mp)) key <> "; " <> mapPrefix <> "__purust_map_pop_int(__mk_k, " <> mCode <> ") }")
-              Just OrdString -> let Tuple kBind kRef = emitBorrowedStr (Set.union alive (freeVariables mp)) key in retMaybe ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_pop_str(__mk_k, " <> mCode <> ") }")
-              _ -> let kc = emitBorrowedKeyAndCmp keyKind ord key (Set.union alive (freeVariables mp)) in retMaybe ("{ " <> kc.bind <> "let __mk_cmp_pop = " <> kc.cmpExpr <> "; " <> mapPrefix <> "__purust_map_pop_by(&__mk_cmp_pop, " <> kc.keyRef <> ", " <> mCode <> ") }")
-            MapFindMin _ -> Nothing
-            MapFindMax _ -> Nothing
-            MapEq { eqK, eqV, left, right } ->
-              let eqTy = ADT "Eq" [ "Data", "Eq", "Eq" ] []
-                  emitEqClosure tag dictExpr restAlive = case directCallName currentMod dictExpr of
-                    Just "Data_Eq_eqString" -> { bind: "", ref: "&|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_string_ref() == __b.unwrap_string_ref()" }
-                    Just "Data_Eq_eqInt" -> { bind: "", ref: "&|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_int() == __b.unwrap_int()" }
-                    Just "Data_Eq_eqNumber" -> { bind: "", ref: "&|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_number() == __b.unwrap_number()" }
-                    Just "Data_Eq_eqBoolean" -> { bind: "", ref: "&|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_bool() == __b.unwrap_bool()" }
-                    Just "Data_Eq_eqChar" -> { bind: "", ref: "&|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_char() == __b.unwrap_char()" }
-                    Just dictFqn | Just eqW <- Map.lookup dictFqn reuseContext.localEqWorkers ->
-                      let eqFn = if eqW.reflexive then eqW.workerName <> "__fast" else eqW.workerName
-                      in { bind: "", ref: "&|__a: &crate::UnknownType, __b: &crate::UnknownType| " <> eqFn <> "(__a.unwrap_class::<" <> eqW.enumName <> ">(), __b.unwrap_class::<" <> eqW.enumName <> ">())" }
-                    _ ->
-                      let dCode = emitBoxed eqTy restAlive dictExpr
-                      in { bind: "let " <> tag <> " = (" <> dCode <> ").eq.clone(); ", ref: "&|__a: &crate::UnknownType, __b: &crate::UnknownType| " <> tag <> "(__a.clone(), __b.clone())" }
-                  ek = emitEqClosure "__meq_k" eqK (Set.unions [ alive, freeVariables eqV, freeVariables left, freeVariables right ])
-                  ev = emitEqClosure "__meq_v" eqV (Set.unions [ alive, freeVariables left, freeVariables right ])
-                  Tuple lBind lRef = emitBorrowedMapTag "__meq_l" (Set.union alive (freeVariables right)) left
-                  Tuple rBind rRef = emitBorrowedMapTag "__meq_r" alive right
-              in retBool ("{ " <> ek.bind <> ev.bind <> lBind <> rBind <> mapPrefix <> "__purust_map_eq_by(" <> ek.ref <> ", " <> ev.ref <> ", " <> lRef <> ", " <> rRef <> ") }")
+            otherCall -> emitMapAlterAndBulkCall emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive h otherCall

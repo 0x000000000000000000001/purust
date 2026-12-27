@@ -11,6 +11,7 @@ module Purust.CodeGen.Ir.AltJoin
   , checkAltJoinTree
   , extractStateValueBody
   , isSTType
+  , unwrapEffectResultTy
   , isClassDictType
   , isPureClosedExpr
   , shouldUseStackStr
@@ -209,6 +210,12 @@ isSTType :: ExprType -> Boolean
 isSTType ty = case unwrapType ty of
   ADT _ [ "Control", "Monad", "ST", "Internal", "ST" ] _ -> true
   _ -> false
+
+unwrapEffectResultTy :: ExprType -> ExprType
+unwrapEffectResultTy ty = case unwrapType ty of
+  ADT _ [ "Control", "Monad", "ST", "Internal", "ST" ] [ _, t ] -> t
+  ADT _ _ [ t ] -> t
+  _ -> Any
 
 isClassDictType :: Map.Map String (Array (Tuple String ExprType)) -> ExprType -> Boolean
 isClassDictType globalClassFields ty = case unwrapType ty of

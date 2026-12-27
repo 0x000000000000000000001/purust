@@ -43,7 +43,7 @@ import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 tryEmitFoldScalarRecAcc :: FoldCtx -> Maybe String
 tryEmitFoldScalarRecAcc fc =
   let
-    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, accTy, elTy, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod, borrowRecordEl, stepReuseContext, boxedBindEl, sliceBindEl, refOwnedBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix, hasMapAdt, mapRustRepr } = fc
+    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, accTy, elTy, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod, borrowRecordEl, stepReuseContext, boxedBindEl, sliceBindEl, intBindEl, numBindEl, mapPrefix, hasMapAdt, mapRustRepr } = fc
   in
     if isRight || accParam == "_" then Nothing
     else case stripCodegenWrappers init of

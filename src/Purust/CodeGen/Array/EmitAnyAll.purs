@@ -17,7 +17,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level(..))
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind, lookupRecordRefFieldKind)
+import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
@@ -97,6 +97,7 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
       let fallback _ =
             let arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables pred)) arr
             in { rootVar: Nothing
+               , boxedSlice: false
                , wrap: \inner -> "{\n    let __aa_arr_owned = " <> arrCode <> ";\n    let __aa_arr: &crate::UnknownType = &__aa_arr_owned;\n" <> inner <> "\n}"
                }
       in case stripCodegenWrappers arr of
@@ -110,6 +111,7 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
           , codegenExprTypeWithValueEnums valueEnums currentMod false aTy == "crate::UnknownType" ->
               let refE = if Set.member aNm reuseContext.borrowedRefValVars then aNm else "&(" <> aNm <> ")"
               in { rootVar: Just aNm
+                 , boxedSlice: false
                  , wrap: \inner -> "{\n    let __aa_arr: &crate::UnknownType = " <> refE <> ";\n" <> inner <> "\n}"
                  }
         NeutralExpr (Accessor adtBase (GetCtorField (Qualified mbMod1 _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
@@ -145,6 +147,7 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
                 Just baseRef ->
                   let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __aa_arr" else "_") (Array.range 0 fieldIdx)) <> ", .."
                   in { rootVar: Just bNm
+                     , boxedSlice: false
                      , wrap: \inner -> "{\n    match " <> baseRef <> " {\n        " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => {\n" <> inner <> "\n        }\n        _ => unreachable!(),\n    }\n}"
                      }
                 Nothing -> fallback unit
@@ -154,10 +157,39 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
           , not dr.isMut
           , Set.member k dr.fieldSet
           , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+          , lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k == Just FieldBoxedArray ->
+              { rootVar: Just bNm
+              , boxedSlice: true
+              , wrap: \inner -> "{\n    let __aa_vals: &[crate::UnknownType] = " <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_deref().map_or(&[][..], |v| v.as_slice());\n" <> inner <> "\n}"
+              }
+        NeutralExpr (Accessor recBase (GetProp k))
+          | Just bNm <- localVarName recBase
+          , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+          , not dr.isMut
+          , Set.member k dr.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
           , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
               { rootVar: Just bNm
+              , boxedSlice: false
               , wrap: \inner -> "{\n    let __aa_arr: &crate::UnknownType = " <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap();\n" <> inner <> "\n}"
               }
+        NeutralExpr (Accessor recBase (GetProp k))
+          | Just bNm <- localVarName recBase
+          , not (isSpecialBorrowVar bNm)
+          , not (Set.member bNm reuseContext.borrowedAdtVars)
+          , not (Set.member bNm reuseContext.borrowedRcAdtVars)
+          , not (Set.member bNm reuseContext.borrowedFuncVars)
+          , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+          , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
+          , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
+          , Set.member k rec.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+          , lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k == Just FieldBoxedArray ->
+              let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+              in { rootVar: Just bNm
+                 , boxedSlice: true
+                 , wrap: \inner -> "{\n    let __aa_slice_cow: std::borrow::Cow<'_, [crate::UnknownType]> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_deref().map_or(&[][..], |v| v.as_slice())) } else { std::borrow::Cow::Owned(__rb.__purust_dyn_borrow_slow(" <> show k <> ").array_iter().collect()) } };\n    let __aa_vals: &[crate::UnknownType] = __aa_slice_cow.as_ref();\n" <> inner <> "\n}"
+                 }
         NeutralExpr (Accessor recBase (GetProp k))
           | Just bNm <- localVarName recBase
           , not (isSpecialBorrowVar bNm)
@@ -172,6 +204,7 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
           , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
               let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
               in { rootVar: Just bNm
+                 , boxedSlice: false
                  , wrap: \inner -> "{\n    let __aa_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ") } };\n    let __aa_arr: &crate::UnknownType = __aa_cow.as_ref();\n" <> inner <> "\n}"
                  }
         _ -> fallback unit
@@ -208,7 +241,9 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
             && not (String.contains (Pattern "continue '") predCode)
           stopCall c = if isAll then "!(" <> c <> ")" else c
           innerBody =
-            if usePredClos then
+            if arrBorrow.boxedSlice then
+              setupStmts <> "    let mut __aa_res = " <> initVal <> ";\n    for __aa_el in __aa_vals.iter() {\n" <> bindElRef <> "        if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n    }\n    __aa_res"
+            else if usePredClos then
               if unwrapType elTy == Int then
                 let pDecl = if elParam == "_" then "_" else "mut " <> elParam
                 in setupStmts <>

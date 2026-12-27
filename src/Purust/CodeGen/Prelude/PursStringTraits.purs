@@ -37,17 +37,32 @@ pursStringTraitsSource =
   "        }\n" <>
   "        i += 8;\n" <>
   "    }\n" <>
-  "    while i < min_len {\n" <>
+  "    if i + 4 <= min_len {\n" <>
+  "        let wa = u32::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr().add(i) as *const [u8; 4]) });\n" <>
+  "        let wb = u32::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr().add(i) as *const [u8; 4]) });\n" <>
+  "        if wa != wb {\n" <>
+  "            return if wa < wb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };\n" <>
+  "        }\n" <>
+  "        i += 4;\n" <>
+  "    }\n" <>
+  "    if i + 2 <= min_len {\n" <>
+  "        let wa = u16::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr().add(i) as *const [u8; 2]) });\n" <>
+  "        let wb = u16::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr().add(i) as *const [u8; 2]) });\n" <>
+  "        if wa != wb {\n" <>
+  "            return if wa < wb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };\n" <>
+  "        }\n" <>
+  "        i += 2;\n" <>
+  "    }\n" <>
+  "    if i < min_len {\n" <>
   "        let ai = unsafe { *ab.get_unchecked(i) };\n" <>
   "        let bi = unsafe { *bb.get_unchecked(i) };\n" <>
   "        if ai != bi {\n" <>
   "            return if ai < bi { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };\n" <>
   "        }\n" <>
-  "        i += 1;\n" <>
   "    }\n" <>
   "    al.cmp(&bl)\n" <>
   "}\n" <>
-  "#[inline(always)]\n" <>
+  "#[inline]\n" <>
   "pub fn cmp_str_fast(a: &str, b: &str) -> std::cmp::Ordering {\n" <>
   "    let ab = a.as_bytes();\n" <>
   "    let bb = b.as_bytes();\n" <>
@@ -65,7 +80,24 @@ pursStringTraitsSource =
   "        if al == 8 && bl == 8 {\n" <>
   "            return std::cmp::Ordering::Equal;\n" <>
   "        }\n" <>
+  "        if al == bl && al <= 16 {\n" <>
+  "            let off = al - 8;\n" <>
+  "            let ta = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "            let tb = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "            return ta.cmp(&tb);\n" <>
+  "        }\n" <>
   "        return cmp_str_slow_from(ab, bb, 8);\n" <>
+  "    }\n" <>
+  "    if al >= 4 && bl >= 4 {\n" <>
+  "        let wa = u32::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr() as *const [u8; 4]) });\n" <>
+  "        let wb = u32::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr() as *const [u8; 4]) });\n" <>
+  "        if wa != wb {\n" <>
+  "            return if wa < wb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };\n" <>
+  "        }\n" <>
+  "        if al == 4 && bl == 4 {\n" <>
+  "            return std::cmp::Ordering::Equal;\n" <>
+  "        }\n" <>
+  "        return cmp_str_slow_from(ab, bb, 4);\n" <>
   "    }\n" <>
   "    if al > 0 && bl > 0 {\n" <>
   "        let a0 = unsafe { *ab.get_unchecked(0) };\n" <>
@@ -73,8 +105,12 @@ pursStringTraitsSource =
   "        if a0 != b0 {\n" <>
   "            return if a0 < b0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };\n" <>
   "        }\n" <>
+  "        if al == 1 && bl == 1 {\n" <>
+  "            return std::cmp::Ordering::Equal;\n" <>
+  "        }\n" <>
+  "        return cmp_str_slow_from(ab, bb, 1);\n" <>
   "    }\n" <>
-  "    cmp_str_slow_from(ab, bb, 0)\n" <>
+  "    al.cmp(&bl)\n" <>
   "}\n" <>
   "impl std::cmp::PartialEq for PursString {\n" <>
   "    #[inline(always)]\n" <>

@@ -326,6 +326,36 @@ valueCoreMethodsSource funcUnwraps =
   "        }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
+  "    pub fn into_boxed_array_opt(self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
+  "        match self {\n" <>
+  "            Value::EmptyArray => { std::mem::forget(self); None }\n" <>
+  "            Value::Array(v) => Some(v),\n" <>
+  "            other => other.into_boxed_array_opt_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_boxed_array_opt_slow(self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => None,\n" <>
+  "            Value::Array(v) => Some(v.clone()),\n" <>
+  "            Value::Int32Array(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect())) },\n" <>
+  "            Value::IntArray(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect())) },\n" <>
+  "            Value::NumberArray(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect())) },\n" <>
+  "            Value::Float32Array(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Float32(*x)).collect())) },\n" <>
+  "            Value::NativeArray(v) => if v.len() == 0 { None } else { Some(perceus_ptr::PerceusPtr::new((0..v.len()).map(|index| native_array_item(v, index)).collect())) },\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_boxed_array_opt(v: Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) -> Value {\n" <>
+  "        match v { None => Value::EmptyArray, Some(p) => Value::Array(p) }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_boxed_array_opt_ref(v: &Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) -> Value {\n" <>
+  "        match v { None => Value::EmptyArray, Some(p) => Value::Array(p.clone()) }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
   "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::Float32Array(_) | Value::NativeArray(_))\n" <>
   "    }\n" <>

@@ -318,12 +318,14 @@ writeRecordRefFieldKind w = case _ of
     writeU8 w 1
     writeStr w sn
   FieldPerceus -> writeU8 w 2
+  FieldBoxedArray -> writeU8 w 3
 
 readRecordRefFieldKind :: BinReader -> Effect RecordRefFieldKind
 readRecordRefFieldKind r = readU8 r >>= case _ of
   0 -> pure FieldString
   1 -> FieldBoxedRecord <$> readStr r
   2 -> pure FieldPerceus
+  3 -> pure FieldBoxedArray
   _ -> do
     failReader r
     pure FieldString
