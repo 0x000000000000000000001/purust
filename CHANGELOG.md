@@ -6,6 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-27
+
+### Fixed
+
+- **Embedded `mu` scoped type-variable shadowing and partial constructor exports (`mu`)**:
+  - Stopped inserting fresh skolems from implicit higher-rank expected `TForall`
+    types (such as `ST.run`'s `forall r. ST r a` or higher-rank callback
+    parameters) into lexical `scopedTyVars`, preventing false `TypesDoNotUnify`
+    rejections when an outer `forall r.` shares a variable name with an inner
+    higher-rank quantifier. Explicit `ExprTyped` annotations (`(e :: forall r. ...)`)
+    still bind and shadow their own scoped type variables with full skolem-escape
+    checks, matching `purs 0.15`.
+  - Added `TransitiveDctorExportError` when a module exports a subset of a local
+    data type's constructors (for example `module M (Shape(Circle))` without its
+    sibling constructors), matching `purs 0.15`.
+- **`Stream.pipe` duplicate prefix on large HTTP bodies and EOF ordering (`purust-node-streams`, `purust-node-http`)**:
+  - Fixed `purust_stream_push` and `purust_stream_pipe` in `purust-node-streams`
+    so chunks pushed onto an active flowing pipe emit directly without also
+    buffering into `state.source`, while pre-pipe buffered chunks and post-pipe
+    pushes drain in strict FIFO order without replaying a duplicated prefix.
+    Guarded deferred `schedule_end` so `end` is never emitted ahead of pending
+    buffered bytes or an active flowing drain.
+  - Queued socket EOF (`purust_stream_end`) through the HTTP event queue in
+    `purust-node-http` for both client responses and server requests so EOF
+    never overtakes queued body chunks.
+
+### Dependencies
+
+- Pinned updated revisions in `bootstrap-sources.json` and `flake.nix`:
+  `mu` (`144d274f9ca1`), `purust-node-streams` (`632a147bc60c`), and
+  `purust-node-http` (`26ea908f3db2`).
+
 ## [1.3.0] - 2026-12-26
 
 ### Added

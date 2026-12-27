@@ -2,4 +2,4 @@
 module Purust.Version (purustVersion) where
 
 purustVersion :: String
-purustVersion = "1.3.0"
+purustVersion = "1.3.1"

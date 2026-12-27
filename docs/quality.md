@@ -1,10 +1,24 @@
 # Quality record
 
-Dated qualification snapshot for `purust` (`1.3.0`).
+Dated qualification snapshot for `purust` (`1.3.1`).
 
 > [!NOTE]
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
+
+## 2026-12-27: v1.3.1 Patch Qualification (`mu` Scoped Type Vars & `TransitiveDctorExportError`, `Stream.pipe` FIFO Streaming Fix)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc` stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+
+### Key empirical fixes and regression suites verified for `v1.3.1`
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Embedded `mu` scoped type variables (`ST.run` / higher-rank shadowing) & `TransitiveDctorExportError` | `mu/scripts/test.sh` (Section 21: 27 parity tests vs `purs 0.15`) + 16 external typecheck probes | **70 / 70 Pass** (`mu` suite), **16 / 16 Pass** (100% parity with `purs 0.15`, 0 false rejections) |
+| `Stream.pipe` FIFO flowing drain & HTTP EOF queue ordering | `purust-node-streams/bin/test` (5 suites incl. `testPipeNoDuplicate`, `testPauseResumeOrder`) + `purust-node-http/bin/test` (incl. 2 MiB `testLargePipeEchoPost`) + 38x 5 MiB / 20 MiB random binary POST stress test across HTTP TCP, Unix socket, and `rustls` TLS | **Pass** (**38 / 38** byte-exact SHA-256 matches, 0/38 corruptions) |
+| `purust` CLI, package, runtime, codegen, docs & Nix flake | `npm run check && npm run test:package && npm run test:embed && npm run test:launcher && npm run test:install && npm run test:ci-tools && npm run test:codegen` + `nix flake show --all-systems --no-update-lock-file` | **Pass** |
 
 ## 2026-12-26: v1.3.0 Release Qualification (`--lib` Mode, Lock-Free `FuncN`, `__TEXT` Compaction, `STCell`, `TaskArena`, Parametric `AdtMonomorph`)
 

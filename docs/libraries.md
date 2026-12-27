@@ -31,7 +31,7 @@ Clone the needed `purust-*` repositories beside your project and point `workspac
 ## Available `purust-*` ports
 
 <!-- purust:libraries-catalog:start -->
-Pinned revisions for `v1.3.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.3.0/bootstrap-sources.json) (57 ports):
+Pinned revisions for `v1.3.1` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.3.1/bootstrap-sources.json) (57 ports):
 
 <details>
 <summary>Copy-pasteable <code>workspace.extraPackages</code> snippet (all 57 ports)</summary>
@@ -130,7 +130,7 @@ workspace:
       ref: 8a735733a62bbfc61cc3d479c0ec8cf15773c59c
     node-http:
       git: https://github.com/0x000000000000000000001/purust-node-http.git
-      ref: 56250572dd37e2a4b57589db5418dec5918725d3
+      ref: 26ea908f3db23ebd43629825a71822c997379b32
     node-net:
       git: https://github.com/0x000000000000000000001/purust-node-net.git
       ref: f090b25c358f1a619bca1af0a1cc1b42bd5fed6b
@@ -145,7 +145,7 @@ workspace:
       ref: 0e13b15d604adf60d86d37c225fbf21cb06e7be1
     node-streams:
       git: https://github.com/0x000000000000000000001/purust-node-streams.git
-      ref: 1f740489d9cc92c44b0a6024dcf5990756625077
+      ref: 632a147bc60ce4a3ca3b934d7d4638b0157ce39a
     now:
       git: https://github.com/0x000000000000000000001/purust-now.git
       ref: f70fbebf87e331f0d1905664a8a001b872fcdfbc
@@ -247,12 +247,12 @@ workspace:
 | `node-child-process` | [purust-node-child-process](https://github.com/0x000000000000000000001/purust-node-child-process) | `10c3ca29bffa` |
 | `node-event-emitter` | [purust-node-event-emitter](https://github.com/0x000000000000000000001/purust-node-event-emitter) | `578e7c0d204f` |
 | `node-fs` | [purust-node-fs](https://github.com/0x000000000000000000001/purust-node-fs) | `8a735733a62b` |
-| `node-http` | [purust-node-http](https://github.com/0x000000000000000000001/purust-node-http) | `56250572dd37` |
+| `node-http` | [purust-node-http](https://github.com/0x000000000000000000001/purust-node-http) | `26ea908f3db2` |
 | `node-net` | [purust-node-net](https://github.com/0x000000000000000000001/purust-node-net) | `f090b25c358f` |
 | `node-os` | [purust-node-os](https://github.com/0x000000000000000000001/purust-node-os) | `c67424285a22` |
 | `node-path` | [purust-node-path](https://github.com/0x000000000000000000001/purust-node-path) | `bbf101cb719f` |
 | `node-process` | [purust-node-process](https://github.com/0x000000000000000000001/purust-node-process) | `0e13b15d604a` |
-| `node-streams` | [purust-node-streams](https://github.com/0x000000000000000000001/purust-node-streams) | `1f740489d9cc` |
+| `node-streams` | [purust-node-streams](https://github.com/0x000000000000000000001/purust-node-streams) | `632a147bc60c` |
 | `now` | [purust-now](https://github.com/0x000000000000000000001/purust-now) | `f70fbebf87e3` |
 | `nullable` | [purust-nullable](https://github.com/0x000000000000000000001/purust-nullable) | `2d80472410f8` |
 | `numbers` | [purust-numbers](https://github.com/0x000000000000000000001/purust-numbers) | `18aaf7c0f040` |

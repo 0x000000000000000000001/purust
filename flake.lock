@@ -77,17 +77,17 @@
     "mu": {
       "flake": false,
       "locked": {
-        "lastModified": 1798281857,
-        "narHash": "sha256-BsxyMJbnrNVPusjK4cS4j1uu4DcxYxvzIHnNX6nJwmI=",
+        "lastModified": 1798367589,
+        "narHash": "sha256-CPgQrcHczuBV/EvlxZYbElk0Kn+j7fnqFQlP2jrAe10=",
         "owner": "0x000000000000000000001",
         "repo": "mu",
-        "rev": "93cebc1e68406e20436c1b05752f3c4f7075b8c7",
+        "rev": "144d274f9ca125ff8005efb1918839c08190e6b6",
         "type": "github"
       },
       "original": {
         "owner": "0x000000000000000000001",
         "repo": "mu",
-        "rev": "93cebc1e68406e20436c1b05752f3c4f7075b8c7",
+        "rev": "144d274f9ca125ff8005efb1918839c08190e6b6",
         "type": "github"
       }
     },

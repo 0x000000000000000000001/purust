@@ -30,7 +30,7 @@
       flake = false;
     };
     mu = {
-      url = "github:0x000000000000000000001/mu/93cebc1e68406e20436c1b05752f3c4f7075b8c7";
+      url = "github:0x000000000000000000001/mu/144d274f9ca125ff8005efb1918839c08190e6b6";
       flake = false;
     };
     purwgsl = {
