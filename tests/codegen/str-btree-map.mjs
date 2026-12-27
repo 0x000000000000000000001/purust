@@ -297,15 +297,71 @@ main = do
                 Just r -> r.label == "lbl_46" && r.score == 0.25 && r.flag && r.payload == WrapPayload (PNode "n46" 46 true)
                 Nothing -> false)
 
-  -- 6. Data.Set String (> 32 entries) and static CAF freeze
+  -- 6. Data.Set String (> 32 entries), Data.Map.keys, and static CAF freeze
   let set100 = Set.fromFoldable (map (\\i -> "set_item_" <> pad4 i) (iota 100))
   let setDel = Set.delete "set_item_0050" set100
+  let keysSet = Map.keys base500
   let setOk =
         Set.size set100 == 100 && Set.member "set_item_0050" set100
           && Set.size setDel == 99 && not (Set.member "set_item_0050" setDel)
+          && Set.size keysSet == 500 && Set.member (makeKey 42) keysSet && not (Set.member "missing" keysSet)
           && Map.size staticBigMap == 151 && Map.lookup "static_prefix_0150" staticBigMap == Just 150
 
-  log ("seq=" <> show seqOk <> " big1500=" <> show big1500Ok <> " edge=" <> show edgeOk <> " cow=" <> show cowOk <> " num=" <> show numOk <> " rec=" <> show recOk <> " set=" <> show setOk)
+  -- 7. lookupGE / lookupGT / lookupLE / lookupLT across ALL keys + gaps + bounds on 200-key StrTree and small maps
+  let ord200 = Map.fromFoldable (map (\\i -> Tuple ("ord_pfx_" <> pad4 (i * 2)) (i * 2)) (iota 200))
+  let ordSmall = Map.fromFoldable (map (\\i -> Tuple ("s" <> pad4 (i * 2)) (i * 2)) (iota 10))
+  let ordCheck m pfx n =
+        let allExact = A.all (\\i ->
+              let k = pfx <> pad4 (i * 2)
+                  geOk = map _.key (Map.lookupGE k m) == Just k
+                  leOk = map _.key (Map.lookupLE k m) == Just k
+                  gtExpected = if i + 1 < n then Just (pfx <> pad4 ((i + 1) * 2)) else Nothing
+                  ltExpected = if i > 0 then Just (pfx <> pad4 ((i - 1) * 2)) else Nothing
+                  gtOk = map _.key (Map.lookupGT k m) == gtExpected
+                  ltOk = map _.key (Map.lookupLT k m) == ltExpected
+                  -- Also test strictly between k(i) and k(i+1) using odd number i*2+1
+                  mid = pfx <> pad4 (i * 2 + 1)
+                  midGe = map _.key (Map.lookupGE mid m) == gtExpected
+                  midGt = map _.key (Map.lookupGT mid m) == gtExpected
+                  midLe = map _.key (Map.lookupLE mid m) == Just k
+                  midLt = map _.key (Map.lookupLT mid m) == Just k
+              in geOk && leOk && gtOk && ltOk && midGe && midGt && midLe && midLt) (iota n)
+            beforeMin = map _.key (Map.lookupGE "" m) == Just (pfx <> "0000")
+              && map _.key (Map.lookupGT "" m) == Just (pfx <> "0000")
+              && map _.key (Map.lookupLE "" m) == Nothing
+              && map _.key (Map.lookupLT "" m) == Nothing
+            afterMax = map _.key (Map.lookupGE "zzz" m) == Nothing
+              && map _.key (Map.lookupGT "zzz" m) == Nothing
+              && map _.key (Map.lookupLE "zzz" m) == Just (pfx <> pad4 ((n - 1) * 2))
+              && map _.key (Map.lookupLT "zzz" m) == Just (pfx <> pad4 ((n - 1) * 2))
+        in allExact && beforeMin && afterMax
+  let ordEmpty :: Map.Map String Int
+      ordEmpty = Map.empty
+  let ordEmptyOk =
+        map _.key (Map.lookupGE "a" ordEmpty) == Nothing
+          && map _.key (Map.lookupGT "a" ordEmpty) == Nothing
+          && map _.key (Map.lookupLE "a" ordEmpty) == Nothing
+          && map _.key (Map.lookupLT "a" ordEmpty) == Nothing
+  -- Also test update, insertWith, mapMaybeWithKey, filter on StrTree
+  let upd1 = Map.update (\\v -> Just (v + 1000)) "ord_pfx_0020" ord200
+  let upd2 = Map.update (\\_ -> Nothing) "ord_pfx_0020" ord200
+  let updMiss = Map.update (\\v -> Just (v + 1)) "ord_pfx_9999" ord200
+  let insW = Map.insertWith (+) "ord_pfx_0020" 5 (Map.insertWith (+) "ord_pfx_9999" 77 ord200)
+  let mmwk = Map.mapMaybeWithKey (\\_ v -> if mod v 4 == 0 then Just (v + 1) else Nothing) ord200
+  let filtV = Map.filter (\\v -> v < 20) ord200
+  let ordOk =
+        ordCheck ord200 "ord_pfx_" 200
+          && ordCheck ordSmall "s" 10
+          && ordEmptyOk
+          && Map.lookup "ord_pfx_0020" ord200 == Just 20
+          && Map.lookup "ord_pfx_0020" upd1 == Just 1020
+          && Map.lookup "ord_pfx_0020" upd2 == Nothing && Map.size upd2 == 199
+          && Map.size updMiss == 200
+          && Map.lookup "ord_pfx_0020" insW == Just 25 && Map.lookup "ord_pfx_9999" insW == Just 77 && Map.size insW == 201
+          && Map.size mmwk == 100 && Map.lookup "ord_pfx_0004" mmwk == Just 5 && Map.lookup "ord_pfx_0002" mmwk == Nothing
+          && Map.size filtV == 10
+
+  log ("seq=" <> show seqOk <> " big1500=" <> show big1500Ok <> " edge=" <> show edgeOk <> " cow=" <> show cowOk <> " num=" <> show numOk <> " rec=" <> show recOk <> " set=" <> show setOk <> " ord=" <> show ordOk)
 `);
 
     const sources = collectSources();
@@ -342,7 +398,7 @@ main = do
       assert.equal(run.status, 0, `${mode} execution failed:\n${run.stdout}\n${run.stderr}`);
       assert.equal(
         run.stdout.trim(),
-        'seq=true big1500=true edge=true cow=true num=true rec=true set=true',
+        'seq=true big1500=true edge=true cow=true num=true rec=true set=true ord=true',
         `${mode} unexpected output: ${run.stdout}`
       );
     }

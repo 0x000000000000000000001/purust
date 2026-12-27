@@ -64,6 +64,8 @@ data MapCall
   | MapDelete { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
   | MapPop { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
   | MapAlter { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, alterFn :: NeutralExpr, key :: NeutralExpr, map :: NeutralExpr }
+  | MapUpdate { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, updateFn :: NeutralExpr, key :: NeutralExpr, map :: NeutralExpr }
+  | MapLookupOrd { dir :: Int, ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
   | MapUnion { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, left :: NeutralExpr, right :: NeutralExpr }
   | MapUnionWith { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, combine :: NeutralExpr, left :: NeutralExpr, right :: NeutralExpr }
   | MapUnsafeUnionWith { cmpFn :: NeutralExpr, keyKind :: Maybe KeyOrd, combine :: NeutralExpr, left :: NeutralExpr, right :: NeutralExpr }
@@ -434,6 +436,16 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
               Just (MapPop { ord, keyKind: ordK ord, key, map: mp })
             "Data_Map_Internal", "alter", [ ord, alterFn, key, mp ] ->
               Just (MapAlter { ord, keyKind: ordK ord, alterFn, key, map: mp })
+            "Data_Map_Internal", "update", [ ord, updateFn, key, mp ] ->
+              Just (MapUpdate { ord, keyKind: ordK ord, updateFn, key, map: mp })
+            "Data_Map_Internal", "lookupGE", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 0, ord, keyKind: ordK ord, key, map: mp })
+            "Data_Map_Internal", "lookupGT", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 1, ord, keyKind: ordK ord, key, map: mp })
+            "Data_Map_Internal", "lookupLE", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 2, ord, keyKind: ordK ord, key, map: mp })
+            "Data_Map_Internal", "lookupLT", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 3, ord, keyKind: ordK ord, key, map: mp })
             "Data_Map_Internal", "union", [ ord, left, right ] ->
               Just (MapUnion { ord, keyKind: ordK ord, left, right })
             "Data_Map_Internal", "unionWith", [ ord, combine, left, right ] ->
@@ -518,6 +530,24 @@ overrideMapBinding rawName params = case rawName, params of
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); crate::__purust_map_pop_by(&__cmp, &" <> pK <> ", " <> pM <> ") }"
   "alter", [ pOrd, pF, pK, pM ] -> Just $
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); let __f = " <> pF <> "; crate::__purust_map_alter_by(&__cmp, &|__a| __f(__a), " <> pK <> ", " <> pM <> ") }"
+  "update", [ pOrd, pF, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); let __f = " <> pF <> "; crate::__purust_map_update_by(&__cmp, &|__v| __f(__v), &" <> pK <> ", " <> pM <> ") }"
+  "lookupGE", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(0, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "lookupGT", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(1, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "lookupLE", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(2, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "lookupLT", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(3, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "findMin", [ pM ] -> Just $
+    "match crate::__purust_map_find_min_kv(" <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() }"
+  "findMax", [ pM ] -> Just $
+    "match crate::__purust_map_find_max_kv(" <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() }"
+  "mapMaybeWithKey", [ _pOrd, pF ] -> Just $
+    "{ let __f = " <> pF <> "; purust_core::Func1::Shared(std::rc::Rc::new(move |__m: std::rc::Rc<crate::Map>| -> std::rc::Rc<crate::Map> { crate::__purust_map_map_maybe_with_key_by(&|__k: &crate::UnknownType, __v: &crate::UnknownType| __f(__k.clone(), __v.clone()), __m.as_ref()) })) }"
+  "mapMaybeWithKey", [ _pOrd, pF, pM ] -> Just $
+    "{ let __f = " <> pF <> "; crate::__purust_map_map_maybe_with_key_by(&|__k: &crate::UnknownType, __v: &crate::UnknownType| __f(__k.clone(), __v.clone()), " <> pM <> ".as_ref()) }"
   "union", [ pOrd, pL, pR ] -> Just $
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); crate::__purust_map_union_by(&__cmp, false, " <> pL <> ", " <> pR <> ") }"
   "unionWith", [ pOrd, pF, pL, pR ] -> Just $

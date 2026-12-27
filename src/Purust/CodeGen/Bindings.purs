@@ -222,6 +222,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
     bound = Map.fromFoldable (map (\(Tuple k v) -> Tuple (if k == "_" then "_" else sanitizeIdent k) v) paramPairs)
     nativeOverride =
       if reuseContext.hasStandardMap then MapIntrinsics.overrideMapBinding rawIdentName deduped
+      else if modNameStr == "Data_Map" && Map.member "Data_Map_Internal_Node" mergedArities then MapIntrinsics.overrideDataMapBinding rawIdentName deduped
       else if reuseContext.hasStandardListTypes then ListIntrinsics.overrideListTypesBinding rawIdentName deduped
       else if reuseContext.hasStandardListMod then ListIntrinsics.overrideListBinding rawIdentName deduped
       else Nothing

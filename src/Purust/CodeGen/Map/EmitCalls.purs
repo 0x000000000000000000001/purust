@@ -707,7 +707,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
               in case keyKind of
                 Just OrdString ->
                   let Tuple kBind kRef = emitBorrowedStr restAfterKey key
-                  in retMap ("{ " <> comb.bind <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_insert_with_key_by(&" <> mapPrefix <> "__purust_cmp_key_str, " <> comb.ref <> ", __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), true, " <> vCode <> ", " <> mCode <> ") }")
+                  in retMap ("{ " <> comb.bind <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_insert_with_str(" <> comb.ref <> ", __mk_k, " <> vCode <> ", " <> mCode <> ") }")
                 Just OrdInt ->
                   let kInt = emitBoxed Int restAfterKey key
                   in retMap ("{ " <> comb.bind <> "let __mk_k: i64 = " <> kInt <> "; " <> mapPrefix <> "__purust_map_insert_with_int(" <> comb.ref <> ", __mk_k, " <> vCode <> ", " <> mCode <> ") }")
