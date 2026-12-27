@@ -389,11 +389,11 @@ emitBorrowedAdtArgWith env@{ emitExpr, renames, valueEnums, modNameStr, allZeroA
                 Nothing ->
                   if si.fRepr == ab.adtRepr then
                     let leaf = if ab.rcBorrow then bf else bf <> ".as_ref()"
-                    in Just ("{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> leaf <> ", _ => unreachable!() } }")
+                    in Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> leaf <> ", _ => unreachable!() } }", needsBorrowShared: false }
                   else if not ab.rcBorrow && (si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value") then
-                    Just ("{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ".unwrap_class::<" <> ab.innerAdt <> ">(), _ => unreachable!() } }")
+                    Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ".unwrap_class::<" <> ab.innerAdt <> ">(), _ => unreachable!() } }", needsBorrowShared: false }
                   else if ab.rcBorrow && canUseTemp && (si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value") then
-                    Just ("({ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ", _ => unreachable!() } }).borrow_class_shared::<" <> ab.innerAdt <> ">().as_ref()")
+                    Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ", _ => unreachable!() } }", needsBorrowShared: true }
                   else Nothing
                 Just sNext ->
                   let nextInfo = stepInfo sNext
@@ -403,7 +403,11 @@ emitBorrowedAdtArgWith env@{ emitExpr, renames, valueEnums, modNameStr, allZeroA
                         else Nothing
                   in mbNextRef >>= \nextRef ->
                        emitChain steps (k + 1) nextRef # map (\inner ->
-                         "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> inner <> ", _ => unreachable!() } }")
+                         inner { code = "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> inner.code <> ", _ => unreachable!() } }" })
+          emitChainRoot steps bRef =
+            emitChain steps 0 bRef # map (\res ->
+              if res.needsBorrowShared then "(" <> res.code <> ").borrow_class_shared::<" <> ab.innerAdt <> ">().as_ref()"
+              else res.code)
         in case peelCtorChain [] arg of
           Just { root, steps }
             | Just bNm <- localVarName root
@@ -426,7 +430,7 @@ emitBorrowedAdtArgWith env@{ emitExpr, renames, valueEnums, modNameStr, allZeroA
                                       else if Set.member bNm reuseContext.borrowedRcAdtVars then "(" <> bNm <> ").as_ref()"
                                       else if bRepr == "crate::UnknownType" || bRepr == "purust_core::Value" then "(" <> bNm <> ").unwrap_class::<" <> hsi.bEnum <> ">()"
                                       else "(" <> bNm <> ").as_ref()"
-                           in emitChain steps 0 bRef)
+                           in emitChainRoot steps bRef)
                   _, _ -> fromMaybe fallbackBorrow (case Array.head steps of
                     Nothing -> Nothing
                     Just hs ->
@@ -436,7 +440,7 @@ emitBorrowedAdtArgWith env@{ emitExpr, renames, valueEnums, modNameStr, allZeroA
                                  else if Set.member bNm reuseContext.borrowedRcAdtVars then "(" <> bNm <> ").as_ref()"
                                  else if bRepr == "crate::UnknownType" || bRepr == "purust_core::Value" then "(" <> bNm <> ").unwrap_class::<" <> hsi.bEnum <> ">()"
                                  else "(" <> bNm <> ").as_ref()"
-                      in emitChain steps 0 bRef)
+                      in emitChainRoot steps bRef)
           _ -> fallbackBorrow
 
 emitBorrowedRefValArg

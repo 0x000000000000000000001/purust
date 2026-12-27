@@ -806,6 +806,28 @@ boxedArrayChecks rec =
     appendStr (showBool allNonEmpty) (appendStr "," (
     appendStr (showBool idxEq) (appendStr "," (showBool hasPVal))))))))))))
 
+-- 7. Multi-step nested ADT constructor borrow (AppBorrowArgs E0716 lifetime regression)
+data WrapOp a = WOp1 Int a | WOp2 Int a a
+data ExprNode = ELeaf Int | EWrap (WrapOp ExprNode)
+
+evalExprNode :: Int -> ExprNode -> Int
+evalExprNode limit root = go limit root
+  where
+  go acc node = case node of
+    ELeaf n -> addInt acc n
+    EWrap (WOp1 k sub) ->
+      let next = go acc sub
+      in if ltInt next 0 then -1 else addInt next k
+    EWrap (WOp2 k l r) ->
+      let lRes = go acc l
+      in if ltInt lRes 0 then -1 else addInt (go lRes r) k
+
+checkNestedBorrow :: String
+checkNestedBorrow =
+  let
+    tree = EWrap (WOp2 5 (EWrap (WOp1 3 (ELeaf 10))) (EWrap (WOp2 2 (ELeaf 4) (ELeaf 6))))
+  in showInt (evalExprNode 0 tree)
+
 main :: Effect Unit
 main =
   seqEff (printLine (appendStr "str=" checkStrings)) (
@@ -813,8 +835,9 @@ main =
   seqEff checkStagedPrint (
   seqEff (printLine (appendStr "st=" checkST)) (
   seqEff (printLine (appendStr "xmod=" checkCrossMod)) (
-  seqEff (printLine (appendStr "barr1=" (boxedArrayChecks { names: [ "head", "needle", "tail" ], payloads: [ PZero, PVal 42 "x" ], nums: [ 1, 2, 3 ] })))
-         (printLine (appendStr "barr0=" (boxedArrayChecks { names: [], payloads: [], nums: [] }))))))))
+  seqEff (printLine (appendStr "barr1=" (boxedArrayChecks { names: [ "head", "needle", "tail" ], payloads: [ PZero, PVal 42 "x" ], nums: [ 1, 2, 3 ] }))) (
+  seqEff (printLine (appendStr "barr0=" (boxedArrayChecks { names: [], payloads: [], nums: [] })))
+         (printLine (appendStr "nb=" checkNestedBorrow))))))))
 `);
     writeFileSync(join(dir, 'src/Main.rs'), `use std::rc::Rc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -903,6 +926,7 @@ pub fn Main_seqEff(a: crate::UnknownType, b: crate::UnknownType) -> crate::Unkno
         'xmod=60,1.25,a|bb|ccc,false,7xy',
         'barr1=3,2,3,true,true,true,true',
         'barr0=0,0,0,false,true,false,false',
+        'nb=30',
       ].join('\n');
       assert.equal(runRes.stdout.trim(), expected, `${mode} output mismatch`);
 
@@ -917,7 +941,7 @@ pub fn Main_seqEff(a: crate::UnknownType, b: crate::UnknownType) -> crate::Unkno
 
       // Generalized Map.alter lowers without Func1::Shared boxing.
       const alterStrBody = sliceFn(mainRs, 'Main_alterAppendStrMap');
-      assert.ok(alterStrBody.includes('__purust_map_alter_opt_key_by'), `${mode}: expected __purust_map_alter_opt_key_by in Main_alterAppendStrMap:\n${alterStrBody}`);
+      assert.ok(alterStrBody.includes('__purust_map_alter_opt_str'), `${mode}: expected __purust_map_alter_opt_str in Main_alterAppendStrMap:\n${alterStrBody}`);
       assert.ok(!alterStrBody.includes('Func1::Shared'), `${mode}: unexpected Func1::Shared in Main_alterAppendStrMap:\n${alterStrBody}`);
 
       const alterIntBody = sliceFn(mainRs, 'Main_alterIntMap');

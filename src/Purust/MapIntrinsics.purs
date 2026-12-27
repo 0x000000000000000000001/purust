@@ -35,6 +35,7 @@ import Purust.MapIntrinsics.AvlMutate (avlMutateLines)
 import Purust.MapIntrinsics.AvlAlter (avlAlterLines)
 import Purust.MapIntrinsics.DenseIntWin (denseIntWinLines)
 import Purust.MapIntrinsics.CowMaps (cowMapLines, mapFreezeLines)
+import Purust.MapIntrinsics.StrBTree (strBTreeLines)
 import Purust.MapIntrinsics.PairIntFlat (pairIntFlatLines)
 import Purust.MapIntrinsics.CowMapOps (cowMapOpsLines)
 import Purust.MapIntrinsics.CowMapMinMax (cowMapMinMaxLines)
@@ -572,4 +573,4 @@ overrideMapUncurriedBinding rawName params = case rawName, params of
   _, _ -> Nothing
 
 emitMapRuntimeHelpers :: String
-emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> avlMutateLines <> avlAlterLines <> linearMapLines <> avlOpsLines <> avlVecOpsLines <> flatMapLines <> linearStringMapLines <> roStrHashMapLines <> scopedMapLines <> mapFreezeLines)
+emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> strBTreeLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> avlMutateLines <> avlAlterLines <> linearMapLines <> avlOpsLines <> avlVecOpsLines <> flatMapLines <> linearStringMapLines <> roStrHashMapLines <> scopedMapLines <> mapFreezeLines)

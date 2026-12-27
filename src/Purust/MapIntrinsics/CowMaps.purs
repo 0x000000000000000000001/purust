@@ -705,6 +705,7 @@ mapFreezeLines =
   , "            Self::IntWin(w) => w.freeze_immortal(),"
   , "            Self::IntTree(t) => t.freeze_immortal(),"
   , "            Self::PairTree(t) => t.freeze_immortal(),"
+  , "            Self::StrTree(t) => t.freeze_immortal(),"
   , "            Self::FlatStr(v) => { for (k, val) in v { k.freeze_immortal(); val.freeze_immortal(); } }"
   , "            Self::FlatStr7(v) => { for (_, val) in v { val.freeze_immortal(); } }"
   , "            Self::FlatStr7Int(_) => {}"

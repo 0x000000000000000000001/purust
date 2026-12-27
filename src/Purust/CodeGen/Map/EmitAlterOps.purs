@@ -50,7 +50,7 @@ emitMapAlterAndBulkCall emitExpr renames valueEnums currentMod allZeroArity reus
             in case keyKind of
               Just OrdString ->
                 let Tuple kBind kRef = emitBorrowedStr restAfterKey key
-                in retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&" <> mapPrefix <> "__purust_cmp_key_str, " <> optFn <> ", true, __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), " <> mCode <> ") }")
+                in retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_alter_opt_str(" <> optFn <> ", __mk_k, " <> mCode <> ") }")
               Just OrdInt ->
                 let kInt = emitBoxed Int restAfterKey key
                 in retMap ("{ let __mk_k: i64 = " <> kInt <> "; " <> mapPrefix <> "__purust_map_alter_in_place_int(__mk_k, " <> altFn <> ", " <> mCode <> ").0 }")
@@ -121,10 +121,13 @@ emitMapAlterAndBulkCall emitExpr renames valueEnums currentMod allZeroArity reus
                 fCode = emitBoxed alterFnTy (Set.unions [ alive, freeVariables key, freeVariables mp ]) alterFn
             in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_alter_by(" <> cmp.ref <> ", &|__a| __mk_f(__a), " <> kCode <> ", " <> mCode <> ") }")
     MapUnion { ord, keyKind, left, right } ->
-      let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
-          lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+      let lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
           rCode = emitBoxed mapTy alive right
-      in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_union_by(" <> cmp.ref <> ", " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
+      in case keyKind of
+        Just OrdString -> retMap ("{ " <> mapPrefix <> "__purust_map_union_str(" <> lCode <> ", " <> rCode <> ") }")
+        _ ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_union_by(" <> cmp.ref <> ", " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
     MapUnionWith { ord, keyKind, combine, left, right } ->
       let combFree = freeVariables combine
           cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])

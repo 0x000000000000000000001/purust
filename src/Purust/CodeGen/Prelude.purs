@@ -420,7 +420,7 @@ codegenPreludeWithTypedLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "impl Value {\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn is_copy_value(&self) -> bool {\n" <>
-  "        matches!(self, " <> inlineCopyPat <> ") || matches!(self, Value::SharedString(s) if !s.needs_drop())\n" <>
+  "        matches!(self, " <> inlineCopyPat <> ")\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    fn perceus_raw(&self) -> Option<*mut u8> {\n" <>
