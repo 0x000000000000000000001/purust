@@ -53,9 +53,9 @@ codegenExpr_
 codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr@(NeutralExpr syn) =
   let
     boxCtx =
-      if isNothing reuseContext.targetUnboxedRet && not reuseContext.targetCowStr && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.deadCellCandidates && isNothing reuseContext.targetArrayPush && isNothing reuseContext.altFailJoin && Map.isEmpty reuseContext.tailLocalFnCaps
+      if isNothing reuseContext.targetUnboxedRet && not reuseContext.targetCowStr && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.deadCellCandidates && isNothing reuseContext.targetArrayPush && isNothing reuseContext.targetStrOut && isNothing reuseContext.altFailJoin && Map.isEmpty reuseContext.tailLocalFnCaps
         then reuseContext
-        else reuseContext { targetUnboxedRet = Nothing, targetCowStr = false, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing, tailLocalFnCaps = Map.empty }
+        else reuseContext { targetUnboxedRet = Nothing, targetCowStr = false, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, targetStrOut = Nothing, altFailJoin = Nothing, tailLocalFnCaps = Map.empty }
     exprCtx = { emitExpr: codegenExpr_, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr }
   in
     if isJust reuseContext.targetUnboxedRet && not (isTailUnboxedNode currentMod reuseContext boxCtx mbLoop aritiesMap expr) then
