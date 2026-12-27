@@ -26,7 +26,7 @@ import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUsesInEff)
 import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprBindsName, exprChildren, extractAllArgTypes, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprBindsName, exprChildren, extractAllArgTypes, freeVariables, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Types (ExprCtx, FusedOptCall(..), InlineEffectLoop(..), LoopContext, ReuseContext)
 
 matchArrayIndexRead :: String -> NeutralExpr -> Maybe { arrE :: NeutralExpr, idxE :: NeutralExpr }
@@ -88,11 +88,14 @@ onlyBorrowedAdtUse currentMod reuseContext inEffectBlock fRepr name = go inEffec
       _ -> Nothing
   go inEff e@(NeutralExpr syn') =
     if not (Set.member name (freeVariables e)) then true
-    else case syn' of
+    else if not inEff && isEffectNode e then false
+    else
+      let effSub x = inEff && (not (isEffectNode x) || executesInEffectBlockWith reuseContext currentMod x)
+      in case syn' of
       Typed _ inner -> go inEff inner
       Syn.TypeApp inner _ -> go inEff inner
-      EffectDefer inner -> if inEff then go true inner else false
-      UncurriedEffectAbs [] inner -> if inEff then go true inner else false
+      EffectDefer inner -> inEff && executesInEffectBlockWith reuseContext currentMod e && go true inner
+      UncurriedEffectAbs [] inner -> inEff && executesInEffectBlockWith reuseContext currentMod e && go true inner
       EffectPure inner -> go false inner
       PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just name -> true
       Accessor b' (GetCtorField _ _ _ _ _ _) | localVarName b' == Just name -> true
@@ -109,10 +112,10 @@ onlyBorrowedAdtUse currentMod reuseContext inEffectBlock fRepr name = go inEffec
         in not (Set.member name (freeVariables fnE))
           && Array.all (\(Tuple idx a) -> (mbIdx == Just idx && localVarName a == Just name) || go false a) (Array.mapWithIndex Tuple as)
       Branch pairs def ->
-        Array.all (\(Pair c a) -> go false c && go inEff a) (NonEmptyArray.toArray pairs) && go inEff def
+        Array.all (\(Pair c a) -> go false c && go (effSub a) a) (NonEmptyArray.toArray pairs) && go (effSub def) def
       Local _ _ -> localVarName e /= Just name
-      Let lId lLvl lVal lBody -> go false lVal && (localIdentOf lId lLvl == name || go inEff lBody)
-      EffectBind lId lLvl lVal lBody -> go true lVal && (localIdentOf lId lLvl == name || go true lBody)
+      Let lId lLvl lVal lBody -> go false lVal && (localIdentOf lId lLvl == name || go (effSub lBody) lBody)
+      EffectBind lId lLvl lVal lBody -> inEff && go (effSub lVal) lVal && (localIdentOf lId lLvl == name || go (effSub lBody) lBody)
       Abs _ _ -> false
       UncurriedAbs _ _ -> false
       UncurriedEffectAbs _ _ -> false
@@ -179,13 +182,16 @@ onlyBorrowedRefValUseInEff currentMod reuseContext inEffectBlock name = go inEff
                ) (Array.mapWithIndex Tuple argsArr)
   go inEff e@(NeutralExpr syn') =
     if not (Set.member name (freeVariables e)) then true
-    else case matchFusedOptCall currentMod e of
+    else if not inEff && isEffectNode e then false
+    else
+      let effSub x = inEff && (not (isEffectNode x) || executesInEffectBlockWith reuseContext currentMod x)
+      in case matchFusedOptCall currentMod e of
       Just (OptArrayIndex arrE idxE) | localVarName arrE == Just name -> go false idxE
       _ -> case syn' of
         Typed _ inner -> go inEff inner
         Syn.TypeApp inner _ -> go inEff inner
-        EffectDefer inner -> if inEff then go true inner else false
-        UncurriedEffectAbs [] inner -> if inEff then go true inner else false
+        EffectDefer inner -> inEff && executesInEffectBlockWith reuseContext currentMod e && go true inner
+        UncurriedEffectAbs [] inner -> inEff && executesInEffectBlockWith reuseContext currentMod e && go true inner
         EffectPure inner -> go false inner
         PrimEffect (EffectRefRead rE) | localVarName rE == Just name -> true
         PrimEffect (EffectRefWrite rE vE) | localVarName rE == Just name -> go false vE
@@ -198,10 +204,10 @@ onlyBorrowedRefValUseInEff currentMod reuseContext inEffectBlock name = go inEff
         UncurriedApp fnE as -> checkCall false fnE as
         UncurriedEffectApp fnE as -> checkCall inEff fnE as
         Branch pairs def ->
-          Array.all (\(Pair c a) -> go false c && go inEff a) (NonEmptyArray.toArray pairs) && go inEff def
+          Array.all (\(Pair c a) -> go false c && go (effSub a) a) (NonEmptyArray.toArray pairs) && go (effSub def) def
         Local _ _ -> localVarName e /= Just name
-        Let lId lLvl lVal lBody -> go false lVal && (localIdentOf lId lLvl == name || go inEff lBody)
-        EffectBind lId lLvl lVal lBody -> go true lVal && (localIdentOf lId lLvl == name || go true lBody)
+        Let lId lLvl lVal lBody -> go false lVal && (localIdentOf lId lLvl == name || go (effSub lBody) lBody)
+        EffectBind lId lLvl lVal lBody -> inEff && go (effSub lVal) lVal && (localIdentOf lId lLvl == name || go (effSub lBody) lBody)
         Abs _ _ -> false
         UncurriedAbs _ _ -> false
         UncurriedEffectAbs _ _ -> false
@@ -232,14 +238,15 @@ propagateSliceAlias srcCtx srcNm dstNm dstCtx =
 tryEmitBorrowedRefOrAdtLet
   :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Boolean -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop usedInBody val body =
-  let emitBody r bodyAlive =
+  let bodyExecInline = inEffectBlock && (executesInEffectBlockWith bodyReuse currentMod body || continuesLoop currentMod newMbLoop body || alwaysDiverges body)
+      emitBody r bodyAlive =
         if inEffectBlock && not (executesInEffectBlockWith r currentMod body) && not (continuesLoop currentMod newMbLoop body) && not (alwaysDiverges body) then
           let raw = emitExpr renames valueEnums currentMod allZeroArity r newMbLoop aritiesMap globalClassFields newBound bodyAlive false body
           in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields newBound body) raw)
         else
           emitExpr renames valueEnums currentMod allZeroArity r newMbLoop aritiesMap globalClassFields newBound bodyAlive inEffectBlock body
   in case localVarName val of
-    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && usedInBody && (onlyBorrowedRefPropUsesInEff inEffectBlock name body || onlyBorrowedRefValUseInEff currentMod bodyReuse inEffectBlock name body) ->
+    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && usedInBody && (onlyBorrowedRefPropUsesInEff bodyExecInline name body || onlyBorrowedRefValUseInEff currentMod bodyReuse bodyExecInline name body) ->
       let aliasReuse = propagateSliceAlias reuseContext srcNm name (bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars })
       in Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitBody aliasReuse alive <> "\n}")
     Just srcNm | Set.member srcNm reuseContext.borrowedAdtVars && usedInBody ->
@@ -259,11 +266,11 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                 fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
                 matchPats = String.joinWith ", " (map (\idx -> if idx == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
             in if bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map" then Nothing
-               else if String.indexOf (Pattern "std::rc::Rc<") fRepr == Just 0 && SCU.takeRight 1 fRepr == ">" && onlyBorrowedAdtUse currentMod bodyReuse inEffectBlock fRepr name body then
+               else if String.indexOf (Pattern "std::rc::Rc<") fRepr == Just 0 && SCU.takeRight 1 fRepr == ">" && onlyBorrowedAdtUse currentMod bodyReuse bodyExecInline fRepr name body then
                  let innerAdt = SCU.dropRight 1 (SCU.drop 12 fRepr)
                      baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }
                  in Just ("{\n    let mut " <> name <> ": &" <> innerAdt <> " = { match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() } };\n    " <> emitBody baReuse alive <> "\n}")
-               else if (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") && onlyBorrowedRefValUseInEff currentMod bodyReuse inEffectBlock name body then
+               else if (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") && onlyBorrowedRefValUseInEff currentMod bodyReuse bodyExecInline name body then
                  let bvReuse = bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }
                  in Just ("{\n    let " <> name <> ": &crate::UnknownType = { match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() } };\n    " <> emitBody bvReuse alive <> "\n}")
                else Nothing
@@ -286,7 +293,7 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                       && (case reuseContext.activeArena of
                             Just ar -> innerAdt /= "crate::" <> ar.adt.rustEnumName
                             Nothing -> true)
-              in if isRcAdt && notMapOrArena && onlyBorrowedAdtUse currentMod bodyReuse inEffectBlock valRepr name body then
+              in if isRcAdt && notMapOrArena && onlyBorrowedAdtUse currentMod bodyReuse bodyExecInline valRepr name body then
                    let idxAlive = Set.union alive (Set.insert arrNm (Set.delete name (freeVariables body)))
                        idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound idxAlive false idxE
                        idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
