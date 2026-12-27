@@ -198,6 +198,8 @@ emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                       _ -> Any
                     rawElem = case fz.elemKind of
                       STArrInt -> "(" <> fz.vecVar <> "[" <> idxStr <> "] as i64)"
+                      STArrByte -> "(" <> fz.vecVar <> "[" <> idxStr <> "] as i64)"
+                      STArrByteGuard -> fz.vecVar <> ".peek_partial(" <> idxStr <> ")"
                       STArrNumber -> fz.vecVar <> "[" <> idxStr <> "]"
                       STArrBool -> fz.vecVar <> "[" <> idxStr <> "]"
                       STArrAdt _ _ _ -> fz.vecVar <> "[" <> idxStr <> "].clone()"

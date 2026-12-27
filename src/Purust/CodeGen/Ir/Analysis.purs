@@ -8,6 +8,7 @@ module Purust.CodeGen.Ir.Analysis
   , argLoopContext
   , selectInt32LoopVars
   , wrapColdFallback
+  , wrapOutlineBranch
   , wrapInt32LoopBodies
   , smallAdditiveModFactor
   , emitFastRemEuclidI32
@@ -161,6 +162,14 @@ wrapColdFallback blk =
     || String.contains (Pattern "continue '") blk
   then blk
   else "purust_core::cold_call(|| {\n            " <> blk <> "\n        })"
+
+wrapOutlineBranch :: String -> String
+wrapOutlineBranch blk =
+  if String.contains (Pattern "return ") blk
+    || String.contains (Pattern "break '") blk
+    || String.contains (Pattern "continue '") blk
+  then blk
+  else "purust_core::outline_call(|| {\n            " <> blk <> "\n        })"
 
 wrapInt32LoopBodies :: Array String -> String -> String -> String
 wrapInt32LoopBodies i32Names i32Block i64Block =

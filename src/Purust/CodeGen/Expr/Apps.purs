@@ -431,7 +431,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         Just s@(SnocArray { arr }), Just UnboxedStrArray | isJust (localVarName arr >>= \nm -> Map.lookup nm reuseContext.snocStrParams) -> emitArrWith uCtx s
                         _, _ -> Nothing
                   emitLoopIntCell _ =
-                    if not inEffectBlock || isNothing mbDirectFn || (Map.isEmpty reuseContext.intRefVars && Map.isEmpty reuseContext.valRefVars && Map.isEmpty reuseContext.intSTArrVars && Map.isEmpty reuseContext.strBuilderVars) then Nothing
+                    if not inEffectBlock || isNothing mbDirectFn || (Map.isEmpty reuseContext.intRefVars && Map.isEmpty reuseContext.valRefVars && Map.isEmpty reuseContext.intSTArrVars && Map.isEmpty reuseContext.strBuilderVars && Map.isEmpty reuseContext.cpBuilderVars) then Nothing
                     else case mbDirectFn, argsArr of
                       Just "Control_Monad_ST_Internal_read", [ refE ]
                         | Just nm <- localVarName refE
@@ -477,7 +477,9 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         , not stInfo.readOnly ->
                             let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
                                 valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
-                            in Just ("{ let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; " <> stInfo.vecVar <> ".push(__st_v); crate::mk_int(" <> stInfo.vecVar <> ".len() as i64) }")
+                            in Just $ case stInfo.elemKind of
+                              STArrByteGuard -> "crate::mk_int(" <> stInfo.vecVar <> ".push(" <> valConv <> ") as i64)"
+                              _ -> "{ let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; " <> stInfo.vecVar <> ".push(__st_v); crate::mk_int(" <> stInfo.vecVar <> ".len() as i64) }"
                       Just "Data_Array_ST_length", [ arrE ]
                         | Just nm <- localVarName arrE
                         , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars ->
@@ -491,6 +493,8 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                 vecExpr = if canMove then "std::mem::take(&mut *" <> stInfo.vecVar <> ")" else stInfo.vecVar <> ".clone()"
                             in Just $ case stInfo.elemKind of
                               STArrInt -> if canMove then "purust_core::st_freeze_int32_vec(&mut *" <> stInfo.vecVar <> ")" else "purust_core::st_freeze_int32_slice(" <> stInfo.vecVar <> ".as_slice())"
+                              STArrByte -> "purust_core::mk_byte_array(" <> vecExpr <> ")"
+                              STArrByteGuard -> "unreachable!()"
                               STArrNumber -> "crate::mk_number_array(" <> vecExpr <> ")"
                               STArrBool -> "crate::mk_array(" <> stInfo.vecVar <> ".iter().map(|&__b| crate::mk_bool(__b)).collect())"
                               STArrAdt _ _ _ ->

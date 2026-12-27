@@ -285,8 +285,22 @@ collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseCont
               UncurriedApp fn [ arrExpr, _ ] | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" -> case localVarName arrExpr of
                 Just nm -> recRaw nm
                 Nothing -> emptyInfo
-              App fn args | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl", [ arrExpr, _ ] <- NonEmptyArray.toArray args -> case localVarName arrExpr of
-                Just nm -> recRaw nm
+              App fn args ->
+                let argsArr = NonEmptyArray.toArray args
+                in case directCallName currentMod fn of
+                  Just "Data_Array_unsafeIndexImpl" | [ arrExpr, _ ] <- argsArr -> case localVarName arrExpr of
+                    Just nm -> recRaw nm
+                    Nothing -> emptyInfo
+                  Just cNm | Just slParams <- Map.lookup cNm reuseContext.sliceForwardFns ->
+                    Array.foldl (\acc sp -> case Array.index argsArr sp.paramIdx >>= localVarName of
+                      Just nm -> merge acc (recOpt nm)
+                      Nothing -> acc) emptyInfo slParams
+                  _ -> emptyInfo
+              UncurriedApp fn args -> case directCallName currentMod fn >>= flip Map.lookup reuseContext.sliceForwardFns of
+                Just slParams ->
+                  Array.foldl (\acc sp -> case Array.index args sp.paramIdx >>= localVarName of
+                    Just nm -> merge acc (recOpt nm)
+                    Nothing -> acc) emptyInfo slParams
                 Nothing -> emptyInfo
               Accessor arrExpr (GetIndex idx) | idx >= 0 -> case localVarName arrExpr of
                 Just nm -> recRaw nm

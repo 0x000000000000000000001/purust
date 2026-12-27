@@ -383,6 +383,8 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
                   let idxUsize = "(" <> emitIdx alive <> ") as usize"
                       rawElem = case fz.elemKind of
                         STArrInt -> Tuple Int ("(" <> fz.vecVar <> "[" <> idxUsize <> "] as i64)")
+                        STArrByte -> Tuple Int ("(" <> fz.vecVar <> "[" <> idxUsize <> "] as i64)")
+                        STArrByteGuard -> Tuple Int ("(" <> fz.vecVar <> ".peek_partial(" <> idxUsize <> "))")
                         STArrNumber -> Tuple Number (fz.vecVar <> "[" <> idxUsize <> "]")
                         STArrBool -> Tuple Boolean (fz.vecVar <> "[" <> idxUsize <> "]")
                         STArrAdt _ _ _ -> Tuple Any (fz.vecVar <> "[" <> idxUsize <> "].clone()")

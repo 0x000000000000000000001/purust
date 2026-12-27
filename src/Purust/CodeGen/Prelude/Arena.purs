@@ -201,6 +201,10 @@ arenaRuntimeSource =
   "pub fn cold_call<R, F: FnOnce() -> R>(f: F) -> R {\n" <>
   "    f()\n" <>
   "}\n\n" <>
+  "#[inline(never)]\n" <>
+  "pub fn outline_call<R, F: FnOnce() -> R>(f: F) -> R {\n" <>
+  "    f()\n" <>
+  "}\n\n" <>
   "pub trait TlsScratchElem: Sized + Copy {\n" <>
   "    fn tls_pool_pop() -> std::vec::Vec<Self>;\n" <>
   "    fn tls_pool_push(v: std::vec::Vec<Self>);\n" <>

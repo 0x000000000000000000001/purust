@@ -346,7 +346,7 @@ matchSTArrSwapBind currentMod stArrs va realVal1 body1 = do
   pc1 <- extractPeekImplCall currentMod realVal1
   arrNm <- localVarName pc1.arr
   stInfo <- Map.lookup arrNm stArrs
-  guard (not stInfo.readOnly)
+  guard (not stInfo.readOnly && stInfo.elemKind /= STArrByteGuard)
   case stripEffDefer body1 of
     NeutralExpr (EffectBind mbId2 lvl2 val2 body2) -> do
       let vb = binderName mbId2 lvl2
@@ -406,7 +406,7 @@ matchSameIdxScalarPokeGroup
 matchSameIdxScalarPokeGroup currentMod mayThrow stArrs firstPeek firstFieldVar firstPl = do
   let
     isMutableScalar info =
-      not info.readOnly && (info.elemKind == STArrInt || info.elemKind == STArrNumber || info.elemKind == STArrBool)
+      not info.readOnly && (info.elemKind == STArrInt || info.elemKind == STArrByte || info.elemKind == STArrNumber || info.elemKind == STArrBool)
   idxNm <- localVarName firstPeek.idx
   arr0 <- localVarName firstPeek.arr
   st0 <- Map.lookup arr0 stArrs

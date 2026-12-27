@@ -1,6 +1,7 @@
 -- | STArray worker lock wrappers, record-prop poke hoisting, call matching, and borrowed-ADT inference.
 module Purust.CodeGen.Array.STWorkerHelpers
   ( wrapSTWorkerLockBlock
+  , wrapSTWorkerLockBlockWithByte
   , hoistUntouchedPropsForBoxedPoke
   , matchActiveSTWorkerCall
   , inferEffectScalarLeafTyWith
@@ -49,6 +50,23 @@ wrapSTWorkerLockBlock
   -> String
   -> String
 wrapSTWorkerLockBlock typedLayouts renames valueEnums globalClassFields currentMod workerName retKind capNames paramNames stParams fallbackBody =
+  wrapSTWorkerLockBlockWithByte typedLayouts renames valueEnums globalClassFields currentMod workerName false retKind capNames paramNames stParams fallbackBody
+
+wrapSTWorkerLockBlockWithByte
+  :: TypedRecordLayouts
+  -> Map.Map String String
+  -> ValueEnums
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> String
+  -> String
+  -> Boolean
+  -> STWorkerRetKind
+  -> Array String
+  -> Array String
+  -> Array STWorkerParam
+  -> String
+  -> String
+wrapSTWorkerLockBlockWithByte typedLayouts renames valueEnums globalClassFields currentMod workerName hasByteWorker retKind capNames paramNames stParams fallbackBody =
   if Array.any (\sp -> case sp.elemKind of
     STArrAdt _ _ _ -> true
     _ -> false) stParams then
@@ -72,32 +90,38 @@ wrapSTWorkerLockBlock typedLayouts renames valueEnums globalClassFields currentM
           map (\j -> "!std::ptr::eq(__st_c_" <> show i <> ", __st_c_" <> show j <> ")") (Array.range (i + 1) (n - 1))
         ) (Array.range 0 (n - 2))
       guardDecls = String.joinWith "" (Array.mapWithIndex (\i a ->
-        let mutKw = if a.readOnly && a.elemKind /= STArrInt then "" else "mut "
+        let mutKw = if a.readOnly && (hasByteWorker || a.elemKind /= STArrInt) then "" else "mut "
         in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n"
       ) arrSpecs)
-      optExprs = Array.mapWithIndex (\i a ->
+      mkOptExprs byteMode = Array.mapWithIndex (\i a ->
         let g = "(*__st_g_" <> show i <> ")"
         in case a.readOnly, a.elemKind of
-          true, STArrInt -> g <> ".ensure_slice_int32s()"
+          true, STArrInt -> if byteMode then g <> ".as_slice_bytes()" else if hasByteWorker then g <> ".as_slice_int32s()" else g <> ".ensure_slice_int32s()"
           true, STArrNumber -> g <> ".as_slice_numbers()"
           true, STArrBool -> g <> ".as_slice_bools()"
           true, _ -> g <> ".as_slice_boxed()"
-          false, STArrInt -> g <> ".ensure_mut_int32s()"
+          false, STArrInt -> if byteMode then g <> ".try_mut_bytes()" else if hasByteWorker then g <> ".try_mut_int32s_or_empty()" else g <> ".ensure_mut_int32s()"
           false, STArrNumber -> g <> ".ensure_mut_numbers()"
           false, STArrBool -> g <> ".ensure_mut_bools()"
           false, _ -> g <> ".ensure_mut_boxed()"
       ) arrSpecs
       patBinds = map (\a -> "std::option::Option::Some(__purust_starr_vec_" <> a.varName <> ")") arrSpecs
       patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"
-      valStr = if n == 1 then fromMaybe "std::option::Option::None" (Array.head optExprs) else "(" <> String.joinWith ", " optExprs <> ")"
+      mkValStr byteMode =
+        let optExprs = mkOptExprs byteMode
+        in if n == 1 then fromMaybe "std::option::Option::None" (Array.head optExprs) else "(" <> String.joinWith ", " optExprs <> ")"
       callArgs = capNames <> Array.mapWithIndex (\i pNm ->
         if Map.member i stMap then "__purust_starr_vec_" <> pNm else pNm
       ) paramNames
-      workerCallExpr = boxSTWorkerRet typedLayouts renames valueEnums globalClassFields currentMod retKind (workerName <> "(" <> String.joinWith ", " callArgs <> ")")
+      mkCall wNm = boxSTWorkerRet typedLayouts renames valueEnums globalClassFields currentMod retKind (wNm <> "(" <> String.joinWith ", " callArgs <> ")")
+      byteBranch =
+        if not hasByteWorker then ""
+        else "        if let " <> patStr <> " = " <> mkValStr true <> " {\n            break " <> blkLabel <> " " <> mkCall (workerName <> "b") <> ";\n        }\n"
       lockedInner =
         guardDecls <>
-        "        if let " <> patStr <> " = " <> valStr <> " {\n" <>
-        "            break " <> blkLabel <> " " <> workerCallExpr <> ";\n" <>
+        byteBranch <>
+        "        if let " <> patStr <> " = " <> mkValStr false <> " {\n" <>
+        "            break " <> blkLabel <> " " <> mkCall workerName <> ";\n" <>
         "        }\n"
       disjointWrapped =
         if Array.null disjointChecks then

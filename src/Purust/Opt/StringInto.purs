@@ -394,7 +394,7 @@ emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesM
             Nothing -> "lvl_" <> show (unwrap lvl)
           valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
           valFvs = freeVariables val
-          mutVars = Set.unions [ Map.keys curReuse.intRefVars, Map.keys curReuse.valRefVars, Map.keys curReuse.intSTArrVars, Map.keys curReuse.strBuilderVars ]
+          mutVars = Set.unions [ Map.keys curReuse.intRefVars, Map.keys curReuse.valRefVars, Map.keys curReuse.intSTArrVars, Map.keys curReuse.strBuilderVars, Map.keys curReuse.cpBuilderVars ]
           canDefer =
             lNm /= "_"
               && unwrapType valTy == String
@@ -521,29 +521,32 @@ emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesM
                             _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound arrAlive arrE <> "; ") "&__si_arr"
                       in "{ " <> sepBind <> arrBind <> "purust_core::purust_str_join_with_into(" <> outMut <> ", " <> sepRef <> ", " <> arrRef <> "); }"
                 Just "Data_String_CodePoints_fromCodePointArray", [ arrE ] ->
-                  let matchSlice e = case stripCodegenWrappers e of
-                        NeutralExpr (App sf sArgs)
-                          | fnm <- directCallName currentMod sf
-                          , fnm == Just "Data_Array_slice" || fnm == Just "Data_Array_sliceImpl"
-                          , [ s0, s1, src ] <- NonEmptyArray.toArray sArgs -> Just { s0, s1, src }
-                        NeutralExpr (UncurriedApp sf [ s0, s1, src ])
-                          | directCallName currentMod sf == Just "Data_Array_sliceImpl" -> Just { s0, s1, src }
-                        _ -> Nothing
-                  in case matchSlice arrE of
-                    Just sl ->
-                      let s0Code = boxTo Int curReuse curBound (Set.unions [ curAlive, freeVariables sl.s1, freeVariables sl.src ]) sl.s0
-                          s1Code = boxTo Int curReuse curBound (Set.union curAlive (freeVariables sl.src)) sl.s1
-                          Tuple srcBind srcRef = case localVarName sl.src of
-                            Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
-                              Tuple "" (borrowValueLocalExpr curReuse nm)
-                            _ -> Tuple ("let __si_src: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive sl.src <> "; ") "&__si_src"
-                      in "{ let __fcp_s: i64 = " <> s0Code <> "; let __fcp_e: i64 = " <> s1Code <> "; " <> srcBind <> "purust_core::purust_from_code_point_slice_into(" <> outMut <> ", " <> srcRef <> ", __fcp_s, __fcp_e); }"
+                  case localVarName arrE >>= \fnm -> Map.lookup fnm curReuse.cpBuilderFrozenVars of
+                    Just cpVar -> "(" <> cpVar <> ").finish_into(" <> outMut <> ");"
                     Nothing ->
-                      let Tuple arrBind arrRef = case localVarName arrE of
-                            Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
-                              Tuple "" (borrowValueLocalExpr curReuse nm)
-                            _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive arrE <> "; ") "&__si_arr"
-                      in "{ " <> arrBind <> "purust_core::purust_from_code_point_array_into(" <> outMut <> ", " <> arrRef <> "); }"
+                      let matchSlice e = case stripCodegenWrappers e of
+                            NeutralExpr (App sf sArgs)
+                              | fnm <- directCallName currentMod sf
+                              , fnm == Just "Data_Array_slice" || fnm == Just "Data_Array_sliceImpl"
+                              , [ s0, s1, src ] <- NonEmptyArray.toArray sArgs -> Just { s0, s1, src }
+                            NeutralExpr (UncurriedApp sf [ s0, s1, src ])
+                              | directCallName currentMod sf == Just "Data_Array_sliceImpl" -> Just { s0, s1, src }
+                            _ -> Nothing
+                      in case matchSlice arrE of
+                        Just sl ->
+                          let s0Code = boxTo Int curReuse curBound (Set.unions [ curAlive, freeVariables sl.s1, freeVariables sl.src ]) sl.s0
+                              s1Code = boxTo Int curReuse curBound (Set.union curAlive (freeVariables sl.src)) sl.s1
+                              Tuple srcBind srcRef = case localVarName sl.src of
+                                Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
+                                  Tuple "" (borrowValueLocalExpr curReuse nm)
+                                _ -> Tuple ("let __si_src: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive sl.src <> "; ") "&__si_src"
+                          in "{ let __fcp_s: i64 = " <> s0Code <> "; let __fcp_e: i64 = " <> s1Code <> "; " <> srcBind <> "purust_core::purust_from_code_point_slice_into(" <> outMut <> ", " <> srcRef <> ", __fcp_s, __fcp_e); }"
+                        Nothing ->
+                          let Tuple arrBind arrRef = case localVarName arrE of
+                                Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
+                                  Tuple "" (borrowValueLocalExpr curReuse nm)
+                                _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive arrE <> "; ") "&__si_arr"
+                          in "{ " <> arrBind <> "purust_core::purust_from_code_point_array_into(" <> outMut <> ", " <> arrRef <> "); }"
                 Just "Control_Monad_ST_Internal_run", [ _ ] ->
                   let raw = emitExpr renames valueEnums currentMod allZeroArity (curReuse { targetStrOut = Just outExpr, targetArrayPush = Nothing, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields curBound curAlive false expr
                       sCode = boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw

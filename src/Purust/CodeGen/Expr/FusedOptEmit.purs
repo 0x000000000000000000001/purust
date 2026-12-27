@@ -358,6 +358,8 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
           let idxCode = emitBoxed Int alive idxExpr
               optVal = case fz.elemKind of
                 STArrInt -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).copied()).map(|__x| crate::mk_int(__x as i64))"
+                STArrByte -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).copied()).map(|__x| crate::mk_int(__x as i64))"
+                STArrByteGuard -> fz.vecVar <> ".peek(__fz_i).map(crate::mk_int)"
                 STArrNumber -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).copied()).map(crate::mk_number)"
                 STArrBool -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).copied()).map(crate::mk_bool)"
                 STArrAdt _ _ _ -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).cloned()).map(purust_core::Value::box_shared)"

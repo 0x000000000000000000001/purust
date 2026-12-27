@@ -626,6 +626,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                             _ -> Any
                           rawElem = case fz.elemKind of
                             STArrInt -> "(" <> fz.vecVar <> "[" <> idxUsize <> "] as i64)"
+                            STArrByte -> "(" <> fz.vecVar <> "[" <> idxUsize <> "] as i64)"
+                            STArrByteGuard -> fz.vecVar <> ".peek_partial(" <> idxUsize <> ")"
                             STArrNumber -> fz.vecVar <> "[" <> idxUsize <> "]"
                             STArrBool -> fz.vecVar <> "[" <> idxUsize <> "]"
                             STArrAdt _ _ _ -> fz.vecVar <> "[" <> idxUsize <> "].clone()"

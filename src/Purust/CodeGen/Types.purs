@@ -27,7 +27,7 @@ module Purust.CodeGen.Types
   , ReuseContext
   , LoopContext
   , ArrayPushTarget(..)
-  , OptStringIntoSpec, StrBuilderVar, StrBuilderFrozenVar, StrBuilderWorkerSpec
+  , OptStringIntoSpec, StrBuilderVar, StrBuilderFrozenVar
   , ArrayView
   , CyclicViewLoopSpec
   , InlineEffectLoop(..)
@@ -77,8 +77,8 @@ import Prelude
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.Syntax (Level)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind, STWorkerSpec, StringIntoSpec)
-import Purust.CodeGen.Array.RoutingTypes (STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec, StringIntoSpec) as STWorkerTypesReExport
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind, STWorkerSpec, SliceForwardParam, StrBuilderWorkerSpec, StringIntoSpec)
+import Purust.CodeGen.Array.RoutingTypes (STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec, SliceForwardParam, StrBuilderWorkerSpec, StringIntoSpec) as STWorkerTypesReExport
 import Purust.Analysis.ChildCalls as ChildCalls
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.DataLayout (ValueEnums)
@@ -435,7 +435,7 @@ type ReuseContext =
   , spineInitVec :: Maybe SpineInitVec
   , twoListQueues :: Map String TwoListQueueInfo
   , adtBorrowFns :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
-  , valBorrowFns :: Map String (Set Int)
+  , valBorrowFns :: Map String (Set Int), sliceForwardFns :: Map String (Array SliceForwardParam)
   , flatRecFns :: Map String { params :: Array { idx :: Int, kind :: String, structName :: String, fieldSet :: Set String }, retStruct :: Maybe String, retFieldSet :: Set String, retType :: ExprType, isSelfRec :: Boolean, arity :: Int }
   , localStateIdApps :: Set String
   , phantomFunctors :: Set String
@@ -486,6 +486,7 @@ type ReuseContext =
   , localArenaRecLoops :: Map String { arenaParamIdxs :: Set Int, takesArena :: Boolean }
   , stringIntoFns :: Map String StringIntoSpec, optStringIntoFns :: Map String OptStringIntoSpec
   , strBuilderVars :: Map String StrBuilderVar, strBuilderFrozenVars :: Map String StrBuilderFrozenVar, strBuilderWorkers :: Map String StrBuilderWorkerSpec, strBuilderDiscardRet :: Boolean
+  , cpBuilderVars :: Map String String, cpBuilderFrozenVars :: Map String String
   , targetStrOut :: Maybe String
   , localInt32Vars :: Set String
   , smallMulIntVars :: Set String
@@ -500,7 +501,6 @@ type ReuseContext =
 type OptStringIntoSpec = { arity :: Int, fnName :: String, adtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }, strBorrow :: Maybe (Set Int) }
 type StrBuilderVar = { sbVar :: String, sep :: String, firstFlag :: Maybe String, isDirectOut :: Boolean }
 type StrBuilderFrozenVar = { sbVar :: String, sep :: String, isDirectOut :: Boolean }
-type StrBuilderWorkerSpec = { workerName :: String, arity :: Int, sbParamIdx :: Int, captures :: Array String, discardsRet :: Boolean }
 
 -- A self-recursive loop under tail-call compilation. `view` records a captured
 -- `Array Int` that the body reads by index: the loop is then also generated

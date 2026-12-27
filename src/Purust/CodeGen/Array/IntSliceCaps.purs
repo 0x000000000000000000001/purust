@@ -3,6 +3,7 @@
 module Purust.CodeGen.Array.IntSliceCaps
   ( onlyUsedAsIntArraySlice
   , collectTopLevelIntSliceParams
+  , collectTopLevelNumSliceParams
   , collectTopLevelBoxedSliceParams
   , allGroupEffCallsDirect
   , groupUsesSliceInClosure
@@ -29,7 +30,7 @@ import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (extractLetRecAbs)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.TypeRepr (localIdentOf, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, inlineJoinThunk, inlineLeadingJoins, isEffectNode, isUnboxedRecordScalarTy, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, localIdentOf, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, inlineJoinThunk, inlineLeadingJoins, isEffectNode, isUnboxedRecordScalarTy, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Types (FusedOptCall(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
@@ -157,6 +158,48 @@ collectTopLevelIntSliceParams valueEnums currentMod paramPairs body =
           && Set.member pSan (freeVariables body)
           && onlyUsedAsIntArraySlice currentMod pSan body
        then Just { varName: pSan, sliceVar: "__purust_isl_" <> pSan }
+       else Nothing
+  ) paramPairs
+
+-- | For a non-recursive top-level function, collect up to 2 `Array Number`
+-- | parameters indexed at least twice (or inside a `LetRec`/`arrayBind`) so a
+-- | single `number_array_slice_now()` hoist eliminates repeated `array_get_number` calls.
+collectTopLevelNumSliceParams
+  :: ValueEnums
+  -> String
+  -> Array (Tuple String ExprType)
+  -> NeutralExpr
+  -> Array { varName :: String, sliceVar :: String }
+collectTopLevelNumSliceParams valueEnums currentMod paramPairs body =
+  let
+    hasLoop = hasAnyLetRec body || hasArrayBindLoop currentMod body
+    countReads target = go
+      where
+      go e@(NeutralExpr syn) =
+        let self = case matchFusedOptCall currentMod e of
+              Just (OptArrayIndex arrE _) | localVarName arrE == Just target -> 1
+              _ -> case syn of
+                PrimOp (Op2 OpArrayIndex arrE _) | localVarName arrE == Just target -> 1
+                Accessor arrE (GetIndex idx) | idx >= 0 && localVarName arrE == Just target -> 1
+                App fn args
+                  | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" || directCallName currentMod fn == Just "Data_Array_indexImpl"
+                  , [ arrE, _ ] <- NonEmptyArray.toArray args
+                  , localVarName arrE == Just target -> 1
+                UncurriedApp fn [ arrE, _ ]
+                  | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" || directCallName currentMod fn == Just "Data_Array_indexImpl"
+                  , localVarName arrE == Just target -> 1
+                _ -> 0
+        in Array.foldl (\acc ch -> acc + go ch) self (exprChildren e)
+    shadowed = boundNames body
+  in Array.take 2 $ Array.mapMaybe (\(Tuple pRaw pTy) ->
+    let pSan = sanitizeIdent pRaw
+    in if pSan /= "_"
+          && not (Set.member pSan shadowed)
+          && codegenExprTypeWithValueEnums valueEnums currentMod false pTy == "crate::UnknownType"
+          && unwrapType pTy == Array Number
+          && Set.member pSan (freeVariables body)
+          && (if hasLoop then onlyUsedAsIntArraySlice currentMod pSan body else countReads pSan body >= 2)
+       then Just { varName: pSan, sliceVar: "__purust_nsl_" <> pSan }
        else Nothing
   ) paramPairs
 

@@ -23,11 +23,11 @@ import Purust.CodeGen.Array.Analysis (collectHoistableLoopArrays, wrapHoistedLoo
 import Purust.CodeGen.Array.ViewLoopAnalysis (hasHoistableAsciiStrs)
 import Purust.CodeGen.Array.FlatRecFns (collectTopLevelFlatRecSliceParams)
 import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
-import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelBoxedSliceParams, collectTopLevelIntSliceParams)
+import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelBoxedSliceParams, collectTopLevelIntSliceParams, collectTopLevelNumSliceParams)
 import Purust.CodeGen.Expr.CpsDefuncEmit (tryEmitCpsDefunc)
 import Purust.CodeGen.Expr.CtorHelperExpand (analyzeInvariantIntArrayParam, expandLocalCtorHelpers)
-import Purust.CodeGen.Ir.Analysis (continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapColdFallback, wrapInt32LoopBodies)
-import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType, tcoLoopHead)
+import Purust.CodeGen.Ir.Analysis (continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapColdFallback, wrapInt32LoopBodies, wrapOutlineBranch)
+import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, exprSizeWithin, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType, tcoLoopHead)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, tryCurriedEffectWorker)
 import Purust.CodeGen.List.TrmcEmit (tryEmitTopTrmcSpine)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, wrapClosedLoopCellWithSelf)
@@ -231,7 +231,9 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
       _, _ -> mbLoop
     topInvIntArrMb =
       if isSelfRecursive && Array.null ufnEntries && hasTailSelfCall modNameStr effMbLoop effTopBody then
-        analyzeInvariantIntArrayParam modNameStr identName effParamPairs effTopBody
+        case analyzeInvariantIntArrayParam modNameStr identName effParamPairs effTopBody of
+          Just ia | not (Map.member ia.param ufnReuseContext.intArraySliceVars) -> Just ia
+          _ -> Nothing
       else Nothing
     reuseWorkerDeadCells =
       if not isSelfRecursive && String.contains (Pattern "__purust_reuse") identName then
@@ -360,13 +362,15 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
            , loopName: identName, params: effDeduped, varyingVars: topVarying, retType, mbUnboxedRet
            , body: effTopBody, fallbackLoopCode: fb
            })
+    smallTopBody = exprSizeWithin 180 effTopBody
+    maybeOutlineTop code = if smallTopBody then code else wrapOutlineBranch code
     wrapIntArrSlice emitCore = case topInvIntArrMb of
       Just ia ->
         let fastReuse8 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, byteSliceVars = Set.insert ia.param topLoopReuse.byteSliceVars, int32SliceVars = Set.delete ia.param topLoopReuse.int32SliceVars, polyIntSliceVars = Set.delete ia.param topLoopReuse.polyIntSliceVars }
             fastReuse32 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, byteSliceVars = Set.delete ia.param topLoopReuse.byteSliceVars, int32SliceVars = Set.insert ia.param topLoopReuse.int32SliceVars, polyIntSliceVars = Set.delete ia.param topLoopReuse.polyIntSliceVars }
             fastReuse64 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, byteSliceVars = Set.delete ia.param topLoopReuse.byteSliceVars, int32SliceVars = Set.delete ia.param topLoopReuse.int32SliceVars, polyIntSliceVars = Set.delete ia.param topLoopReuse.polyIntSliceVars }
             slowBranch = "if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int_array_slice_now() {\n        " <> emitCore fastReuse64 <> "\n    } else {\n        " <> emitCore topLoopReuse <> "\n    }"
-        in "if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").byte_array_slice_now() {\n        " <> emitCore fastReuse8 <> "\n    } else if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int32_array_slice_now() {\n        " <> emitCore fastReuse32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
+        in "if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").byte_array_slice_now() {\n        " <> emitCore fastReuse8 <> "\n    } else if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int32_array_slice_now() {\n        " <> maybeOutlineTop (emitCore fastReuse32) <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
       Nothing ->
         if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then
           wrapHoistedLoopArraySlices valueEnums modNameStr globalClassFields topLoopReuse effBound (varyingLoopParams modNameStr identName effDeduped effTopBody) effTopBody emitCore
@@ -387,13 +391,25 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
         _ -> inner
     topNonRecIntSlices =
       if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) then []
-      else collectTopLevelIntSliceParams valueEnums modNameStr effParamPairs effTopBody
+      else Array.filter (\s -> not (Map.member s.varName topLoopReuse.intArraySliceVars)) (collectTopLevelIntSliceParams valueEnums modNameStr effParamPairs effTopBody)
+    topNonRecNumSlices =
+      if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) then []
+      else Array.filter (\s -> not (Map.member s.varName topLoopReuse.numArraySliceVars)) (collectTopLevelNumSliceParams valueEnums modNameStr effParamPairs effTopBody)
     topNonRecBoxedSlices =
       if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) then []
       else collectTopLevelBoxedSliceParams valueEnums modNameStr effParamPairs effTopBody
     topNonRecFlatRecSlices =
       if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) || not (Array.null topNonRecBoxedSlices) then []
       else collectTopLevelFlatRecSliceParams valueEnums modNameStr topLoopReuse renames effParamPairs effTopBody
+    wrapNonRecNumSlices slices curReuse emitCore = case slices of
+      [] -> emitCore curReuse
+      [ s0 ] ->
+        let rNum = curReuse { numArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.numArraySliceVars }
+        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").number_array_slice_now() {\n        " <> emitCore rNum <> "\n    } else {\n        " <> wrapColdFallback (emitCore curReuse) <> "\n    }"
+      [ s0, s1 ] ->
+        let rNum = curReuse { numArraySliceVars = Map.insert s1.varName s1.sliceVar (Map.insert s0.varName s0.sliceVar curReuse.numArraySliceVars) }
+        in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").number_array_slice_now(), (" <> s1.varName <> ").number_array_slice_now()) {\n        " <> emitCore rNum <> "\n    } else {\n        " <> wrapColdFallback (emitCore curReuse) <> "\n    }"
+      _ -> emitCore curReuse
     wrapNonRecFlatRecSlices slices curReuse emitCore = case slices of
       [ s0 ] ->
         let rFlat = curReuse { flatRecSliceVars = Map.insert s0.varName { structName: s0.structName, fieldSet: s0.fieldSet, sliceVar: s0.sliceVar } curReuse.flatRecSliceVars }
@@ -419,7 +435,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
         let r8 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, byteSliceVars = Set.insert s0.varName curReuse.byteSliceVars, int32SliceVars = Set.delete s0.varName curReuse.int32SliceVars, polyIntSliceVars = Set.delete s0.varName curReuse.polyIntSliceVars }
             r32 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, byteSliceVars = Set.delete s0.varName curReuse.byteSliceVars, int32SliceVars = Set.insert s0.varName curReuse.int32SliceVars, polyIntSliceVars = Set.delete s0.varName curReuse.polyIntSliceVars }
             r64 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, byteSliceVars = Set.delete s0.varName curReuse.byteSliceVars, int32SliceVars = Set.delete s0.varName curReuse.int32SliceVars, polyIntSliceVars = Set.delete s0.varName curReuse.polyIntSliceVars }
-        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").byte_array_slice_now() {\n        " <> emitCore r8 <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> emitCore r32 <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
+        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").byte_array_slice_now() {\n        " <> emitCore r8 <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> maybeOutlineTop (emitCore r32) <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> maybeOutlineTop (emitCore r64) <> "\n    } else {\n        " <> maybeOutlineTop (emitCore curReuse) <> "\n    }"
       [ s0, s1 ] ->
         let addOne mode r s = r
               { intArraySliceVars = Map.insert s.varName s.sliceVar r.intArraySliceVars
@@ -431,14 +447,14 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
             r32 = addOne "i32" (addOne "i32" curReuse s0) s1
             r832 = addOne "i32" (addOne "u8" curReuse s0) s1
             rPoly = addOne "poly" (addOne "poly" curReuse s0) s1
-        in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").byte_array_slice_now(), (" <> s1.varName <> ").byte_array_slice_now()) {\n        " <> emitCore r88 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int32_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r32 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").byte_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r832 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int_slice_now(), (" <> s1.varName <> ").int_slice_now()) {\n        " <> emitCore rPoly <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
+        in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").byte_array_slice_now(), (" <> s1.varName <> ").byte_array_slice_now()) {\n        " <> emitCore r88 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int32_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> maybeOutlineTop (emitCore r32) <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").byte_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> maybeOutlineTop (emitCore r832) <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int_slice_now(), (" <> s1.varName <> ").int_slice_now()) {\n        " <> maybeOutlineTop (emitCore rPoly) <> "\n    } else {\n        " <> maybeOutlineTop (emitCore curReuse) <> "\n    }"
       _ -> emitCore curReuse
-    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || not (Array.null tcoUnboxedClosedRecParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && (not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)) || hasHoistableAsciiStrs modNameStr topLoopReuse effBound topVarying [ effTopBody ]))
+    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || not (Array.null tcoUnboxedClosedRecParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && (not (Map.isEmpty topLoopReuse.intArraySliceVars) || not (Map.isEmpty topLoopReuse.numArraySliceVars) || not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)) || hasHoistableAsciiStrs modNameStr topLoopReuse effBound topVarying [ effTopBody ]))
   in if Array.null i32Names then
     if hasTopWrapper then
       Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> emitLoopWithBce curReuse effMbLoop))) true
-    else if not (Array.null topNonRecIntSlices) || not (Array.null topNonRecBoxedSlices) || not (Array.null topNonRecFlatRecSlices) then
-      Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\r1 -> wrapNonRecBoxedSlices topNonRecBoxedSlices r1 (\r2 -> wrapNonRecFlatRecSlices topNonRecFlatRecSlices r2 (\curReuse -> renderTopBodyWith curReuse effMbLoop)))) false
+    else if not (Array.null topNonRecIntSlices) || not (Array.null topNonRecNumSlices) || not (Array.null topNonRecBoxedSlices) || not (Array.null topNonRecFlatRecSlices) then
+      Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\r0 -> wrapNonRecNumSlices topNonRecNumSlices r0 (\r1 -> wrapNonRecBoxedSlices topNonRecBoxedSlices r1 (\r2 -> wrapNonRecFlatRecSlices topNonRecFlatRecSlices r2 (\curReuse -> renderTopBodyWith curReuse effMbLoop))))) false
     else if Array.null ufnEntries then Tuple i64Code false
     else if isSelfRecursive then Tuple (ufnDecls <> tcoLoopHead identName i64Code <> "\n            break " <> i64Code <> ";\n        }") true
     else Tuple (ufnDecls <> i64Code) false

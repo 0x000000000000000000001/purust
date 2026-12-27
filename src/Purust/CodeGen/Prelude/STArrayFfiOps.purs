@@ -373,4 +373,140 @@ stArrayFfiOpsSource =
   "        };\n" <>
   "        crate::mk_array(out)\n" <>
   "    }))\n" <>
+  "}\n\n" <>
+  "pub struct PurustSTByteGuard<'a> {\n" <>
+  "    pub(crate) buf: &'a mut PurustSTBuf,\n" <>
+  "    pub(crate) ptr: *mut u8,\n" <>
+  "    pub(crate) len: usize,\n" <>
+  "}\n\n" <>
+  "impl<'a> PurustSTByteGuard<'a> {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn len(&self) -> usize {\n" <>
+  "        if !self.ptr.is_null() { self.len } else { self.buf.len() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn reserve(&mut self, additional: usize) {\n" <>
+  "        if !self.ptr.is_null() {\n" <>
+  "            if let PurustSTBuf::Bytes(v) = self.buf {\n" <>
+  "                v.reserve(additional);\n" <>
+  "                self.ptr = v.as_mut_ptr();\n" <>
+  "            }\n" <>
+  "        } else if let PurustSTBuf::Int32s(v) = self.buf {\n" <>
+  "            v.reserve(additional);\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn peek_partial(&self, i: i64) -> i64 {\n" <>
+  "        let u = usize::try_from(i).expect(\"Partial STArray.peek: negative index\");\n" <>
+  "        if !self.ptr.is_null() && u < self.len {\n" <>
+  "            return unsafe { *self.ptr.add(u) as i64 };\n" <>
+  "        }\n" <>
+  "        self.peek_partial_slow(u)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn peek_partial_slow(&self, u: usize) -> i64 {\n" <>
+  "        if !self.ptr.is_null() { panic!(\"Partial STArray.peek: index out of bounds\"); }\n" <>
+  "        match &*self.buf {\n" <>
+  "            PurustSTBuf::Int32s(v) => *v.get(u).expect(\"Partial STArray.peek: index out of bounds\") as i64,\n" <>
+  "            _ => self.buf.get(u).expect(\"Partial STArray.peek: index out of bounds\").into_int(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn peek(&self, i: i64) -> Option<i64> {\n" <>
+  "        let u = usize::try_from(i).ok()?;\n" <>
+  "        if !self.ptr.is_null() {\n" <>
+  "            return if u < self.len { Some(unsafe { *self.ptr.add(u) as i64 }) } else { None };\n" <>
+  "        }\n" <>
+  "        match &*self.buf {\n" <>
+  "            PurustSTBuf::Int32s(v) => v.get(u).map(|&x| x as i64),\n" <>
+  "            _ => self.buf.get(u).map(|v| v.into_int()),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn poke_partial(&mut self, i: i64, v: i64) {\n" <>
+  "        let u = usize::try_from(i).expect(\"Partial STArray.poke: negative index\");\n" <>
+  "        if !self.ptr.is_null() && u < self.len && (v as u64) <= 255 {\n" <>
+  "            unsafe { *self.ptr.add(u) = v as u8; }\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        self.poke_partial_slow(u, v);\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn poke_partial_slow(&mut self, u: usize, v: i64) {\n" <>
+  "        if !self.ptr.is_null() {\n" <>
+  "            if u >= self.len { panic!(\"Partial STArray.poke: index out of bounds\"); }\n" <>
+  "            self.buf.promote_bytes_to_i32();\n" <>
+  "            self.ptr = std::ptr::null_mut();\n" <>
+  "            self.len = 0;\n" <>
+  "        }\n" <>
+  "        match self.buf {\n" <>
+  "            PurustSTBuf::Int32s(vec) => { *vec.get_mut(u).expect(\"Partial STArray.poke: index out of bounds\") = v as i32; }\n" <>
+  "            _ => { if !self.buf.set(u, crate::mk_int(v)) { panic!(\"Partial STArray.poke: index out of bounds\"); } }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn poke(&mut self, i: i64, v: i64) -> bool {\n" <>
+  "        let Ok(u) = usize::try_from(i) else { return false; };\n" <>
+  "        if !self.ptr.is_null() && u < self.len && (v as u64) <= 255 {\n" <>
+  "            unsafe { *self.ptr.add(u) = v as u8; }\n" <>
+  "            return true;\n" <>
+  "        }\n" <>
+  "        self.poke_slow(u, v)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn poke_slow(&mut self, u: usize, v: i64) -> bool {\n" <>
+  "        if !self.ptr.is_null() {\n" <>
+  "            if u >= self.len { return false; }\n" <>
+  "            self.buf.promote_bytes_to_i32();\n" <>
+  "            self.ptr = std::ptr::null_mut();\n" <>
+  "            self.len = 0;\n" <>
+  "        }\n" <>
+  "        match self.buf {\n" <>
+  "            PurustSTBuf::Int32s(vec) => { if let Some(s) = vec.get_mut(u) { *s = v as i32; true } else { false } }\n" <>
+  "            _ => self.buf.set(u, crate::mk_int(v)),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn push(&mut self, v: i64) -> usize {\n" <>
+  "        if !self.ptr.is_null() && (v as u64) <= 255 {\n" <>
+  "            if let PurustSTBuf::Bytes(vec) = self.buf {\n" <>
+  "                vec.push(v as u8);\n" <>
+  "                self.ptr = vec.as_mut_ptr();\n" <>
+  "                self.len = vec.len();\n" <>
+  "                return self.len;\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        self.push_slow(v)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn push_slow(&mut self, v: i64) -> usize {\n" <>
+  "        if !self.ptr.is_null() {\n" <>
+  "            self.buf.promote_bytes_to_i32();\n" <>
+  "            self.ptr = std::ptr::null_mut();\n" <>
+  "            self.len = 0;\n" <>
+  "        }\n" <>
+  "        match self.buf {\n" <>
+  "            PurustSTBuf::Int32s(vec) => { vec.push(v as i32); vec.len() }\n" <>
+  "            PurustSTBuf::Ints(vec) => { vec.push(v); vec.len() }\n" <>
+  "            _ => { let vec = self.buf.to_boxed(); vec.push(crate::mk_int(v)); vec.len() }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn pop(&mut self) -> Option<i64> {\n" <>
+  "        if !self.ptr.is_null() {\n" <>
+  "            if let PurustSTBuf::Bytes(vec) = self.buf {\n" <>
+  "                let r = vec.pop().map(|b| b as i64);\n" <>
+  "                self.len = vec.len();\n" <>
+  "                return r;\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        match self.buf {\n" <>
+  "            PurustSTBuf::Int32s(vec) => vec.pop().map(|x| x as i64),\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "}\n"

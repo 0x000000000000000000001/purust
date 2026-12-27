@@ -190,6 +190,19 @@ tryWrapTcoSliceBce inp = do
   Tuple branches fallback <- case stripCodegenWrappers inp.body of
     NeutralExpr (Branch bs fb) -> Just (Tuple (NonEmptyArray.toArray bs) fb)
     _ -> Nothing
+  let tryFirstGuardedRestExit = do
+        { head: Pair c0 a0, tail: restBrs } <- Array.uncons branches
+        guard (not (Array.null restBrs) && not (containsSelf c0) && not (containsSelf fallback))
+        guard (Array.all (\(Pair c a) -> not (containsSelf c) && not (containsSelf a)) restBrs)
+        g0 <- matchLimitGuard candIdxVars invVars c0
+        guard (not g0.inv)
+        let go0 = case g0.restCond, stripCodegenWrappers c0 of
+              Just _, NeutralExpr (PrimOp (Op2 OpBooleanAnd lhs _)) -> lhs
+              _, _ -> c0
+            restPlans = map (\(Pair c a) -> { cond: c, guardOnly: c, restCond: Nothing, arm: a, guarded: false, adj: 0 }) restBrs
+        pure { idxVar: g0.idxVar, limit: g0.limit, fbLimit: Nothing, maxGuardK: g0.maxGuardK
+             , arms: Array.cons { cond: c0, guardOnly: go0, restCond: g0.restCond, arm: a0, guarded: true, adj: g0.adj } restPlans
+             , fbGuarded: false, fbAdj: 0 }
   plan <- case branches of
     [ Pair cond arm0 ] -> do
       g <- matchLimitGuard candIdxVars invVars cond
@@ -236,26 +249,32 @@ tryWrapTcoSliceBce inp = do
                  , fbGuarded: true, fbAdj: g1.adj }
       in case trySameLimit of
         Just p -> Just p
-        Nothing -> tryTwoTier
-    _ -> do
-      guard (not (containsSelf fallback))
-      firstPair <- Array.head branches
-      let Pair firstCond _ = firstPair
-      g0 <- matchLimitGuard candIdxVars invVars firstCond
-      guard (not g0.inv)
-      parsedArms <- Array.foldM (\acc (Pair c a) -> do
-        guard (not (containsSelf c))
-        g <- matchLimitGuard candIdxVars invVars c
-        guard (not g.inv && g.idxVar == g0.idxVar && sameLimitExpr g.limit g0.limit)
-        let guardOnly = case g.restCond, stripCodegenWrappers c of
-              Just _, NeutralExpr (PrimOp (Op2 OpBooleanAnd lhs _)) -> lhs
-              _, _ -> c
-        pure (Array.snoc acc { cond: c, guardOnly, restCond: g.restCond, arm: a, guarded: true, adj: g.adj, maxGuardK: g.maxGuardK })
-      ) [] branches
-      let maxGK = Array.foldl (\acc x -> max acc x.maxGuardK) 0 parsedArms
-      pure { idxVar: g0.idxVar, limit: g0.limit, fbLimit: Nothing, maxGuardK: maxGK
-           , arms: map (\x -> { cond: x.cond, guardOnly: x.guardOnly, restCond: x.restCond, arm: x.arm, guarded: x.guarded, adj: x.adj }) parsedArms
-           , fbGuarded: false, fbAdj: 0 }
+        Nothing -> case tryTwoTier of
+          Just p -> Just p
+          Nothing -> tryFirstGuardedRestExit
+    _ ->
+      let tryAllSameLimit = do
+            guard (not (containsSelf fallback))
+            firstPair <- Array.head branches
+            let Pair firstCond _ = firstPair
+            g0 <- matchLimitGuard candIdxVars invVars firstCond
+            guard (not g0.inv)
+            parsedArms <- Array.foldM (\acc (Pair c a) -> do
+              guard (not (containsSelf c))
+              g <- matchLimitGuard candIdxVars invVars c
+              guard (not g.inv && g.idxVar == g0.idxVar && sameLimitExpr g.limit g0.limit)
+              let guardOnly = case g.restCond, stripCodegenWrappers c of
+                    Just _, NeutralExpr (PrimOp (Op2 OpBooleanAnd lhs _)) -> lhs
+                    _, _ -> c
+              pure (Array.snoc acc { cond: c, guardOnly, restCond: g.restCond, arm: a, guarded: true, adj: g.adj, maxGuardK: g.maxGuardK })
+            ) [] branches
+            let maxGK = Array.foldl (\acc x -> max acc x.maxGuardK) 0 parsedArms
+            pure { idxVar: g0.idxVar, limit: g0.limit, fbLimit: Nothing, maxGuardK: maxGK
+                 , arms: map (\x -> { cond: x.cond, guardOnly: x.guardOnly, restCond: x.restCond, arm: x.arm, guarded: x.guarded, adj: x.adj }) parsedArms
+                 , fbGuarded: false, fbAdj: 0 }
+      in case tryAllSameLimit of
+        Just p -> Just p
+        Nothing -> tryFirstGuardedRestExit
   idxParamIdx <- Array.findIndex (_ == plan.idxVar) sanParams
   limCode <- limitExprCode asI64 plan.limit
   fbLimCodeMb <- case plan.fbLimit of
@@ -370,7 +389,7 @@ tryWrapTcoSliceBce inp = do
               then r { sliceBce = Just (mkArmBceCtx plan.idxVar usedCo invVars nonOv maxSafe built.baseVarMap sc) }
               else if a.guarded then condNoBce else r
             condCode = case a.restCond of
-              Nothing -> emitCond condNoBce condAlive a.cond
+              Nothing -> emitCond (if a.guarded then condNoBce else r) condAlive a.cond
               Just rc ->
                 let lhsCode = emitCond condNoBce condAlive a.guardOnly
                     rhsCode = emitCond armCtx condAlive rc

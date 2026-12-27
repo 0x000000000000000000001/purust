@@ -699,6 +699,38 @@ pursStringRuntimeSource =
   "        Self::from_std_string(out)\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
+  "    fn with_append_tls_cap<F: FnOnce(&mut String)>(prefix: &str, min_cap: usize, f: F) -> Self {\n" <>
+  "        thread_local! {\n" <>
+  "            static __PURUST_TLS_APPEND_STR: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };\n" <>
+  "        }\n" <>
+  "        let mut out = __PURUST_TLS_APPEND_STR.with(|c| c.take());\n" <>
+  "        out.clear();\n" <>
+  "        let need = min_cap.max(prefix.len().saturating_add(32));\n" <>
+  "        if out.capacity() < need { out.reserve(need.max(64) - out.len()); }\n" <>
+  "        if !prefix.is_empty() { out.push_str(prefix); }\n" <>
+  "        f(&mut out);\n" <>
+  "        let len = out.len();\n" <>
+  "        if len >= 128 && len.saturating_mul(2) >= out.capacity() {\n" <>
+  "            return Self::from_std_string(out);\n" <>
+  "        }\n" <>
+  "        let res = if len == 0 {\n" <>
+  "            Self::EMPTY\n" <>
+  "        } else if len <= PURS_STR_INLINE_CAP {\n" <>
+  "            Self::from_inline_bytes(out.as_bytes(), out.is_ascii())\n" <>
+  "        } else {\n" <>
+  "            Self::from_str_slice(&out)\n" <>
+  "        };\n" <>
+  "        if out.capacity() > 0 && out.capacity() <= 4096 {\n" <>
+  "            out.clear();\n" <>
+  "            __PURUST_TLS_APPEND_STR.with(|c| c.set(out));\n" <>
+  "        }\n" <>
+  "        res\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn with_build_cap<F: FnOnce(&mut String)>(min_cap: usize, f: F) -> Self {\n" <>
+  "        Self::with_append_tls_cap(\"\", min_cap, f)\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
   "    pub fn with_append<F: FnOnce(&mut String)>(self, f: F) -> Self {\n" <>
   "        if self.is_shared_slice() && self.start_raw() == 0 {\n" <>
   "            let lhs_len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
@@ -718,15 +750,10 @@ pursStringRuntimeSource =
   "                    };\n" <>
   "                }\n" <>
   "            }\n" <>
-  "            let mut out = String::with_capacity(lhs_len + 32);\n" <>
-  "            out.push_str(unsafe { rc.data.get_unchecked(..lhs_len) });\n" <>
-  "            f(&mut out);\n" <>
-  "            return Self::from_std_string(out);\n" <>
+  "            return Self::with_append_tls_cap(unsafe { rc.data.get_unchecked(..lhs_len) }, lhs_len.saturating_add(32), f);\n" <>
   "        }\n" <>
-  "        let mut out = String::with_capacity(self.len() + 32);\n" <>
-  "        out.push_str(self.as_str());\n" <>
-  "        f(&mut out);\n" <>
-  "        Self::from_std_string(out)\n" <>
+  "        let s = self.as_str();\n" <>
+  "        Self::with_append_tls_cap(s, s.len().saturating_add(32), f)\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn into_std_string(self) -> String {\n" <>

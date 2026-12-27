@@ -199,6 +199,114 @@ stringCodePointsRuntimeSource =
   "    }\n" <>
   "}\n\n" <>
   "#[inline]\n" <>
+  "pub fn purust_from_code_point_array_slice(arr: &Value, start: i64, end: i64) -> PursString {\n" <>
+  "    let len = arr.array_len() as i64;\n" <>
+  "    let s = if start < 0 { (len + start).max(0) } else { start.min(len) } as usize;\n" <>
+  "    let e = (if end < 0 { (len + end).max(0) } else { end.min(len) } as usize).max(s);\n" <>
+  "    if s >= e { return PursString::EMPTY; }\n" <>
+  "    match IntItemsRef::from(arr) {\n" <>
+  "        IntItemsRef::Bytes(b) => purust_from_code_point_u8_slice(&b[s..e]),\n" <>
+  "        IntItemsRef::Ints32(ints) => purust_from_code_point_i32_slice(&ints[s..e]),\n" <>
+  "        IntItemsRef::Ints(ints) => purust_from_code_point_i64_slice(&ints[s..e]),\n" <>
+  "        IntItemsRef::Boxed(slice) => purust_from_code_point_boxed_slice(&slice[s..e]),\n" <>
+  "        _ => {\n" <>
+  "            let sub = purust_array_slice(s as i64, e as i64, arr);\n" <>
+  "            purust_from_code_point_array(&sub)\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "pub struct PurustCpBuilder {\n" <>
+  "    stack: std::mem::MaybeUninit<[u8; 64]>,\n" <>
+  "    len: usize,\n" <>
+  "    heap: Option<Vec<u8>>,\n" <>
+  "    ascii: bool,\n" <>
+  "}\n\n" <>
+  "impl PurustCpBuilder {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn new() -> Self {\n" <>
+  "        Self { stack: std::mem::MaybeUninit::uninit(), len: 0, heap: None, ascii: true }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn push(&mut self, cp: i64) {\n" <>
+  "        if (cp as u64) < 0x80 && self.heap.is_none() && self.len < 64 {\n" <>
+  "            unsafe { *self.stack.as_mut_ptr().cast::<u8>().add(self.len) = cp as u8; }\n" <>
+  "            self.len += 1;\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        self.push_slow(cp);\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn push_slow(&mut self, cp: i64) {\n" <>
+  "        if self.heap.is_none() && self.len + 6 <= 64 {\n" <>
+  "            unsafe {\n" <>
+  "                let base = self.stack.as_mut_ptr().cast::<u8>().add(self.len);\n" <>
+  "                let mut dst = base;\n" <>
+  "                purust_write_code_point_unchecked(&mut dst, cp);\n" <>
+  "                self.len += dst.offset_from(base) as usize;\n" <>
+  "            }\n" <>
+  "            if (cp as u64) >= 0x80 { self.ascii = false; }\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        if self.heap.is_none() {\n" <>
+  "            let mut v = Vec::with_capacity((self.len + 64).max(128));\n" <>
+  "            let s = unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), self.len) };\n" <>
+  "            v.extend_from_slice(s);\n" <>
+  "            self.heap = Some(v);\n" <>
+  "        }\n" <>
+  "        let v = self.heap.as_mut().unwrap();\n" <>
+  "        if (cp as u64) < 0x80 {\n" <>
+  "            v.push(cp as u8);\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        self.ascii = false;\n" <>
+  "        v.reserve(6);\n" <>
+  "        unsafe {\n" <>
+  "            let base = v.as_mut_ptr().add(v.len());\n" <>
+  "            let mut dst = base;\n" <>
+  "            purust_write_code_point_unchecked(&mut dst, cp);\n" <>
+  "            v.set_len(v.len() + dst.offset_from(base) as usize);\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn finish(&mut self) -> PursString {\n" <>
+  "        let ascii = self.ascii;\n" <>
+  "        self.ascii = true;\n" <>
+  "        if let Some(v) = self.heap.take() {\n" <>
+  "            self.len = 0;\n" <>
+  "            if v.is_empty() { return PursString::EMPTY; }\n" <>
+  "            let s = unsafe { String::from_utf8_unchecked(v) };\n" <>
+  "            return if ascii { PursString::from_ascii_owned(s) } else { PursString::from_std_string(s) };\n" <>
+  "        }\n" <>
+  "        let len = self.len;\n" <>
+  "        self.len = 0;\n" <>
+  "        if len == 0 { return PursString::EMPTY; }\n" <>
+  "        let bytes = unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), len) };\n" <>
+  "        if len <= PURS_STR_INLINE_CAP {\n" <>
+  "            return PursString::from_inline_bytes(bytes, ascii);\n" <>
+  "        }\n" <>
+  "        let s = unsafe { String::from_utf8_unchecked(bytes.to_vec()) };\n" <>
+  "        if ascii { PursString::from_ascii_owned(s) } else { PursString::from_std_string(s) }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn finish_into(&mut self, out: &mut String) {\n" <>
+  "        self.ascii = true;\n" <>
+  "        if let Some(v) = self.heap.take() {\n" <>
+  "            self.len = 0;\n" <>
+  "            if !v.is_empty() {\n" <>
+  "                out.push_str(unsafe { std::str::from_utf8_unchecked(&v) });\n" <>
+  "            }\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        let len = self.len;\n" <>
+  "        self.len = 0;\n" <>
+  "        if len > 0 {\n" <>
+  "            let bytes = unsafe { std::slice::from_raw_parts(self.stack.as_ptr().cast::<u8>(), len) };\n" <>
+  "            out.push_str(unsafe { std::str::from_utf8_unchecked(bytes) });\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\n" <>
   "pub fn purust_from_code_point_array_into(out: &mut String, arr: &Value) {\n" <>
   "    match IntItemsRef::from(arr) {\n" <>
   "        IntItemsRef::Bytes(b) => purust_from_code_point_u8_into(out, b.as_slice()),\n" <>
@@ -245,10 +353,33 @@ stringCodePointsRuntimeSource =
   "}\n\n" <>
   "#[cold]\n#[inline(never)]\n" <>
   "fn purust_str_to_code_point_array_slow(bytes: &[u8]) -> Value {\n" <>
-  "    let mut out: Vec<i32> = Vec::with_capacity(bytes.len());\n" <>
+  "    let len = bytes.len();\n" <>
+  "    let mut out: Vec<i32> = Vec::with_capacity(len);\n" <>
   "    let mut pos = 0usize;\n" <>
-  "    while let Some(cp) = purust_decode_code_point_bytes(bytes, &mut pos) {\n" <>
-  "        out.push(cp as i32);\n" <>
+  "    while pos < len {\n" <>
+  "        while pos + 8 <= len {\n" <>
+  "            let chunk = u64::from_ne_bytes(unsafe { *(bytes.as_ptr().add(pos) as *const [u8; 8]) });\n" <>
+  "            if (chunk & 0x8080_8080_8080_8080) != 0 { break; }\n" <>
+  "            unsafe {\n" <>
+  "                let dst = out.as_mut_ptr().add(out.len());\n" <>
+  "                let src = bytes.as_ptr().add(pos);\n" <>
+  "                for k in 0..8 {\n" <>
+  "                    *dst.add(k) = *src.add(k) as i32;\n" <>
+  "                }\n" <>
+  "                out.set_len(out.len() + 8);\n" <>
+  "            }\n" <>
+  "            pos += 8;\n" <>
+  "        }\n" <>
+  "        if pos >= len { break; }\n" <>
+  "        let b = unsafe { *bytes.get_unchecked(pos) };\n" <>
+  "        if b < 0x80 {\n" <>
+  "            out.push(b as i32);\n" <>
+  "            pos += 1;\n" <>
+  "        } else if let Some(cp) = purust_decode_code_point_bytes(bytes, &mut pos) {\n" <>
+  "            out.push(cp as i32);\n" <>
+  "        } else {\n" <>
+  "            break;\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    mk_int32_array(out)\n" <>
   "}\n\n" <>

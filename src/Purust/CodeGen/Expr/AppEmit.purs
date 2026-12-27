@@ -620,7 +620,19 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                         Just refE -> refE
                         Nothing -> "&(" <> bArg <> ")"
                     else bArg) boxedArgs
-              in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__vborrow(" <> String.joinWith ", " vArgs <> ")"))
+                  mbSlArgs = Map.lookup fullName reuseContext.sliceForwardFns >>= \slParams ->
+                    traverse (\sp ->
+                      Array.index argsArray sp.paramIdx >>= localVarName >>= \nm ->
+                        Map.lookup nm (if sp.isNum then reuseContext.numArraySliceVars else reuseContext.intArraySliceVars)
+                    ) slParams
+                  vCall = case mbSlArgs of
+                    Just slArgs ->
+                      let slRaw = fullName <> "__sl(" <> String.joinWith ", " (vArgs <> slArgs) <> ")"
+                      in case Map.lookup fullName reuseContext.unboxedRetFns of
+                        Just urk -> boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk slRaw
+                        Nothing -> slRaw
+                    Nothing -> fullName <> "__vborrow(" <> String.joinWith ", " vArgs <> ")"
+              in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) vCall)
             Nothing -> Nothing
         , \_ -> case Map.lookup fullName reuseContext.ffiPborrowFns of
             Just pIdxs ->

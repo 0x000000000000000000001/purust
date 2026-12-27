@@ -18,7 +18,7 @@ import Data.String as String
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (UnboxedRetKind(..), STArrElemKind(..), STWorkerRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (boundNames, exprChildren, stArrElemType, stArrElemRustType, stArrLogicalRustType, stArrLoadVal, stArrStoreVal, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, stripCodegenWrappers, directCallName, isEffectNode, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
+import Purust.CodeGen.TypeRepr (boundNames, exprChildren, stArrElemType, stArrElemRustType, stArrLogicalRustType, stArrLoadVal, stArrStoreVal, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, stArrIsTlsScratch, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, stripCodegenWrappers, directCallName, isEffectNode, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, countDirectPropReads, effectResultType, hasLitRecordMentioning, extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, stripEffectLambda, resolveCountedOffset, resolveAffineOffset, resolveBoundedRoIdx, countedUsizeExpr, extractFusedPeekBranch, extractFusedTryBranch, extractFusedPeekLet, evalEffectCode, varUsesTagOrField)
 import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
@@ -152,12 +152,11 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   uVar <> ".map(|__i| unsafe { " <> sw.stInfo.vecVar <> ".get_unchecked(__i) })"
                 STArrAdt _ _ _ ->
                   uVar <> ".map(|__i| unsafe { " <> sw.stInfo.vecVar <> ".get_unchecked(__i).as_ref() })"
-                STArrInt ->
-                  uVar <> ".map(|__i| (unsafe { *" <> sw.stInfo.vecVar <> ".get_unchecked(__i) }) as i64)"
-                STArrBool ->
-                  uVar <> ".map(|__i| unsafe { *" <> sw.stInfo.vecVar <> ".get_unchecked(__i) })"
-                STArrNumber ->
-                  uVar <> ".map(|__i| unsafe { *" <> sw.stInfo.vecVar <> ".get_unchecked(__i) })"
+                STArrInt -> uVar <> ".map(|__i| (unsafe { *" <> sw.stInfo.vecVar <> ".get_unchecked(__i) }) as i64)"
+                STArrByte -> uVar <> ".map(|__i| (unsafe { *" <> sw.stInfo.vecVar <> ".get_unchecked(__i) }) as i64)"
+                STArrByteGuard -> uVar <> ".and_then(|__i| " <> sw.stInfo.vecVar <> ".peek(__i as i64))"
+                STArrBool -> uVar <> ".map(|__i| unsafe { *" <> sw.stInfo.vecVar <> ".get_unchecked(__i) })"
+                STArrNumber -> uVar <> ".map(|__i| unsafe { *" <> sw.stInfo.vecVar <> ".get_unchecked(__i) })"
               condReuse = boxCtx { unboxedVars = Map.insert sw.vb uk (Map.insert sw.va uk boxCtx.unboxedVars) }
               condBound = Map.insert sw.vb Any (Map.insert sw.va Any bound)
               condAlive = Set.unions [ alive, freeVariables sw.rest, freeVariables c.elseArm ]
@@ -558,11 +557,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 bodyExecutesInline = inEffectBlock && (bodyContinues || executesInEffectBlockWith stReuse currentMod body)
                 rawBody = emitExpr renames valueEnums currentMod allZeroArity stReuse newMbLoop aritiesMap globalClassFields (Map.insert name Any bound) alive inEffectBlock body
                 bodyCode = if bodyExecutesInline || isEffectNode body || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBody else evalEffectCode rawBody
-                isTlsScratchScalar = case elemKind of
-                  STArrInt -> true
-                  STArrNumber -> true
-                  STArrBool -> true
-                  _ -> false
+                isTlsScratchScalar = stArrIsTlsScratch elemKind
                 initDecl = case initKind of
                   LocalSTEmpty ->
                     if isTlsScratchScalar then
@@ -590,6 +585,8 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                         arrCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound arrE) arrRaw
                         convExpr = case elemKind of
                           STArrInt -> "purust_core::purust_array_into_int32_vec(" <> arrCode <> ")"
+                          STArrByte -> "purust_core::purust_array_into_int32_vec(" <> arrCode <> ").into_iter().map(|__x| __x as u8).collect()"
+                          STArrByteGuard -> "unreachable!()"
                           STArrNumber -> "purust_core::purust_array_into_number_vec(" <> arrCode <> ")"
                           STArrBool -> "purust_core::purust_array_into_bool_vec(" <> arrCode <> ")"
                           STArrAdt _ _ inner -> "{ let __st_src = " <> arrCode <> "; __st_src.array_iter().map(|__x| __x.into_class_shared::<" <> inner <> ">()).collect() }"

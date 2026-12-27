@@ -105,15 +105,38 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
     emitBorrowedVal tag argAlive e = case localVarName e of
       Just nm | isDirectValLocal nm -> Tuple "" (borrowValueLocalExpr reuseContext nm)
       _ -> Tuple ("let " <> tag <> ": crate::UnknownType = " <> emitBoxed Any argAlive e <> "; ") ("&" <> tag)
-    emitFromCodePointArr arrArg = case localVarName arrArg >>= \nm -> if Set.member nm reuseContext.polyIntSliceVars then Nothing else map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
-      Just (Tuple nm sv) ->
-        let fnNm = if Set.member nm reuseContext.byteSliceVars then "purust_from_code_point_u8_slice" else if Set.member nm reuseContext.int32SliceVars then "purust_from_code_point_i32_slice" else "purust_from_code_point_i64_slice"
-        in boxUnbox renames valueEnums globalClassFields currentMod appTy String ("purust_core::" <> fnNm <> "(" <> sv <> ")")
-      Nothing ->
-        let Tuple aBind aRef = emitBorrowedVal "__fcp_arr" alive arrArg
-            call = "purust_core::purust_from_code_point_array(" <> aRef <> ")"
-            exprCode = if String.null aBind then call else "{ " <> aBind <> call <> " }"
-        in boxUnbox renames valueEnums globalClassFields currentMod appTy String exprCode
+    matchSliceCall e = case stripCodegenWrappers e of
+      NeutralExpr (App sf sArgs)
+        | fnm <- directCallName currentMod sf
+        , fnm == Just "Data_Array_slice" || fnm == Just "Data_Array_sliceImpl"
+        , [ s0, s1, src ] <- NonEmptyArray.toArray sArgs -> Just { s0, s1, src }
+      NeutralExpr (UncurriedApp sf [ s0, s1, src ])
+        | directCallName currentMod sf == Just "Data_Array_sliceImpl" -> Just { s0, s1, src }
+      _ -> Nothing
+    emitFromCodePointArr arrArg = case localVarName arrArg >>= \fnm -> Map.lookup fnm reuseContext.cpBuilderFrozenVars of
+      Just cpVar ->
+        boxUnbox renames valueEnums globalClassFields currentMod appTy String ("(" <> cpVar <> ").finish()")
+      Nothing -> case matchSliceCall arrArg of
+        Just sl ->
+          let s0Code = emitBoxed Int (Set.unions [ alive, freeVariables sl.s1, freeVariables sl.src ]) sl.s0
+              s1Code = emitBoxed Int (Set.union alive (freeVariables sl.src)) sl.s1
+              exprCode = case localVarName sl.src >>= \nm -> if Set.member nm reuseContext.polyIntSliceVars then Nothing else map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
+                Just (Tuple nm sv) ->
+                  let fnNm = if Set.member nm reuseContext.byteSliceVars then "purust_from_code_point_u8_slice" else if Set.member nm reuseContext.int32SliceVars then "purust_from_code_point_i32_slice" else "purust_from_code_point_i64_slice"
+                  in "{ let __fcp_len: i64 = " <> sv <> ".len() as i64; let __fcp_s0: i64 = " <> s0Code <> "; let __fcp_e0: i64 = " <> s1Code <> "; let __fcp_s = (if __fcp_s0 < 0 { (__fcp_len + __fcp_s0).max(0) } else { __fcp_s0.min(__fcp_len) }) as usize; let __fcp_e = (if __fcp_e0 < 0 { (__fcp_len + __fcp_e0).max(0) } else { __fcp_e0.min(__fcp_len) }) as usize; if __fcp_s >= __fcp_e { purust_core::PursString::EMPTY } else { purust_core::" <> fnNm <> "(&" <> sv <> "[__fcp_s..__fcp_e]) } }"
+                Nothing ->
+                  let Tuple srcBind srcRef = emitBorrowedVal "__fcp_src" alive sl.src
+                  in "{ let __fcp_s: i64 = " <> s0Code <> "; let __fcp_e: i64 = " <> s1Code <> "; " <> srcBind <> "purust_core::purust_from_code_point_array_slice(" <> srcRef <> ", __fcp_s, __fcp_e) }"
+          in boxUnbox renames valueEnums globalClassFields currentMod appTy String exprCode
+        Nothing -> case localVarName arrArg >>= \nm -> if Set.member nm reuseContext.polyIntSliceVars then Nothing else map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
+          Just (Tuple nm sv) ->
+            let fnNm = if Set.member nm reuseContext.byteSliceVars then "purust_from_code_point_u8_slice" else if Set.member nm reuseContext.int32SliceVars then "purust_from_code_point_i32_slice" else "purust_from_code_point_i64_slice"
+            in boxUnbox renames valueEnums globalClassFields currentMod appTy String ("purust_core::" <> fnNm <> "(" <> sv <> ")")
+          Nothing ->
+            let Tuple aBind aRef = emitBorrowedVal "__fcp_arr" alive arrArg
+                call = "purust_core::purust_from_code_point_array(" <> aRef <> ")"
+                exprCode = if String.null aBind then call else "{ " <> aBind <> call <> " }"
+            in boxUnbox renames valueEnums globalClassFields currentMod appTy String exprCode
     emitToCodePointArr sArg =
       let exprCode = case stripCodegenWrappers sArg of
             NeutralExpr (Lit (LitString s)) ->

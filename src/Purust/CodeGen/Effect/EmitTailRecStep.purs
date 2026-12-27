@@ -225,7 +225,7 @@ emitTailRecStepBody cfg = genStepBody
           in case localVarName peekCall.arr >>= \nm -> map (Tuple nm) (Map.lookup nm curReuse.intSTArrVars) of
             Just (Tuple arrNm stInfo) ->
               case mbRange >>= _.inBoundsPeek of
-                Just ib | ib.arrVar == arrNm && stInfo.elemKind == STArrInt && localVarName peekCall.idx == Just trParamName ->
+                Just ib | ib.arrVar == arrNm && (stInfo.elemKind == STArrInt || stInfo.elemKind == STArrByte) && localVarName peekCall.idx == Just trParamName ->
                   "{\n        let mut " <> fieldVar <> ": i64 = " <> stInfo.vecVar <> "[" <> ib.idxExpr <> "] as i64;\n        " <>
                   genStepBody mbRange curReuse (Map.insert fieldVar Int curBound) curAlive branches.justArm <> "\n    }"
                 _ ->

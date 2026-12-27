@@ -102,6 +102,8 @@ clearNestedFnLocals ctx = (clearBranchTargets ctx)
   , strBuilderVars = Map.empty
   , strBuilderFrozenVars = Map.empty
   , strBuilderDiscardRet = false
+  , cpBuilderVars = Map.empty
+  , cpBuilderFrozenVars = Map.empty
   , borrowedFrozenSTArrs = Map.empty
   , flatRecSliceVars = Map.empty
   , adtArraySliceVars = Map.empty
@@ -181,6 +183,8 @@ shadowReuseVars names ctx =
           || Map.member s r.intSTArrVars
           || Map.member s r.strBuilderVars
           || Map.member s r.strBuilderFrozenVars
+          || Map.member s r.cpBuilderVars
+          || Map.member s r.cpBuilderFrozenVars
           || Map.member s r.strBuilderWorkers
           || Array.any (\sw -> Array.elem s sw.captures) (Array.fromFoldable (Map.values r.strBuilderWorkers))
           || Map.member s r.intArraySliceVars
@@ -262,6 +266,8 @@ shadowReuseVars names ctx =
             , intSTArrVars = Map.delete s r.intSTArrVars
             , strBuilderVars = Map.delete s r.strBuilderVars
             , strBuilderFrozenVars = Map.delete s r.strBuilderFrozenVars
+            , cpBuilderVars = Map.delete s r.cpBuilderVars
+            , cpBuilderFrozenVars = Map.delete s r.cpBuilderFrozenVars
             , strBuilderWorkers = Map.filter (\sw -> not (Array.elem s sw.captures)) (Map.delete s r.strBuilderWorkers)
             , intArraySliceVars = Map.delete s r.intArraySliceVars
             , int32SliceVars = Set.delete s r.int32SliceVars
@@ -329,6 +335,8 @@ hasOutlineBlockingContext r =
     || isJust r.targetStrOut
     || not (Map.isEmpty r.strBuilderVars)
     || not (Map.isEmpty r.strBuilderFrozenVars)
+    || not (Map.isEmpty r.cpBuilderVars)
+    || not (Map.isEmpty r.cpBuilderFrozenVars)
     || not (Map.isEmpty r.asciiStrByteSliceVars)
     || r.strBuilderDiscardRet
     || isJust r.altFailJoin
@@ -358,6 +366,8 @@ isSpecialLocalVar r v =
     || Map.member v r.intSTArrVars
     || Map.member v r.strBuilderVars
     || Map.member v r.strBuilderFrozenVars
+    || Map.member v r.cpBuilderVars
+    || Map.member v r.cpBuilderFrozenVars
     || Map.member v r.intArraySliceVars
     || Set.member v r.int32SliceVars
     || Set.member v r.byteSliceVars
@@ -419,6 +429,8 @@ isDirectValueLocal r v =
         || Map.member v r.intSTArrVars
         || Map.member v r.strBuilderVars
         || Map.member v r.strBuilderFrozenVars
+        || Map.member v r.cpBuilderVars
+        || Map.member v r.cpBuilderFrozenVars
         || Set.member v r.sliceOnlyIntVars
         || Map.member v r.scalarizedRecExitVars
         || Map.member v r.directRecPtrVars
@@ -619,7 +631,7 @@ emptyReuseContext =
   , spineInitVec: Nothing
   , twoListQueues: Map.empty
   , adtBorrowFns: Map.empty
-  , valBorrowFns: Map.empty
+  , valBorrowFns: Map.empty, sliceForwardFns: Map.empty
   , flatRecFns: Map.empty
   , localStateIdApps: Set.empty
   , phantomFunctors: Set.empty
@@ -677,6 +689,8 @@ emptyReuseContext =
   , strBuilderFrozenVars: Map.empty
   , strBuilderWorkers: Map.empty
   , strBuilderDiscardRet: false
+  , cpBuilderVars: Map.empty
+  , cpBuilderFrozenVars: Map.empty
   , targetStrOut: Nothing
   , localInt32Vars: Set.empty
   , smallMulIntVars: Set.empty

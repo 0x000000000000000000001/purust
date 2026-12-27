@@ -232,8 +232,8 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
                           _ <- extractFusedPeekBranch bName ("__purust_peek_" <> bName) cont
                           arrVar <- localVarName peekCall.arr
                           stInfo <- Map.lookup arrVar ctx.intSTArrVars
-                          if stInfo.elemKind == STArrInt && localVarName peekCall.idx == Just trParamName && onlySafePeekPoke arrVar mr.contArm then
-                            Just { arrVar, vecVar: stInfo.vecVar, readOnly: stInfo.readOnly }
+                          if (stInfo.elemKind == STArrInt || stInfo.elemKind == STArrByte) && localVarName peekCall.idx == Just trParamName && onlySafePeekPoke arrVar mr.contArm then
+                            Just { arrVar, vecVar: stInfo.vecVar, readOnly: stInfo.readOnly, isByte: stInfo.elemKind == STArrByte }
                           else Nothing
                       _ -> Nothing
                     stepRangeCode = genStepBody (Just { rangeLabel, doneVar, inBoundsPeek: Nothing }) ctx loopBound loopAlive mr.contArm
@@ -243,11 +243,12 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
                       "        " <> stepRangeCode <> "\n        " <>
                       "    }"
                     rangeLoopCode = case peekSliceOpt of
-                      Just { arrVar, vecVar, readOnly } ->
+                      Just { arrVar, vecVar, readOnly, isByte } ->
                         let fastStepCode = genStepBody (Just { rangeLabel, doneVar, inBoundsPeek: Just { arrVar, idxExpr: "__tr_u" } }) ctx loopBound loopAlive mr.contArm
+                            elTy = if isByte then "u8" else "i32"
                             sliceBind = if readOnly
-                              then "let " <> vecVar <> ": &[i32] = &" <> vecVar <> "[..(__tr_end_excl as usize)];"
-                              else "let " <> vecVar <> ": &mut [i32] = &mut " <> vecVar <> "[..(__tr_end_excl as usize)];"
+                              then "let " <> vecVar <> ": &[" <> elTy <> "] = &" <> vecVar <> "[..(__tr_end_excl as usize)];"
+                              else "let " <> vecVar <> ": &mut [" <> elTy <> "] = &mut " <> vecVar <> "[..(__tr_end_excl as usize)];"
                         in "if __tr_start >= 0 && __tr_end_excl >= 0 && (__tr_end_excl as usize) <= " <> vecVar <> ".len() {\n        " <>
                            "        " <> sliceBind <> "\n        " <>
                            "        " <> rangeLabel <> ": for __tr_u in (__tr_start as usize)..(__tr_end_excl as usize) {\n        " <>

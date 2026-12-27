@@ -314,19 +314,23 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                         Just "Data_String_CodePoints_fromCodePointArray", [ a ] -> Just a
                         Just "Data_String_CodePoints__fromCodePointArray", [ _, a ] -> Just a
                         _, _ -> Nothing) ->
-                        let arrInfo = case localVarName arrE of
-                              Just nm | isDirectValueLocal reuseContext nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
-                                { decl: "", ref: borrowValueLocalExpr reuseContext nm }
-                              _ ->
-                                let aRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arrE
-                                    aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arrE
-                                    aVal = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aRaw
-                                    aVar = varName <> "_cps"
-                                in { decl: "    let " <> aVar <> ": crate::UnknownType = " <> aVal <> ";\n", ref: "&" <> aVar }
-                        in { decl: arrInfo.decl
-                           , cap: "32"
-                           , push: "    purust_core::purust_from_code_point_array_into(&mut *__sb, " <> arrInfo.ref <> ");\n"
-                           }
+                        case localVarName arrE >>= \fnm -> Map.lookup fnm reuseContext.cpBuilderFrozenVars of
+                          Just cpVar ->
+                            { decl: "", cap: "32", push: "    (" <> cpVar <> ").finish_into(&mut *__sb);\n" }
+                          Nothing ->
+                            let arrInfo = case localVarName arrE of
+                                  Just nm | isDirectValueLocal reuseContext nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
+                                    { decl: "", ref: borrowValueLocalExpr reuseContext nm }
+                                  _ ->
+                                    let aRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arrE
+                                        aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arrE
+                                        aVal = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aRaw
+                                        aVar = varName <> "_cps"
+                                    in { decl: "    let " <> aVar <> ": crate::UnknownType = " <> aVal <> ";\n", ref: "&" <> aVar }
+                            in { decl: arrInfo.decl
+                               , cap: "32"
+                               , push: "    purust_core::purust_from_code_point_array_into(&mut *__sb, " <> arrInfo.ref <> ");\n"
+                               }
                   NeutralExpr (App f as)
                     | Just fNm <- directCallName currentMod f
                     , asArr <- NonEmptyArray.toArray as
@@ -371,7 +375,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
           Nothing -> String.joinWith "" (map _.push partInfos)
       in case inPlaceOwner of
         Just v0 -> "{\n" <> decls <> "    (" <> v0 <> ").with_append(|__sb| {\n" <> pushes <> "    })\n}"
-        Nothing -> "{\n" <> decls <> "    let mut __sb_buf = String::with_capacity(" <> capSum <> ");\n    let __sb: &mut String = &mut __sb_buf;\n" <> pushes <> "    purust_core::PursString::from_std_string(__sb_buf)\n}"
+        Nothing -> "{\n" <> decls <> "    purust_core::PursString::with_build_cap(" <> capSum <> ", |__sb| {\n" <> pushes <> "    })\n}"
 
 tryEmitStackStrAppend ::
   EmitExprFn ->

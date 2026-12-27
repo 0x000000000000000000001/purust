@@ -29,6 +29,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.CodeGen.Array.STByteSafe (areWritesByteSafe, isExprByteSafe)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractTailRecCallback, matchFusedOptCall, matchInlineEffectLetRec, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
@@ -304,10 +305,16 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                 aNm <- localVarName arg
                 if Set.member aNm tSet then
                   pure (Array.snoc acc sp)
-                else do
-                  stInfo <- Map.lookup aNm curStEnv
-                  guard (stInfo.elemKind == sp.elemKind && (not stInfo.readOnly || sp.readOnly))
-                  pure acc
+                else case Map.lookup aNm curStEnv of
+                  Just stInfo -> do
+                    guard ((stInfo.elemKind == sp.elemKind || (stInfo.elemKind == STArrByte && sp.elemKind == STArrInt && stSpec.hasByteWorker)) && (not stInfo.readOnly || sp.readOnly))
+                    pure acc
+                  Nothing -> do
+                    sbSpec <- Map.lookup calleeNm reuseContext.strBuilderWorkers
+                    guard (sbSpec.sbParamIdx == i)
+                    sb <- Map.lookup aNm reuseContext.strBuilderVars
+                    guard (sb.sep == "")
+                    pure acc
               Nothing -> do
                 guard (isPureNoTarget tSet arg)
                 pure acc
@@ -529,20 +536,30 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
       allResHints = case initHint of
         Just ih -> Set.insert ih res.hints
         Nothing -> res.hints
-  case Array.fromFoldable res.workerKinds of
-    [ wk ] ->
-      if wk == STArrBoxed then Just STArrBoxed
-      else if Set.isEmpty (Set.delete wk allResHints) then Just wk
-      else Nothing
-    [] ->
-      let allHints = case declHint of
-            Just h -> Set.insert h allResHints
-            Nothing -> allResHints
-      in if Set.member STArrBoxed allHints then Just STArrBoxed
-         else case Array.fromFoldable allHints of
-           [ single ] -> Just single
-           _ -> Just STArrBoxed
-    _ -> Nothing
+  let baseKind = case Array.fromFoldable res.workerKinds of
+        [ wk ] ->
+          if wk == STArrBoxed then Just STArrBoxed
+          else if Set.isEmpty (Set.delete wk allResHints) then Just wk
+          else Nothing
+        [] ->
+          let allHints = case declHint of
+                Just h -> Set.insert h allResHints
+                Nothing -> allResHints
+          in if Set.member STArrBoxed allHints then Just STArrBoxed
+             else case Array.fromFoldable allHints of
+               [ single ] -> Just single
+               _ -> Just STArrBoxed
+        _ -> Nothing
+  case baseKind of
+    Just STArrInt ->
+      let initByteSafe = case initKind of
+            LocalSTEmpty -> true
+            LocalSTReplicate _ vE -> isExprByteSafe currentMod Set.empty Set.empty vE
+            LocalSTThaw _ -> false
+      in if initByteSafe && areWritesByteSafe currentMod reuseContext.stWorkerSpecs Set.empty (Set.singleton targetVar) body
+         then Just STArrByte
+         else Just STArrInt
+    other -> other
 
 extractSTFreezeTarget :: String -> NeutralExpr -> Maybe NeutralExpr
 extractSTFreezeTarget currentMod expr = case stripCodegenWrappers expr of

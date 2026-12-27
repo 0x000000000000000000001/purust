@@ -9,6 +9,8 @@ module Purust.Cache.RoutingWire
   , readSTWorkers
   , writeStringIntoFns
   , readStringIntoFns
+  , writeStrBuilderWorkers
+  , readStrBuilderWorkers
   , insertMaybeGpuExport
   , transitiveDepOwners
   ) where
@@ -29,7 +31,7 @@ import Purust.Cache.Bin (BinReader, BinWriter, failReader, readStr, readU8, read
 import Purust.Cache.Wire.ExprType (WireReader, readExprType, writeExprType)
 import Purust.Cache.Wire.Primitives (readArray, readBool, readMap, readMaybe, readSet, writeArray, writeBool, writeMap, writeMaybe, writeSet)
 import Purust.Cache.Wire.Syntax (readNeutralExpr, writeNeutralExpr)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec, StringIntoSpec)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec, StrBuilderWorkerSpec, StringIntoSpec)
 
 writePureFnInfo :: BinWriter -> PureFnInfo -> Effect Unit
 writePureFnInfo w info = do
@@ -113,6 +115,8 @@ writeSTArrElemKind w = case _ of
     writeStr w mn
     writeArray w writeStr fqn
     writeStr w inner
+  STArrByte -> writeU8 w 5
+  STArrByteGuard -> writeU8 w 0
 
 readSTArrElemKind :: BinReader -> Effect STArrElemKind
 readSTArrElemKind r = readU8 r >>= case _ of
@@ -121,6 +125,7 @@ readSTArrElemKind r = readU8 r >>= case _ of
   2 -> pure STArrBool
   3 -> pure STArrBoxed
   4 -> STArrAdt <$> readStr r <*> readArray r readStr <*> readStr r
+  5 -> pure STArrByte
   _ -> failReader r *> pure STArrBoxed
 
 writeSTWorkerParam :: BinWriter -> STWorkerParam -> Effect Unit
@@ -156,6 +161,7 @@ writeSTWorkerSpec w s = do
   writeSet w writeVarInt s.borrowedRefParams
   writeArray w writeSTWorkerParam s.stParams
   writeSTWorkerRetKind w s.retKind
+  writeBool w s.hasByteWorker
 
 readSTWorkerSpec :: WireReader -> Effect STWorkerSpec
 readSTWorkerSpec wr = do
@@ -164,7 +170,8 @@ readSTWorkerSpec wr = do
   borrowedRefParams <- readSet wr.r readVarInt
   stParams <- readArray wr.r readSTWorkerParam
   retKind <- readSTWorkerRetKind wr
-  pure { workerName, arity, captures: [], borrowedRefCaps: Set.empty, borrowedRefParams, stParams, borrowedAdtParam: Nothing, retKind }
+  hasByteWorker <- readBool wr.r
+  pure { workerName, arity, captures: [], borrowedRefCaps: Set.empty, borrowedRefParams, stParams, borrowedAdtParam: Nothing, retKind, hasByteWorker }
 
 writeSTWorkers :: BinWriter -> Map String STWorkerSpec -> Effect Unit
 writeSTWorkers w = writeMap w writeStr writeSTWorkerSpec
@@ -194,6 +201,29 @@ writeStringIntoFns w = writeMap w writeStr writeStringIntoSpec
 
 readStringIntoFns :: BinReader -> Effect (Map String StringIntoSpec)
 readStringIntoFns r = readMap r readStr readStringIntoSpec
+
+writeStrBuilderWorkerSpec :: BinWriter -> StrBuilderWorkerSpec -> Effect Unit
+writeStrBuilderWorkerSpec w s = do
+  writeStr w s.workerName
+  writeVarInt w s.arity
+  writeVarInt w s.sbParamIdx
+  writeArray w writeSTWorkerParam s.otherStParams
+  writeBool w s.discardsRet
+
+readStrBuilderWorkerSpec :: BinReader -> Effect StrBuilderWorkerSpec
+readStrBuilderWorkerSpec r = do
+  workerName <- readStr r
+  arity <- readVarInt r
+  sbParamIdx <- readVarInt r
+  otherStParams <- readArray r readSTWorkerParam
+  discardsRet <- readBool r
+  pure { workerName, arity, sbParamIdx, otherStParams, captures: [], discardsRet }
+
+writeStrBuilderWorkers :: BinWriter -> Map String StrBuilderWorkerSpec -> Effect Unit
+writeStrBuilderWorkers w = writeMap w writeStr writeStrBuilderWorkerSpec
+
+readStrBuilderWorkers :: BinReader -> Effect (Map String StrBuilderWorkerSpec)
+readStrBuilderWorkers r = readMap r readStr readStrBuilderWorkerSpec
 
 insertMaybeGpuExport :: Maybe GpuExportMod -> Map String GpuExportMod -> Map String GpuExportMod
 insertMaybeGpuExport mb m = case mb of

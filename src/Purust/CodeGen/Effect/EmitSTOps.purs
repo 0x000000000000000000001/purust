@@ -26,7 +26,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrIsCopy, stArrLoadVal, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchScalarRefRead)
@@ -104,7 +104,12 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
             normalPoke =
               let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
                   valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
-              in "{ let __st_i: i64 = " <> idxInt <> "; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; if let std::result::Result::Ok(__u) = usize::try_from(__st_i) { if let std::option::Option::Some(__slot) = " <> stInfo.vecVar <> ".get_mut(__u) { *__slot = __st_v; " <> retTrue <> " }" <> elseArm <> " }" <> elseArm <> " }"
+              in case stInfo.elemKind of
+                STArrByteGuard ->
+                  if returnBool then "purust_core::Value::Bool(" <> stInfo.vecVar <> ".poke(" <> idxInt <> ", " <> valConv <> "))"
+                  else "{ let _ = " <> stInfo.vecVar <> ".poke(" <> idxInt <> ", " <> valConv <> "); }"
+                _ ->
+                  "{ let __st_i: i64 = " <> idxInt <> "; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; if let std::result::Result::Ok(__u) = usize::try_from(__st_i) { if let std::option::Option::Some(__slot) = " <> stInfo.vecVar <> ".get_mut(__u) { *__slot = __st_v; " <> retTrue <> " }" <> elseArm <> " }" <> elseArm <> " }"
         in case stInfo.elemKind, stripCodegenWrappers valE of
           STArrBoxed, NeutralExpr (Update baseE props)
             | Just baseNm <- localVarName baseE
@@ -182,7 +187,9 @@ emitSTArrPartialPeekExpr emitExpr renames valueEnums currentMod allZeroArity box
               if stArrIsCopy stInfo.elemKind
               then stArrLoadVal stInfo.elemKind ("*" <> stInfo.vecVar <> ".get(__st_u).expect(\"Partial STArray.peek: index out of bounds\")")
               else stInfo.vecVar <> ".get(__st_u).expect(\"Partial STArray.peek: index out of bounds\").clone()"
-        in "{ let __st_i: i64 = " <> idxInt <> "; let __st_u = usize::try_from(__st_i).expect(\"Partial STArray.peek: negative index\"); " <> loadExpr <> " }"
+        in case stInfo.elemKind of
+          STArrByteGuard -> stInfo.vecVar <> ".peek_partial(" <> idxInt <> ")"
+          _ -> "{ let __st_i: i64 = " <> idxInt <> "; let __st_u = usize::try_from(__st_i).expect(\"Partial STArray.peek: negative index\"); " <> loadExpr <> " }"
   in boxUnbox renames valueEnums globalClassFields currentMod targetTy (stArrElemType stInfo.elemKind) rawElem
 
 emitSTArrPartialPokeExpr
@@ -226,7 +233,9 @@ emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity box
           idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
           valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
           valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
-      in "{ let __st_i: i64 = " <> idxInt <> "; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; let __st_u = usize::try_from(__st_i).expect(\"Partial STArray.poke: negative index\"); *" <> stInfo.vecVar <> ".get_mut(__st_u).expect(\"Partial STArray.poke: index out of bounds\") = __st_v; " <> retUnit <> " }"
+      in case stInfo.elemKind of
+        STArrByteGuard -> "{ " <> stInfo.vecVar <> ".poke_partial(" <> idxInt <> ", " <> valConv <> "); " <> retUnit <> " }"
+        _ -> "{ let __st_i: i64 = " <> idxInt <> "; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; let __st_u = usize::try_from(__st_i).expect(\"Partial STArray.poke: negative index\"); *" <> stInfo.vecVar <> ".get_mut(__st_u).expect(\"Partial STArray.poke: index out of bounds\") = __st_v; " <> retUnit <> " }"
 
 emitLocalValRefRead :: Maybe ExprType -> { valVar :: String, isST :: Boolean, scalarTy :: Maybe ExprType } -> String
 emitLocalValRefRead targetScalar h = case targetScalar, h.scalarTy of
@@ -290,13 +299,16 @@ tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseCon
           arg <- Array.index argsArr sp.paramIdx
           aNm <- localVarName arg
           stInfo <- Map.lookup aNm boxCtx.intSTArrVars
-          guard (stInfo.elemKind == sp.elemKind && (not stInfo.readOnly || sp.readOnly))
-          pure { paramIdx: sp.paramIdx, nm: aNm, ro: sp.readOnly, vecVar: stInfo.vecVar }
+          let kindOk = stInfo.elemKind == sp.elemKind || (stSpec.hasByteWorker && sp.elemKind == STArrInt && stInfo.elemKind == STArrByte)
+          guard (kindOk && (not stInfo.readOnly || sp.readOnly))
+          pure { paramIdx: sp.paramIdx, nm: aNm, ro: sp.readOnly, vecVar: stInfo.vecVar, isByte: stInfo.elemKind == STArrByte && sp.elemKind == STArrInt }
         ) stSpec.stParams
     in case resolvedSt of
       Nothing -> Nothing
       Just stArgs ->
-        let noAliasConflict = Array.all (\i -> case Array.index stArgs i of
+        let useByteWorker = Array.any _.isByte stArgs
+            intArgsMatch = not useByteWorker || Array.all (\r -> r.isByte || maybe true (\sp -> sp.elemKind /= STArrInt) (Array.find (\sp -> sp.paramIdx == r.paramIdx) stSpec.stParams)) stArgs
+            noAliasConflict = intArgsMatch && Array.all (\i -> case Array.index stArgs i of
               Nothing -> true
               Just a -> Array.all (\b -> a.nm /= b.nm || (a.ro && b.ro)) (Array.drop (i + 1) stArgs)
             ) (Array.range 0 (Array.length stArgs - 1))
@@ -370,7 +382,8 @@ tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseCon
                                _ -> "&(" <> emitOwnedArg <> ")"
                            else emitOwnedArg
                  ) argsArr
-                 rawCall = stSpec.workerName <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
+                 calledWorkerNm = if useByteWorker then stSpec.workerName <> "b" else stSpec.workerName
+                 rawCall = calledWorkerNm <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
                  wantsUnboxed = case stSpec.retKind, reuseContext.targetUnboxedEffScalar, reuseContext.targetUnboxedRet of
                    STRetScalar sTy, Just tTy, _ | sTy == tTy -> true
                    STRetRecord fs, _, Just (UnboxedRecord tfs) | fs == tfs -> true
@@ -429,7 +442,9 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
   emitSTArrPush curB stInfo valE =
     let valRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curB alive false valE
         valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields curB valE) valRaw
-    in "{ let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; " <> stInfo.vecVar <> ".push(__st_v); }"
+    in case stInfo.elemKind of
+      STArrByteGuard -> "{ let _ = " <> stInfo.vecVar <> ".push(" <> valConv <> "); }"
+      _ -> "{ let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; " <> stInfo.vecVar <> ".push(__st_v); }"
 
   go curB expr = case stripCodegenWrappers expr of
     NeutralExpr (EffectDefer inner) -> go curB inner

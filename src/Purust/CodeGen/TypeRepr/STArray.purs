@@ -8,6 +8,7 @@ module Purust.CodeGen.TypeRepr.STArray
   , stArrBufVariant
   , stArrBoxElem
   , stArrIsCopy
+  , stArrIsTlsScratch
   , stArrElemKindFromType
   , stArrGetOpt
   , stArrGetOptTyped
@@ -40,6 +41,8 @@ import Purust.DataLayout (ValueEnums)
 stArrElemType :: STArrElemKind -> ExprType
 stArrElemType = case _ of
   STArrInt -> Int
+  STArrByte -> Int
+  STArrByteGuard -> Int
   STArrNumber -> Number
   STArrBool -> Boolean
   STArrAdt cn fqn _ -> ADT cn fqn []
@@ -48,6 +51,8 @@ stArrElemType = case _ of
 stArrElemRustType :: STArrElemKind -> String
 stArrElemRustType = case _ of
   STArrInt -> "i32"
+  STArrByte -> "u8"
+  STArrByteGuard -> "i64"
   STArrNumber -> "f64"
   STArrBool -> "bool"
   STArrAdt _ _ inner -> "std::rc::Rc<" <> inner <> ">"
@@ -56,6 +61,8 @@ stArrElemRustType = case _ of
 stArrLogicalRustType :: STArrElemKind -> String
 stArrLogicalRustType = case _ of
   STArrInt -> "i64"
+  STArrByte -> "i64"
+  STArrByteGuard -> "i64"
   STArrNumber -> "f64"
   STArrBool -> "bool"
   STArrAdt _ _ inner -> "std::rc::Rc<" <> inner <> ">"
@@ -64,16 +71,20 @@ stArrLogicalRustType = case _ of
 stArrStoreVal :: STArrElemKind -> String -> String
 stArrStoreVal kind v = case kind of
   STArrInt -> "((" <> v <> ") as i32)"
+  STArrByte -> "((" <> v <> ") as u8)"
   _ -> v
 
 stArrLoadVal :: STArrElemKind -> String -> String
 stArrLoadVal kind v = case kind of
   STArrInt -> "((" <> v <> ") as i64)"
+  STArrByte -> "((" <> v <> ") as i64)"
   _ -> v
 
 stArrBufVariant :: STArrElemKind -> String
 stArrBufVariant = case _ of
   STArrInt -> "Int32s"
+  STArrByte -> "Bytes"
+  STArrByteGuard -> "Bytes"
   STArrNumber -> "Numbers"
   STArrBool -> "Bools"
   STArrAdt _ _ _ -> "Boxed"
@@ -82,6 +93,8 @@ stArrBufVariant = case _ of
 stArrBoxElem :: STArrElemKind -> String -> String
 stArrBoxElem kind v = case kind of
   STArrInt -> "crate::mk_int(" <> v <> ")"
+  STArrByte -> "crate::mk_int(" <> v <> ")"
+  STArrByteGuard -> "crate::mk_int(" <> v <> ")"
   STArrNumber -> "crate::mk_number(" <> v <> ")"
   STArrBool -> "crate::mk_bool(" <> v <> ")"
   STArrAdt _ _ _ -> "purust_core::Value::box_shared(" <> v <> ")"
@@ -90,6 +103,16 @@ stArrBoxElem kind v = case kind of
 stArrIsCopy :: STArrElemKind -> Boolean
 stArrIsCopy = case _ of
   STArrInt -> true
+  STArrByte -> true
+  STArrByteGuard -> true
+  STArrNumber -> true
+  STArrBool -> true
+  _ -> false
+
+stArrIsTlsScratch :: STArrElemKind -> Boolean
+stArrIsTlsScratch = case _ of
+  STArrInt -> true
+  STArrByte -> true
   STArrNumber -> true
   STArrBool -> true
   _ -> false
@@ -110,13 +133,16 @@ stArrElemKindFromType valueEnums currentMod globalClassFields ty = case unwrapTy
   _ -> Just STArrBoxed
 
 stArrGetOpt :: { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean } -> String -> String
-stArrGetOpt info idxCode =
-  let getMethod = case info.elemKind of
-        STArrInt -> ".copied().map(|__x| __x as i64)"
-        STArrBoxed -> ".cloned()"
-        STArrAdt _ _ _ -> ".cloned()"
-        _ -> ".copied()"
-  in "usize::try_from(" <> idxCode <> ").ok().and_then(|__i| " <> info.vecVar <> ".get(__i)" <> getMethod <> ")"
+stArrGetOpt info idxCode = case info.elemKind of
+  STArrByteGuard -> info.vecVar <> ".peek(" <> idxCode <> ")"
+  _ ->
+    let getMethod = case info.elemKind of
+          STArrInt -> ".copied().map(|__x| __x as i64)"
+          STArrByte -> ".copied().map(|__x| __x as i64)"
+          STArrBoxed -> ".cloned()"
+          STArrAdt _ _ _ -> ".cloned()"
+          _ -> ".copied()"
+    in "usize::try_from(" <> idxCode <> ").ok().and_then(|__i| " <> info.vecVar <> ".get(__i)" <> getMethod <> ")"
 
 stArrGetOptTyped :: Maybe String -> { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean } -> String -> String
 stArrGetOptTyped mbRecStruct info idxCode = case info.elemKind, mbRecStruct of

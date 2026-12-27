@@ -84,6 +84,7 @@ const emptyCross = {
   externalPureFns: emptyMap,
   externalGpuMods: emptyMap,
   externalStringInto: emptyMap,
+  externalStrBuilderWorkers: emptyMap,
   explainRouting: false,
 };
 

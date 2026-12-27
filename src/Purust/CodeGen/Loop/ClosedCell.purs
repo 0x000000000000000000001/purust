@@ -27,10 +27,11 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ClosedLoopCell(..), InlineEffectLoop(..), ReuseContext, STArrElemKind(..))
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractFinalRetType, isEffectNode, localVarName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (exprSizeWithin, extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, isEffectOrSTType, matchFusedOptCall, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall, inlineRefModifyCall)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
+import Purust.CodeGen.Array.STByteSafe (areWritesByteSafe, closedCellUsesSTWorkerOn)
 
 analyzeClosedLoopCellWithSelf
   :: Maybe { name :: String, params :: Array String }
@@ -585,7 +586,7 @@ analyzeClosedLoopCellWithSelfMany mbSelfLoop valueEnums currentMod reuseContext 
         && case Map.lookup nm loopBound of
              Just ty -> codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType"
              Nothing -> false
-    arrVars = Array.filter (\nm -> not (Map.member nm reuseContext.intSTArrVars) && not (Map.member nm reuseContext.strBuilderVars)) (Array.fromFoldable cells.stArr)
+    arrVars = Array.filter (\nm -> not (Map.member nm reuseContext.intSTArrVars) && not (Map.member nm reuseContext.strBuilderVars) && not (Map.member nm reuseContext.cpBuilderVars)) (Array.fromFoldable cells.stArr)
     arrSet = Set.fromFoldable arrVars
     checkManySTArrs =
       let step mbAcc r = do
@@ -754,6 +755,21 @@ wrapClosedLoopCellInner mbSelfLoop valueEnums currentMod reuseContext aritiesMap
             else Array.concatMap (\i ->
               map (\j -> "!std::ptr::eq(__st_c_" <> show i <> ", __st_c_" <> show j <> ")") (Array.range (i + 1) (n - 1))
             ) (Array.range 0 (n - 2))
+          singleByteLocked = case arrs of
+            [ a ] | a.elemKind == STArrInt ->
+              let byteSafe = a.readOnly || Array.all (areWritesByteSafe currentMod reuseContext.stWorkerSpecs Set.empty (Set.singleton a.varName)) roots
+                  smallGuarded = not a.readOnly && not (closedCellUsesSTWorkerOn currentMod reuseContext.stWorkerSpecs a.varName roots) && Array.all (exprSizeWithin 90) roots
+              in if not byteSafe && not smallGuarded then Nothing
+                 else
+                   let bKind = if byteSafe then STArrByte else STArrByteGuard
+                       bCtx = reuseContext { intSTArrVars = Map.insert a.varName { vecVar: "__purust_starr_vec_" <> a.varName, elemKind: bKind, readOnly: a.readOnly } reuseContext.intSTArrVars, hasLockedOuterSTArr = true }
+                       mutKw = if a.readOnly then "" else "mut "
+                       bMeth = if a.readOnly then "as_slice_bytes()" else if byteSafe then "try_mut_bytes()" else "try_byte_guard()"
+                       iMeth = if a.readOnly then "as_slice_int32s()" else "try_mut_int32s_or_empty()"
+                   in Just ("        let " <> mutKw <> "__st_g_0 = __st_c_0.lock();\n"
+                        <> "        if let std::option::Option::Some(mut __purust_starr_vec_" <> a.varName <> ") = (*__st_g_0)." <> bMeth <> " {\n            break " <> blkLabel <> " {\n                " <> emitLoop bCtx true <> "\n            };\n        }\n"
+                        <> "        if let std::option::Option::Some(mut __purust_starr_vec_" <> a.varName <> ") = (*__st_g_0)." <> iMeth <> " {\n            break " <> blkLabel <> " {\n                " <> fastLoopCode <> "\n            };\n        }\n")
+            _ -> Nothing
           guardDecls = String.joinWith "" (Array.mapWithIndex (\i a ->
             let mutKw = if a.readOnly && a.elemKind /= STArrInt then "" else "mut "
             in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n"
@@ -773,14 +789,6 @@ wrapClosedLoopCellInner mbSelfLoop valueEnums currentMod reuseContext aritiesMap
           patBinds = map (\a -> "std::option::Option::Some(mut __purust_starr_vec_" <> a.varName <> ")") arrs
           patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"
           valStr = if n == 1 then fromMaybe "std::option::Option::None" (Array.head optExprs) else "(" <> String.joinWith ", " optExprs <> ")"
-          lockedInner =
-            guardDecls <>
-            "        if let " <> patStr <> " = " <> valStr <> " {\n" <>
-            "            break " <> blkLabel <> " {\n                " <> fastLoopCode <> "\n            };\n" <>
-            "        }\n"
-          disjointWrapped =
-            if Array.null disjointChecks then
-              "    {\n" <> lockedInner <> "    }\n"
-            else
-              "    if " <> String.joinWith " && " disjointChecks <> " {\n" <> lockedInner <> "    }\n"
+          lockedInner = fromMaybe (guardDecls <> "        if let " <> patStr <> " = " <> valStr <> " {\n            break " <> blkLabel <> " {\n                " <> fastLoopCode <> "\n            };\n        }\n") singleByteLocked
+          disjointWrapped = if Array.null disjointChecks then "    {\n" <> lockedInner <> "    }\n" else "    if " <> String.joinWith " && " disjointChecks <> " {\n" <> lockedInner <> "    }\n"
       in blkLabel <> ": {\n" <> cellDecls <> disjointWrapped <> "    " <> slowLoopCode <> "\n}"

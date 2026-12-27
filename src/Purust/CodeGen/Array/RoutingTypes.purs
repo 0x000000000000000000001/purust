@@ -6,6 +6,8 @@ module Purust.CodeGen.Array.RoutingTypes
   , STWorkerRetKind(..)
   , STWorkerParam
   , STWorkerSpec
+  , StrBuilderWorkerSpec
+  , SliceForwardParam
   , StringIntoSpec
   , CrossModuleRouting
   , emptyCrossModuleRouting
@@ -22,6 +24,8 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
 
 data STArrElemKind
   = STArrInt
+  | STArrByte
+  | STArrByteGuard
   | STArrNumber
   | STArrBool
   | STArrAdt String (Array String) String
@@ -48,7 +52,10 @@ type STWorkerSpec =
   , stParams :: Array STWorkerParam
   , borrowedAdtParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
   , retKind :: STWorkerRetKind
+  , hasByteWorker :: Boolean
   }
+
+type SliceForwardParam = { paramIdx :: Int, isNum :: Boolean }
 
 -- | Compact per-function purity and cost summary propagated across modules
 -- | and persisted in `.purust-cache` metadata.
@@ -71,6 +78,15 @@ type GpuExportMod =
   , newtypeCtors :: Set String
   }
 
+type StrBuilderWorkerSpec =
+  { workerName :: String
+  , arity :: Int
+  , sbParamIdx :: Int
+  , otherStParams :: Array STWorkerParam
+  , captures :: Array String
+  , discardsRet :: Boolean
+  }
+
 type StringIntoSpec =
   { arity :: Int
   , fnPath :: String
@@ -85,6 +101,7 @@ type CrossModuleRouting =
   { externalPureFns :: Map String PureFnInfo
   , externalGpuMods :: Map String GpuExportMod
   , externalStringInto :: Map String StringIntoSpec
+  , externalStrBuilderWorkers :: Map String StrBuilderWorkerSpec
   , explainRouting :: Boolean
   }
 
@@ -93,5 +110,6 @@ emptyCrossModuleRouting =
   { externalPureFns: Map.empty
   , externalGpuMods: Map.empty
   , externalStringInto: Map.empty
+  , externalStrBuilderWorkers: Map.empty
   , explainRouting: false
   }

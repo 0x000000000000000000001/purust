@@ -27,7 +27,7 @@ import Purust.CodeGen.Expr.AbsEmit (genAbs, tryEmitAdaptedAbs)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
 import Purust.CodeGen.List.SpineFusion (emitSpineCompanions)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.ListIntrinsics as ListIntrinsics
@@ -395,6 +395,42 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
             emitFlatRecCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, identName, deduped: dedupArgs frRawParams, argTypes, body: frBody, spec: frSpec }
           Nothing -> ""
       _ -> ""
+    slComp = case Map.lookup identName reuseContext.sliceForwardFns, extracted, mbValBorrow of
+      Just slParams, Just _, Just _ | isNothing nativeOverride && isNothing mbDirectEff ->
+        let slReuse = Array.foldl (\r (Tuple k sp) ->
+              case Array.index deduped sp.paramIdx of
+                Just pRaw ->
+                  let pSan = sanitizeIdent pRaw
+                      sv = "__purust_sl_" <> show k
+                  in if sp.isNum then r { numArraySliceVars = Map.insert pSan sv r.numArraySliceVars }
+                     else r
+                       { intArraySliceVars = Map.insert pSan sv r.intArraySliceVars
+                       , polyIntSliceVars = Set.insert pSan r.polyIntSliceVars
+                       , byteSliceVars = Set.delete pSan r.byteSliceVars
+                       , int32SliceVars = Set.delete pSan r.int32SliceVars
+                       }
+                Nothing -> r
+            ) fnReuseContext (Array.mapWithIndex Tuple slParams)
+            Tuple slRaw slWrapped = emitFunctionBody
+              { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: slReuse, mergedArities, globalClassFields, bound
+              , rawIdentName, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType, extracted
+              , nativeOverride: Nothing, mbDirectEffName: Nothing, mbStrBorrow: Nothing, mbAdtBorrow: Nothing, mbValBorrow, mbUnboxedRet, mbFnAscii: Nothing
+              }
+            slBody = if isSelfRecursive && not slWrapped then "    " <> tcoLoopHead identName slRaw <> "\n        break " <> slRaw <> ";\n    }" else slRaw
+            intGens = Array.catMaybes $ Array.mapWithIndex (\k sp ->
+              if sp.isNum then Nothing else Just ("PurustSl" <> show k <> ": purust_core::PurustIntSlice")
+            ) slParams
+            slGenStr = if Array.null intGens then "" else "<" <> String.joinWith ", " intGens <> ">"
+            slExtraParams = Array.mapWithIndex (\k sp ->
+              "__purust_sl_" <> show k <> ": " <> (if sp.isNum then "&[f64]" else "PurustSl" <> show k)
+            ) slParams
+            slParamsCode = borrowedPCode <> ", " <> String.joinWith ", " slExtraParams
+            slRetCode = case mbUnboxedRet of
+              Just urk -> unboxedRetRustType valueEnums modNameStr urk
+              Nothing -> codegenExprTypeWithValueEnums valueEnums modNameStr true retType
+            slInline = if not isSelfRecursive && not isGroupRecursive && exprSizeWithin 90 expr && String.length slBody <= 3500 then "#[inline]\n" else ""
+        in slInline <> "fn " <> identName <> "__sl" <> slGenStr <> "(" <> slParamsCode <> ")" <> (if slRetCode == "" then "" else " -> " <> slRetCode) <> " {\n" <> slBody <> "\n}\n\n"
+      _, _, _ -> ""
     effComp = emitEffCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound, identName, isSelfRecursive, deduped, paramPairs, pCode, mbDirectEff }
     finalParamsCode = case mbDirectEff of
@@ -407,7 +443,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
     , isFunc: true
     , alreadyWrappedLoop: topWrappedLoop
     , borrowCompanion: comp
-    , hoCompanion: hoComp <> scopedComp <> roStrMapComp <> spineComp <> urecComp <> recValComp <> strIntoComp <> flatRecComp
+    , hoCompanion: hoComp <> scopedComp <> roStrMapComp <> spineComp <> urecComp <> recValComp <> strIntoComp <> flatRecComp <> slComp
     , effCompanion: effComp
     }
 

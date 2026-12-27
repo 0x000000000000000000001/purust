@@ -19,7 +19,7 @@ import Data.Set (Set)
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (CountedAffineIdx(..), CountedLoopBounds, EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, STArrElemKind)
+import Purust.CodeGen.Types (CountedAffineIdx(..), CountedLoopBounds, EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, STArrElemKind(..))
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (bodyUsesInt32Ops, exprSmallIntBound, extractPartialPokeCall, extractPeekImplCall, hasTailSelfCall, inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, matchBoundedLocalExpr, matchFusedOptCall, resolveAffineOffsetWith, resolveBoundedRoIdxWith, resolveCountedOffsetWith, resolveInvariantOffsetWith, wrapColdFallback)
@@ -353,29 +353,31 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
             ) (Map.toUnfoldable scanned.numSlices :: Array (Tuple String { base :: Maybe String, minOff :: Int, maxOff :: Int }))
             provenSTEntries = Array.mapMaybe (\(Tuple arrNm rng) ->
               if Set.member arrNm scanned.badST then Nothing
-              else map (\si -> Tuple arrNm { srcVar: si.vecVar, sliceVar: "__st_ub_s_" <> arrNm, base: rng.base, elemKind: si.elemKind, readOnly: si.readOnly, minOff: rng.minOff, maxOff: rng.maxOff })
-                (Map.lookup arrNm r.intSTArrVars)
+              else Map.lookup arrNm r.intSTArrVars >>= \si ->
+                if si.elemKind == STArrByteGuard then Nothing
+                else Just (Tuple arrNm { srcVar: si.vecVar, sliceVar: "__st_ub_s_" <> arrNm, base: rng.base, elemKind: si.elemKind, readOnly: si.readOnly, minOff: rng.minOff, maxOff: rng.maxOff })
             ) (Map.toUnfoldable scanned.stArrs :: Array (Tuple String { base :: Maybe String, minOff :: Int, maxOff :: Int }))
             provenSTArrNames = Set.fromFoldable (map (\(Tuple k _) -> k) provenSTEntries)
             provenSTRoEntries = Array.catMaybes $ Array.mapWithIndex (\idx (Tuple (Tuple arrNm mbBase) rng) ->
               if Set.member arrNm scanned.shadowedST || Set.member arrNm provenSTArrNames || rng.minOff < (-1000000) || rng.maxOff > 1000000 then Nothing
               else case Map.lookup arrNm r.intSTArrVars of
-                Just si | si.readOnly ->
+                Just si | si.readOnly && si.elemKind /= STArrByteGuard ->
                   Just { arrNm, base: mbBase, srcVar: si.vecVar, sliceVar: "__st_ub_ro_" <> show idx, elemKind: si.elemKind, minOff: rng.minOff, maxOff: rng.maxOff }
                 _ -> Nothing
             ) (Map.toUnfoldable scanned.stRoSlices :: Array (Tuple (Tuple String (Maybe String)) { minOff :: Int, maxOff :: Int }))
             provenSTAffineArr = Array.mapWithIndex (\idx (Tuple arrNm aff) ->
-              map (\si ->
-                let slVar = "__st_aff_s_" <> arrNm
-                    kOffE off =
-                      if off == 0 then "__rng_j"
-                      else if off > 0 then "(__rng_j + " <> show off <> "_usize)"
-                      else "(__rng_j - " <> show (-off) <> "_usize)"
-                    idxExpr = case aff of
-                      AffRowMajor x -> "__st_aff_b_" <> show idx <> " + " <> kOffE x.off
-                      AffColMajor x -> kOffE x.off <> " * __st_aff_st_" <> show idx <> " + __st_aff_c_" <> show idx
-                in { idx, arrNm, aff, srcVar: si.vecVar, sliceVar: slVar, elemKind: si.elemKind, indexExpr: idxExpr }
-              ) (Map.lookup arrNm r.intSTArrVars)
+              Map.lookup arrNm r.intSTArrVars >>= \si ->
+                if si.elemKind == STArrByteGuard then Nothing
+                else
+                  let slVar = "__st_aff_s_" <> arrNm
+                      kOffE off =
+                        if off == 0 then "__rng_j"
+                        else if off > 0 then "(__rng_j + " <> show off <> "_usize)"
+                        else "(__rng_j - " <> show (-off) <> "_usize)"
+                      idxExpr = case aff of
+                        AffRowMajor x -> "__st_aff_b_" <> show idx <> " + " <> kOffE x.off
+                        AffColMajor x -> kOffE x.off <> " * __st_aff_st_" <> show idx <> " + __st_aff_c_" <> show idx
+                  in Just { idx, arrNm, aff, srcVar: si.vecVar, sliceVar: slVar, elemKind: si.elemKind, indexExpr: idxExpr }
             ) (Array.fromFoldable scanned.stAffine)
             provenSTAffineEntries = Array.catMaybes provenSTAffineArr
             provenInvIntEntries = Array.catMaybes $ Array.mapWithIndex (\idx (Tuple arrNm (Tuple bv off)) ->

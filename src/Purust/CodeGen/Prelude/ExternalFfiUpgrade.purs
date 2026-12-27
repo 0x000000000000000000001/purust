@@ -2,6 +2,7 @@
 module Purust.CodeGen.Prelude.ExternalFfiUpgrade
   ( upgradeExternalFfi
   , stBufCompatMethods
+  , stBufByteCompatMethods
   ) where
 
 import Prelude
@@ -95,14 +96,55 @@ upgradeExternalFfi modName ffiContent
 
 stBufCompatMethods :: String
 stBufCompatMethods =
-  "\nimpl PurustSTBuf {\n" <>
+  "\n#[allow(dead_code)] pub struct PurustSTByteGuard<'a> { _buf: &'a mut PurustSTBuf }\n" <>
+  "impl<'a> PurustSTByteGuard<'a> {\n" <>
+  "    #[inline(always)] pub fn len(&self) -> usize { 0 }\n" <>
+  "    #[inline(always)] pub fn reserve(&mut self, _n: usize) {}\n" <>
+  "    #[inline(always)] pub fn peek(&self, _i: i64) -> std::option::Option<i64> { std::option::Option::None }\n" <>
+  "    #[inline(always)] pub fn peek_partial(&self, _i: i64) -> i64 { unreachable!() }\n" <>
+  "    #[inline(always)] pub fn poke(&mut self, _i: i64, _v: i64) -> bool { false }\n" <>
+  "    #[inline(always)] pub fn poke_partial(&mut self, _i: i64, _v: i64) { unreachable!() }\n" <>
+  "    #[inline(always)] pub fn push(&mut self, _v: i64) -> usize { unreachable!() }\n" <>
+  "    #[inline(always)] pub fn pop(&mut self) -> std::option::Option<i64> { std::option::Option::None }\n" <>
+  "}\n" <>
+  "impl PurustSTBuf {\n" <>
+  "    #[inline(always)] pub fn as_slice_bytes(&self) -> std::option::Option<&[u8]> { std::option::Option::None }\n" <>
   "    #[inline(always)] pub fn as_slice_int32s(&self) -> std::option::Option<&[i32]> { match self { PurustSTBuf::Empty => std::option::Option::Some(&[][..]), PurustSTBuf::Int32s(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(v)), _ => std::option::Option::None } }\n" <>
   "    #[inline(always)] pub fn ensure_slice_int32s(&mut self) -> std::option::Option<&[i32]> { self.as_slice_int32s() }\n" <>
   "    #[inline(always)] pub fn as_slice_numbers(&self) -> std::option::Option<&[f64]> { match self { PurustSTBuf::Empty => std::option::Option::Some(&[][..]), PurustSTBuf::Numbers(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(v)), _ => std::option::Option::None } }\n" <>
   "    #[inline(always)] pub fn as_slice_bools(&self) -> std::option::Option<&[bool]> { match self { PurustSTBuf::Empty => std::option::Option::Some(&[][..]), PurustSTBuf::Bools(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(v)), _ => std::option::Option::None } }\n" <>
   "    #[inline(always)] pub fn as_slice_boxed(&self) -> std::option::Option<&[crate::UnknownType]> { match self { PurustSTBuf::Empty => std::option::Option::Some(&[][..]), PurustSTBuf::Boxed(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(v)), _ => std::option::Option::None } }\n" <>
+  "    #[inline(always)] pub fn try_mut_bytes(&mut self) -> std::option::Option<&mut std::vec::Vec<u8>> { std::option::Option::None }\n" <>
+  "    #[inline(always)] pub fn try_mut_int32s_or_empty(&mut self) -> std::option::Option<&mut std::vec::Vec<i32>> { self.ensure_mut_int32s() }\n" <>
+  "    #[inline(always)] pub fn try_byte_guard(&mut self) -> std::option::Option<PurustSTByteGuard<'_>> { std::option::Option::None }\n" <>
   "    #[inline(always)] pub fn ensure_mut_int32s(&mut self) -> std::option::Option<&mut std::vec::Vec<i32>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Int32s(purust_core::PurustVecLike::purust_new_vec()); } match self { PurustSTBuf::Int32s(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(v)), _ => std::option::Option::None } }\n" <>
   "    #[inline(always)] pub fn ensure_mut_numbers(&mut self) -> std::option::Option<&mut std::vec::Vec<f64>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Numbers(purust_core::PurustVecLike::purust_new_vec()); } match self { PurustSTBuf::Numbers(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(v)), _ => std::option::Option::None } }\n" <>
   "    #[inline(always)] pub fn ensure_mut_bools(&mut self) -> std::option::Option<&mut std::vec::Vec<bool>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Bools(purust_core::PurustVecLike::purust_new_vec()); } match self { PurustSTBuf::Bools(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(v)), _ => std::option::Option::None } }\n" <>
   "    #[inline(always)] pub fn ensure_mut_boxed(&mut self) -> std::option::Option<&mut std::vec::Vec<crate::UnknownType>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Boxed(purust_core::PurustVecLike::purust_new_vec()); } match self { PurustSTBuf::Boxed(v) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(v)), _ => std::option::Option::None } }\n" <>
   "}\n"
+
+stBufByteCompatMethods :: String -> String
+stBufByteCompatMethods ffi =
+  let needGuard = not (String.contains (Pattern "struct PurustSTByteGuard") ffi)
+      needAsBytes = not (String.contains (Pattern "fn as_slice_bytes") ffi)
+      needTryBytes = not (String.contains (Pattern "fn try_mut_bytes") ffi)
+      needTryI32 = not (String.contains (Pattern "fn try_mut_int32s_or_empty") ffi)
+      needTryGuard = not (String.contains (Pattern "fn try_byte_guard") ffi)
+      guardDef = if not needGuard then "" else
+        "\n#[allow(dead_code)] pub struct PurustSTByteGuard<'a> { _buf: &'a mut PurustSTBuf }\n" <>
+        "impl<'a> PurustSTByteGuard<'a> {\n" <>
+        "    #[inline(always)] pub fn len(&self) -> usize { 0 }\n" <>
+        "    #[inline(always)] pub fn reserve(&mut self, _n: usize) {}\n" <>
+        "    #[inline(always)] pub fn peek(&self, _i: i64) -> std::option::Option<i64> { std::option::Option::None }\n" <>
+        "    #[inline(always)] pub fn peek_partial(&self, _i: i64) -> i64 { unreachable!() }\n" <>
+        "    #[inline(always)] pub fn poke(&mut self, _i: i64, _v: i64) -> bool { false }\n" <>
+        "    #[inline(always)] pub fn poke_partial(&mut self, _i: i64, _v: i64) { unreachable!() }\n" <>
+        "    #[inline(always)] pub fn push(&mut self, _v: i64) -> usize { unreachable!() }\n" <>
+        "    #[inline(always)] pub fn pop(&mut self) -> std::option::Option<i64> { std::option::Option::None }\n" <>
+        "}\n"
+      methods =
+        (if needAsBytes then "    #[inline(always)] pub fn as_slice_bytes(&self) -> std::option::Option<&[u8]> { std::option::Option::None }\n" else "") <>
+        (if needTryBytes then "    #[inline(always)] pub fn try_mut_bytes(&mut self) -> std::option::Option<&mut std::vec::Vec<u8>> { std::option::Option::None }\n" else "") <>
+        (if needTryI32 then "    #[inline(always)] pub fn try_mut_int32s_or_empty(&mut self) -> std::option::Option<&mut std::vec::Vec<i32>> { self.ensure_mut_int32s() }\n" else "") <>
+        (if needTryGuard then "    #[inline(always)] pub fn try_byte_guard(&mut self) -> std::option::Option<PurustSTByteGuard<'_>> { std::option::Option::None }\n" else "")
+  in guardDef <> (if methods == "" then "" else "impl PurustSTBuf {\n" <> methods <> "}\n")

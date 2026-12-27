@@ -28,6 +28,7 @@ import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, effectResultType, extr
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, isEffectOrSTType, matchFusedOptCall, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Array.ExnEffectAnalysis (inlineEffectLet)
+import Purust.CodeGen.Array.STByteSafe (isSTWorkerByteSafe)
 import Purust.CodeGen.Array.STWorkerHelpers (inferSTWorkerBorrowedAdtParam, inferSTWorkerBorrowedRefParams)
 
 analyzeSTWorkerGroup
@@ -736,6 +737,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                 finalRetMap = verifyRetMap (Array.length baseChecked + 2) candRetMap
             in Map.fromFoldable $ map (\b ->
                  let mbAdt = inferSTWorkerBorrowedAdtParam valueEnums currentMod aritiesMap b
+                     selfGrp = Set.fromFoldable (map _.ch.name baseChecked)
                  in Tuple b.ch.name
                    { workerName: b.it.workerName
                    , arity: Array.length b.it.params
@@ -745,6 +747,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                    , stParams: b.stParams
                    , borrowedAdtParam: mbAdt
                    , retKind: fromMaybe STRetBoxed (Map.lookup b.ch.name finalRetMap)
+                   , hasByteWorker: Array.null b.it.captures && isSTWorkerByteSafe currentMod existingSpecs selfGrp b.it.params b.stParams b.it.body
                    }
                ) baseChecked
 

@@ -274,8 +274,8 @@ function emitBoth(threaded) {
     uncurriedFns: emptySet,
     externalStrBorrowFns: emptyMap,
   });
-  const libRsRaw = codegenModuleWithCrossRouting({ externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, explainRouting: false })(false)(true)(false)(emptySet)(emptyMap)(emptyMap)(emptyMap)(mkCfg(['lut', 'transformInts', 'mixByte', 'transformNums', 'transformStr']))(emptySet)(arities)(emptyMap)(libCoreFn)(libMod);
-  const mainRsRaw = codegenModuleWithCrossRouting({ externalPureFns: libExports.pureFns, externalGpuMods: emptyMap, externalStringInto: emptyMap, explainRouting: false })(false)(true)(false)(emptySet)(emptyMap)(emptyMap)(emptyMap)(mkCfg(['nestedRange2D', 'mapIntArrays', 'mapNumArrays', 'mapStrings']))(emptySet)(arities)(emptyMap)(mainCoreFn)(mainMod);
+  const libRsRaw = codegenModuleWithCrossRouting({ externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, externalStrBuilderWorkers: emptyMap, explainRouting: false })(false)(true)(false)(emptySet)(emptyMap)(emptyMap)(emptyMap)(mkCfg(['lut', 'transformInts', 'mixByte', 'transformNums', 'transformStr']))(emptySet)(arities)(emptyMap)(libCoreFn)(libMod);
+  const mainRsRaw = codegenModuleWithCrossRouting({ externalPureFns: libExports.pureFns, externalGpuMods: emptyMap, externalStringInto: emptyMap, externalStrBuilderWorkers: emptyMap, explainRouting: false })(false)(true)(false)(emptySet)(emptyMap)(emptyMap)(emptyMap)(mkCfg(['nestedRange2D', 'mapIntArrays', 'mapNumArrays', 'mapStrings']))(emptySet)(arities)(emptyMap)(mainCoreFn)(mainMod);
   const libRs = threaded ? threadedRust(libRsRaw) : libRsRaw;
   const mainRs = threaded ? threadedRust(mainRsRaw) : mainRsRaw;
   return { libExports, libRs, mainRs };

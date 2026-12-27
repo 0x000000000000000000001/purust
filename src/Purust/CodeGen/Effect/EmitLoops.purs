@@ -21,7 +21,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (CountedLoopBounds, EmitExprFn, InlineEffectLoop(..), PureTailRecKind(..), ReuseContext, ScalarFieldInfo)
+import Purust.CodeGen.Types (CountedLoopBounds, EmitExprFn, InlineEffectLoop(..), PureTailRecKind(..), ReuseContext, STArrElemKind(..), ScalarFieldInfo)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localIdentOf, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractStateValueBody, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, resolveCountedOffsetWith, stripEffectLambda)
@@ -286,7 +286,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                                           let conflict = case Map.lookup stI.vecVar vecVarUseCounts of
                                                 Just u -> u.count > 1 && u.anyWrite
                                                 Nothing -> false
-                                          in if conflict || (info.written && stI.readOnly) then Nothing
+                                          in if conflict || (info.written && stI.readOnly) || stI.elemKind == STArrByteGuard then Nothing
                                              else Just { arrNm, stI, minOff: info.minOff, maxOff: info.maxOff, readOnly: not info.written, sliceVar: "__cl_st_" <> arrNm }
                                         Nothing -> Nothing
                                     ) (Map.toUnfoldable scanned :: Array (Tuple String { minOff :: Int, maxOff :: Int, written :: Boolean, ok :: Boolean }))

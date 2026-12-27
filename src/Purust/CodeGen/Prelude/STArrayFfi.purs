@@ -244,6 +244,34 @@ stArrayFfiCoreSource =
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn try_mut_bytes(&mut self) -> Option<&mut Vec<u8>> {\n" <>
+  "        match self {\n" <>
+  "            PurustSTBuf::Empty => { *self = PurustSTBuf::Bytes(Vec::new()); match self { PurustSTBuf::Bytes(v) => Some(v), _ => unreachable!() } }\n" <>
+  "            PurustSTBuf::Bytes(v) => Some(v),\n" <>
+  "            PurustSTBuf::SharedBytes(_) => Some(self.materialize_owned_bytes()),\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn try_mut_int32s_or_empty(&mut self) -> Option<&mut Vec<i32>> {\n" <>
+  "        match self {\n" <>
+  "            PurustSTBuf::Empty => { *self = PurustSTBuf::Int32s(Vec::new()); match self { PurustSTBuf::Int32s(v) => Some(v), _ => unreachable!() } }\n" <>
+  "            PurustSTBuf::Int32s(v) => Some(v),\n" <>
+  "            PurustSTBuf::SharedInt32s(_) => Some(self.materialize_owned_int32s()),\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn try_byte_guard(&mut self) -> Option<PurustSTByteGuard<'_>> {\n" <>
+  "        match self {\n" <>
+  "            PurustSTBuf::Bytes(_) => {}\n" <>
+  "            PurustSTBuf::SharedBytes(_) => { self.materialize_owned_bytes(); }\n" <>
+  "            _ => return None,\n" <>
+  "        }\n" <>
+  "        let (ptr, len) = match self { PurustSTBuf::Bytes(v) => (v.as_mut_ptr(), v.len()), _ => unreachable!() };\n" <>
+  "        Some(PurustSTByteGuard { buf: self, ptr, len })\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn ensure_mut_numbers(&mut self) -> Option<&mut Vec<f64>> {\n" <>
   "        match self {\n" <>
   "            PurustSTBuf::Empty => { *self = PurustSTBuf::Numbers(Vec::new()); match self { PurustSTBuf::Numbers(v) => Some(v), _ => unreachable!() } }\n" <>

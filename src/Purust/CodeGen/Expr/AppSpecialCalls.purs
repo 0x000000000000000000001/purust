@@ -17,6 +17,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -115,48 +116,55 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
               useCowCall = not isCrossMod && reuseContext.targetCowStr && Map.member fullName reuseContext.cowStrTupleFns
               calleeSuffix = if isCrossMod then "__xunboxed" else if useCowCall then "__unboxed_cow" else "__unboxed"
               isConstAsciiExpr s = s == "true" || s == "false" || String.indexOf (Pattern "__PURUST_ASCII_") s == Just 0
+              mbSlArgs = if isCrossMod || useCowCall then Nothing else Map.lookup fullName reuseContext.sliceForwardFns >>= \slParams ->
+                traverse (\sp ->
+                  Array.index argsArray sp.paramIdx >>= localVarName >>= \nm ->
+                    Map.lookup nm (if sp.isNum then reuseContext.numArraySliceVars else reuseContext.intArraySliceVars)
+                ) slParams
               rawCall =
                 if isCrossMod then fullName <> "__xunboxed(" <> String.joinWith ", " callArgs <> ")"
-                else case Map.lookup fullName reuseContext.unboxedAsciiFns of
-                Just [ i0 ] ->
-                  let mbAv = Array.index argsArray i0 >>= \argE -> case localVarName argE of
-                        Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> Just av
-                        Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
-                          Just ("(" <> nm <> ").is_ascii_fast()")
-                        Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
-                          Just ("(" <> nm <> ").str_is_ascii_fast()")
-                        _ -> Nothing
-                  in case mbAv of
-                    Just av | isConstAsciiExpr av ->
-                      fullName <> calleeSuffix <> "::<" <> av <> ">(" <> String.joinWith ", " callArgs <> ")"
-                    Just av ->
-                      let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
-                      in "(match (" <> av <> ", " <> String.joinWith ", " callArgs <> ",) { (__purust_cg_asc, " <> aList <> ",) => if __purust_cg_asc { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } })"
-                    Nothing ->
-                      let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
-                      in "(match (" <> String.joinWith ", " callArgs <> ",) { (" <> aList <> ",) => if str::is_ascii(__purust_cg_a_" <> show i0 <> ") { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } })"
-                Just aIdxs | not (Array.null aIdxs) ->
-                  let knownAsc = Map.fromFoldable (Array.mapMaybe (\i ->
-                        map (Tuple i) (Array.index argsArray i >>= \argE -> case localVarName argE of
-                          Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> Just av
-                          Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
-                            Just ("(" <> nm <> ").is_ascii_fast()")
-                          Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
-                            Just ("(" <> nm <> ").str_is_ascii_fast()")
-                          _ -> Nothing)
-                      ) aIdxs)
-                      needBind = Array.any (\i -> not (Map.member i knownAsc)) aIdxs
-                  in if not needBind then
-                       let ascArgs = map (\i -> fromMaybe "false" (Map.lookup i knownAsc)) aIdxs
-                       in fullName <> calleeSuffix <> "(" <> String.joinWith ", " (callArgs <> ascArgs) <> ")"
-                     else
-                       let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_ub_as_" <> show i) callArgs)
-                           boundArgs = Array.mapWithIndex (\i _ -> "__purust_ub_as_" <> show i) callArgs
-                           ascArgs = map (\i -> case Map.lookup i knownAsc of
-                             Just av -> av
-                             Nothing -> "str::is_ascii(__purust_ub_as_" <> show i <> ")") aIdxs
-                       in "(match (" <> String.joinWith ", " callArgs <> ",) { (" <> aList <> ",) => " <> fullName <> calleeSuffix <> "(" <> String.joinWith ", " (boundArgs <> ascArgs) <> ") })"
-                _ -> fullName <> calleeSuffix <> "(" <> String.joinWith ", " callArgs <> ")"
+                else case mbSlArgs of
+                  Just slArgs -> fullName <> "__sl(" <> String.joinWith ", " (callArgs <> slArgs) <> ")"
+                  Nothing -> case Map.lookup fullName reuseContext.unboxedAsciiFns of
+                    Just [ i0 ] ->
+                      let mbAv = Array.index argsArray i0 >>= \argE -> case localVarName argE of
+                            Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> Just av
+                            Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
+                              Just ("(" <> nm <> ").is_ascii_fast()")
+                            Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
+                              Just ("(" <> nm <> ").str_is_ascii_fast()")
+                            _ -> Nothing
+                      in case mbAv of
+                        Just av | isConstAsciiExpr av ->
+                          fullName <> calleeSuffix <> "::<" <> av <> ">(" <> String.joinWith ", " callArgs <> ")"
+                        Just av ->
+                          let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
+                          in "(match (" <> av <> ", " <> String.joinWith ", " callArgs <> ",) { (__purust_cg_asc, " <> aList <> ",) => if __purust_cg_asc { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } })"
+                        Nothing ->
+                          let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
+                          in "(match (" <> String.joinWith ", " callArgs <> ",) { (" <> aList <> ",) => if str::is_ascii(__purust_cg_a_" <> show i0 <> ") { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } })"
+                    Just aIdxs | not (Array.null aIdxs) ->
+                      let knownAsc = Map.fromFoldable (Array.mapMaybe (\i ->
+                            map (Tuple i) (Array.index argsArray i >>= \argE -> case localVarName argE of
+                              Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> Just av
+                              Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
+                                Just ("(" <> nm <> ").is_ascii_fast()")
+                              Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
+                                Just ("(" <> nm <> ").str_is_ascii_fast()")
+                              _ -> Nothing)
+                          ) aIdxs)
+                          needBind = Array.any (\i -> not (Map.member i knownAsc)) aIdxs
+                      in if not needBind then
+                           let ascArgs = map (\i -> fromMaybe "false" (Map.lookup i knownAsc)) aIdxs
+                           in fullName <> calleeSuffix <> "(" <> String.joinWith ", " (callArgs <> ascArgs) <> ")"
+                         else
+                           let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_ub_as_" <> show i) callArgs)
+                               boundArgs = Array.mapWithIndex (\i _ -> "__purust_ub_as_" <> show i) callArgs
+                               ascArgs = map (\i -> case Map.lookup i knownAsc of
+                                 Just av -> av
+                                 Nothing -> "str::is_ascii(__purust_ub_as_" <> show i <> ")") aIdxs
+                           in "(match (" <> String.joinWith ", " callArgs <> ",) { (" <> aList <> ",) => " <> fullName <> calleeSuffix <> "(" <> String.joinWith ", " (boundArgs <> ascArgs) <> ") })"
+                    _ -> fullName <> calleeSuffix <> "(" <> String.joinWith ", " callArgs <> ")"
           in Just (if useCowCall then rawCall else convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr fnUk uk rawCall)
         _ -> Nothing
     _, _ -> Nothing
