@@ -596,9 +596,33 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
       _ -> []
     capRefs = Array.mapWithIndex (\i _ -> "__lr_cap_" <> show i) capturedArr
     argRefs = Array.catMaybes (Array.mapWithIndex (\i _ -> if Set.member i omitArgIdxs then Nothing else Just ("__lr_arg_" <> show i)) callArgs)
-    capAsciiRefs = map (\c -> fromMaybe (c <> ".is_ascii()") (Map.lookup c reuseContext.knownAsciiStrVars)) capAsciiParams
-    asciiRefs = map (\i -> case Array.index callArgs i >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+    fastCapAscii c = case Map.lookup c reuseContext.knownAsciiStrVars of
       Just av -> av
+      Nothing ->
+        let cSan = sanitizeIdent c
+        in if Set.member c reuseContext.borrowedStrVars || Set.member c reuseContext.stackStrVars then cSan <> ".is_ascii()"
+           else if not (Map.member c reuseContext.unboxedVars) && not (Map.member c reuseContext.packedStr7Vars) && not (Set.member c reuseContext.stackStrAccParams) && map unwrapType (Map.lookup c bound) == Just String then
+             "(" <> cSan <> ").is_ascii_fast()"
+           else if not (Map.member c reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup c bound) == Just "crate::UnknownType" then
+             "(" <> cSan <> ").str_is_ascii_fast()"
+           else cSan <> ".is_ascii()"
+    capAsciiRefs = map fastCapAscii capAsciiParams
+    asciiRefs = map (\i -> case Array.index callArgs i of
+      Just arg -> case stripCodegenWrappers arg of
+        NeutralExpr (Lit (LitString s)) -> rustStrLiteral s <> ".is_ascii()"
+        _ -> case localVarName arg of
+          Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> av
+          Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
+            "(" <> nm <> ").is_ascii_fast()"
+          Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
+            "(" <> nm <> ").str_is_ascii_fast()"
+          Just nm | Set.member nm reuseContext.borrowedStrVars || Set.member nm reuseContext.stackStrVars ->
+            nm <> ".is_ascii()"
+          Just nm | map unwrapType (Map.lookup nm bound) == Just String ->
+            "__lr_arg_" <> show i <> ".is_ascii()"
+          _ ->
+            if Set.member i workerStrBorrowParams then "__lr_arg_own_" <> show i <> ".is_ascii_fast()"
+            else "__lr_arg_" <> show i <> ".is_ascii()"
       Nothing -> "__lr_arg_" <> show i <> ".is_ascii()") workerAsciiParams
     spineInitRefs = Array.fromFoldable activeSpineInitVec
     useConstAscii = Array.length capAsciiParams + Array.length workerAsciiParams == 1

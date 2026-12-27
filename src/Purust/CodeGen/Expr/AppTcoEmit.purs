@@ -24,7 +24,7 @@ import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.List.Analysis (matchTwoListQueueUpdate, queueAliasesFor)
 import Purust.CodeGen.List.Emit (emitStackListUpdate, emitTwoListQueueUpdate)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
-import Purust.CodeGen.TypeRepr (boxUnbox, fieldBase, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, fieldBase, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, ReuseContext, ScopedEnvKeyKind(..), TwoListQueueUpdate(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.LoopVecOpt (matchArraySnoc, matchStackStrAppend)
@@ -323,7 +323,7 @@ emitTcoAssigns { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseC
                         _ -> "(_tco_ssc_" <> show i <> " as u32) < 128 && "
                   in "        if " <> asciiCond <> "__fia_blen < 128 { unsafe { *__fia_buf.add(__fia_blen) = _tco_ssc_" <> show i <> " as u8; } __fia_blen += 1; } else { break '" <> fis.spillLabel <> "; }\n"
                 Just { kind: "str" } ->
-                  "        { let __fb = _tco_sss_" <> show i <> ".as_bytes(); if _tco_sss_" <> show i <> ".is_ascii() && __fia_blen + __fb.len() <= 128 { unsafe { std::ptr::copy_nonoverlapping(__fb.as_ptr(), __fia_buf.add(__fia_blen), __fb.len()); } __fia_blen += __fb.len(); } else { break '" <> fis.spillLabel <> "; } }\n"
+                  "        { let __fb = _tco_sss_" <> show i <> ".as_bytes(); if _tco_sss_" <> show i <> ".is_ascii_fast() && __fia_blen + __fb.len() <= 128 { unsafe { std::ptr::copy_nonoverlapping(__fb.as_ptr(), __fia_buf.add(__fia_blen), __fb.len()); } __fia_blen += __fb.len(); } else { break '" <> fis.spillLabel <> "; } }\n"
                 _ -> ""
           _, Just argExpr ->
             if localVarName argExpr == Just pSan then ""
@@ -441,7 +441,25 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           _ -> []
         localAsciiIdxs = fromMaybe [] (Map.lookup n reuseContext.localStrAsciiLoops)
         localCapAsciis = fromMaybe [] (Map.lookup n reuseContext.localCapAsciiLoops)
-        capAsciiArgs = map (\c -> fromMaybe (c <> ".is_ascii()") (Map.lookup c reuseContext.knownAsciiStrVars)) localCapAsciis
+        fastAsciiVar c = case Map.lookup c reuseContext.knownAsciiStrVars of
+          Just av -> av
+          Nothing ->
+            if Set.member c reuseContext.borrowedStrVars || Set.member c reuseContext.stackStrVars then c <> ".is_ascii()"
+            else if not (Map.member c reuseContext.unboxedVars) && not (Map.member c reuseContext.packedStr7Vars) && not (Set.member c reuseContext.stackStrAccParams) && map unwrapType (Map.lookup c bound) == Just String then
+              "(" <> c <> ").is_ascii_fast()"
+            else if not (Map.member c reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup c bound) == Just "crate::UnknownType" then
+              "(" <> c <> ").str_is_ascii_fast()"
+            else c <> ".is_ascii()"
+        fastAsciiArg i = Array.index argsArray i >>= \argE -> case stripCodegenWrappers argE of
+          NeutralExpr (Lit (LitString s)) -> Just (rustStrLiteral s <> ".is_ascii()")
+          _ -> case localVarName argE of
+            Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> Just av
+            Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
+              Just ("(" <> nm <> ").is_ascii_fast()")
+            Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
+              Just ("(" <> nm <> ").str_is_ascii_fast()")
+            _ -> Nothing
+        capAsciiArgs = map fastAsciiVar localCapAsciis
         isConstAsciiExpr s = s == "true" || s == "false" || String.indexOf (Pattern "__PURUST_ASCII_") s == Just 0
         convertedArgs = Array.mapWithIndex (\i _ -> convertArg i) argsCodeArray
         callWithAscii = case localCapAsciis, localAsciiIdxs of
@@ -454,7 +472,7 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                      aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
                  in "((|__purust_lc_asc: bool, " <> pList <> "| if __purust_lc_asc { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") })(" <> ascExpr <> ", " <> String.joinWith ", " baseArgs <> "))"
           [], [ i0 ] ->
-            let mbAv = Array.index argsArray i0 >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars
+            let mbAv = fastAsciiArg i0
                 baseArgs = arenaLead <> capturedArgs <> convertedArgs
                 strPos = Array.length arenaLead + Array.length capturedArgs + i0
             in case mbAv of
@@ -473,7 +491,7 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           _, _ ->
             let bindAndPass = Array.mapWithIndex (\i argC ->
                   if Array.elem i localAsciiIdxs then
-                    case Array.index argsArray i >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+                    case fastAsciiArg i of
                       Just av -> { pre: "", arg: argC, asc: Just (Tuple i av) }
                       Nothing ->
                         let tmp = "__purust_lc_as_" <> show i

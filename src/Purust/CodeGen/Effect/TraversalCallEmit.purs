@@ -23,6 +23,7 @@ import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, viewSliceOf)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars)
+import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 
 -- A known foreign array helper applied to a statically known callback runs as
@@ -352,17 +353,27 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
           in if view.int32 then pure (Tuple Int ("(" <> view.arg <> "[" <> idxUsize <> "] as i64)"))
           else if not view.boxed then pure (Tuple outInfo.ty (view.arg <> "[" <> idxUsize <> "]"))
           else pure (unboxValElem ("&" <> view.arg <> "[" <> idxUsize <> "]"))
-      Nothing -> case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
+      Nothing ->
+        let bceI32s = activeInt32Vars reuseContext mbLoop
+            bceIdx nm = reuseContext.sliceBce >>= \bce -> emitBceUsizeIndex bceI32s bce nm idxArg
+            sliceGet nm sv = case bceIdx nm of
+              Just "__BCE_STATIC__" -> "unsafe { *" <> sv <> ".get_unchecked((" <> emitIdx alive <> ") as usize) }"
+              Just uExpr -> "unsafe { *" <> sv <> ".get_unchecked(" <> uExpr <> ") }"
+              Nothing -> sv <> "[(" <> emitIdx alive <> ") as usize]"
+            sliceRef nm sv = case bceIdx nm of
+              Just "__BCE_STATIC__" -> "unsafe { " <> sv <> ".get_unchecked((" <> emitIdx alive <> ") as usize) }"
+              Just uExpr -> "unsafe { " <> sv <> ".get_unchecked(" <> uExpr <> ") }"
+              Nothing -> "&" <> sv <> "[(" <> emitIdx alive <> ") as usize]"
+        in case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
         Just (Tuple nm sliceVar) ->
-          let idxUsize = "(" <> emitIdx alive <> ") as usize"
-          in pure (Tuple Int (if Set.member nm reuseContext.int32SliceVars then "(" <> sliceVar <> "[" <> idxUsize <> "] as i64)" else sliceVar <> "[" <> idxUsize <> "]"))
-        Nothing -> case localVarName xsArg >>= flip Map.lookup reuseContext.numArraySliceVars of
-          Just sliceVar -> pure (Tuple Number (sliceVar <> "[(" <> emitIdx alive <> ") as usize]"))
-          Nothing -> case localVarName xsArg >>= flip Map.lookup reuseContext.f32ArraySliceVars of
-            Just sliceVar -> pure (Tuple outInfo.ty (sliceVar <> "[(" <> emitIdx alive <> ") as usize]"))
-            Nothing -> case Tuple (localVarName xsArg >>= flip Map.lookup reuseContext.flatRecSliceVars) (localVarName xsArg >>= flip Map.lookup reuseContext.boxedArraySliceVars) of
-              Tuple (Just fr) _ -> pure (Tuple Any ("purust_core::" <> fr.structName <> "::into_value(" <> fr.sliceVar <> "[(" <> emitIdx alive <> ") as usize].clone())"))
-              Tuple Nothing (Just sliceVar) -> pure (unboxValElem ("&" <> sliceVar <> "[(" <> emitIdx alive <> ") as usize]"))
+          pure (Tuple Int (if Set.member nm reuseContext.int32SliceVars then "(" <> sliceGet nm sliceVar <> " as i64)" else sliceGet nm sliceVar))
+        Nothing -> case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.numArraySliceVars) of
+          Just (Tuple nm sliceVar) -> pure (Tuple Number (sliceGet nm sliceVar))
+          Nothing -> case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.f32ArraySliceVars) of
+            Just (Tuple nm sliceVar) -> pure (Tuple outInfo.ty (sliceGet nm sliceVar))
+            Nothing -> case Tuple (localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatRecSliceVars)) (localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.boxedArraySliceVars)) of
+              Tuple (Just (Tuple nm fr)) _ -> pure (Tuple Any ("purust_core::" <> fr.structName <> "::into_value((" <> sliceRef nm fr.sliceVar <> ").clone())"))
+              Tuple Nothing (Just (Tuple nm sliceVar)) -> pure (unboxValElem (sliceRef nm sliceVar))
               Tuple Nothing Nothing -> case localVarName xsArg >>= flip Map.lookup reuseContext.borrowedFrozenSTArrs of
                 Just fz ->
                   let idxUsize = "(" <> emitIdx alive <> ") as usize"

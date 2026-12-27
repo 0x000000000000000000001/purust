@@ -366,19 +366,25 @@ tryEmitFoldStrStream fc =
     if isRight then Nothing
     else
       let emitFoldStrRef tag argAlive e = case stripCodegenWrappers e of
-            NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+            NeutralExpr (Lit (LitString s)) ->
+              let lit = rustStrLiteral s
+              in { bind: "", ref: lit, ascii: lit <> ".is_ascii()" }
             _ -> case localVarName e of
-              Just nm | Set.member nm reuseContext.borrowedStrVars -> Tuple "" nm
-              Just nm -> case map unwrapType (Map.lookup nm bound) of
-                Just String -> Tuple "" (nm <> ".as_str()")
-                Just Any -> Tuple "" (nm <> ".unwrap_string_ref()")
-                _ -> Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
-              Nothing ->
+              Just nm | Set.member nm reuseContext.borrowedStrVars ->
+                { bind: "", ref: nm, ascii: fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+              Just nm | Set.member nm reuseContext.stackStrVars ->
+                { bind: "", ref: nm <> ".as_str()", ascii: nm <> ".is_ascii()" }
+              Just nm | not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) ->
+                case map unwrapType (Map.lookup nm bound) of
+                  Just String -> { bind: "", ref: nm <> ".as_str()", ascii: fromMaybe ("(" <> nm <> ").is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+                  Just Any -> { bind: "", ref: nm <> ".unwrap_string_ref()", ascii: fromMaybe ("(" <> nm <> ").str_is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+                  _ -> { bind: "    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n", ref: tag <> ".as_str()", ascii: tag <> ".is_ascii_fast()" }
+              _ ->
                 let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound e
                 in if unwrapType ty == String then
-                     Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
+                     { bind: "    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n", ref: tag <> ".as_str()", ascii: tag <> ".is_ascii_fast()" }
                    else
-                     Tuple ("    let " <> tag <> " = " <> boxToWithAlive Any bound argAlive e <> ";\n") (tag <> ".unwrap_string_ref()")
+                     { bind: "    let " <> tag <> " = " <> boxToWithAlive Any bound argAlive e <> ";\n", ref: tag <> ".unwrap_string_ref()", ascii: tag <> ".str_is_ascii_fast()" }
           cpArg = case stripCodegenWrappers arr of
             NeutralExpr (App pFn pArgs) -> case directCallName currentMod pFn, NonEmptyArray.toArray pArgs of
               Just "Data_String_CodePoints_toCodePointArray", [ s ] -> Just s
@@ -399,8 +405,10 @@ tryEmitFoldStrStream fc =
             _ -> Nothing
       in case cpArg of
         Just sExpr | unwrapType elTy == Int || unwrapType elTy == Any ->
-          let Tuple sBind sRef = emitFoldStrRef "__cp_s_owned" (Set.union alive (freeVariables fExpr)) sExpr
-              asciiCond = fromMaybe "__cp_s.is_ascii()" (localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars)
+          let sInfo = emitFoldStrRef "__cp_s_owned" (Set.union alive (freeVariables fExpr)) sExpr
+              sBind = sInfo.bind
+              sRef = sInfo.ref
+              asciiCond = sInfo.ascii
               bindAscii = if elParam /= "_" then "            let mut " <> elParam <> " = " <> (if unwrapType elTy == Int then "__cp_b as i64" else "crate::mk_int(__cp_b as i64)") <> ";\n" else ""
               bindUni = if elParam /= "_" then "            let mut " <> elParam <> " = " <> (if unwrapType elTy == Int then "__cp_v" else "crate::mk_int(__cp_v)") <> ";\n" else ""
               i32CpVars =
@@ -462,7 +470,9 @@ tryEmitFoldStrStream fc =
             )
         _ -> case chArg of
           Just sExpr | unwrapType elTy == Char || unwrapType elTy == Any ->
-            let Tuple sBind sRef = emitFoldStrRef "__ch_s_owned" (Set.union alive (freeVariables fExpr)) sExpr
+            let sInfo = emitFoldStrRef "__ch_s_owned" (Set.union alive (freeVariables fExpr)) sExpr
+                sBind = sInfo.bind
+                sRef = sInfo.ref
                 bindCh = if elParam /= "_" then "        let mut " <> elParam <> " = " <> (if unwrapType elTy == Char then "__ch_el" else "purust_core::Value::Char(__ch_el)") <> ";\n" else ""
             in Just
               ( "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>

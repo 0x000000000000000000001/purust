@@ -193,6 +193,17 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
       if reuseContext.hasStandardMap then MapIntrinsics.overrideMapBinding rawIdentName deduped
       else if reuseContext.hasStandardListTypes then ListIntrinsics.overrideListTypesBinding rawIdentName deduped
       else if reuseContext.hasStandardListMod then ListIntrinsics.overrideListBinding rawIdentName deduped
+      else if modNameStr == "Data_String_CodePoints" then
+        case rawIdentName, deduped, argTypes of
+          "fromCodePointArray", [ p0 ], [ t0 ]
+            | codegenExprTypeWithValueEnums valueEnums modNameStr true t0 == "crate::UnknownType"
+            , codegenExprTypeWithValueEnums valueEnums modNameStr true retType == "purust_core::PursString" ->
+                Just ("purust_core::purust_from_code_point_array(&" <> sanitizeIdent p0 <> ")")
+          "toCodePointArray", [ p0 ], [ t0 ]
+            | codegenExprTypeWithValueEnums valueEnums modNameStr true t0 == "purust_core::PursString"
+            , codegenExprTypeWithValueEnums valueEnums modNameStr true retType == "crate::UnknownType" ->
+                Just ("purust_core::purust_to_code_point_array(&" <> sanitizeIdent p0 <> ")")
+          _, _, _ -> Nothing
       else Nothing
     mbDirectEff = case nativeOverride, extracted of
       Nothing, Just (Tuple _ effBody) -> map (\info -> { info, effBody }) (Map.lookup identName reuseContext.directEffFns)

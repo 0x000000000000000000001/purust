@@ -128,23 +128,33 @@ emitLinearStrMapFoldCore fc =
               _ -> Nothing
             else Nothing
           emitLsmStrRef tag argAlive e = case stripCodegenWrappers e of
-            NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+            NeutralExpr (Lit (LitString s)) ->
+              let lit = rustStrLiteral s
+              in { bind: "", ref: lit, ascii: lit <> ".is_ascii()" }
             _ -> case localVarName e of
-              Just nm | Set.member nm reuseContext.borrowedStrVars -> Tuple "" nm
-              Just nm -> case map unwrapType (Map.lookup nm bound) of
-                Just String -> Tuple "" (nm <> ".as_str()")
-                Just Any -> Tuple "" (nm <> ".unwrap_string_ref()")
-                _ -> Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
-              Nothing ->
+              Just nm | Set.member nm reuseContext.borrowedStrVars ->
+                { bind: "", ref: nm, ascii: fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+              Just nm | Set.member nm reuseContext.stackStrVars ->
+                { bind: "", ref: nm <> ".as_str()", ascii: nm <> ".is_ascii()" }
+              Just nm | not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) ->
+                case map unwrapType (Map.lookup nm bound) of
+                  Just String -> { bind: "", ref: nm <> ".as_str()", ascii: fromMaybe ("(" <> nm <> ").is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+                  Just Any -> { bind: "", ref: nm <> ".unwrap_string_ref()", ascii: fromMaybe ("(" <> nm <> ").str_is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+                  _ -> { bind: "    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n", ref: tag <> ".as_str()", ascii: tag <> ".is_ascii_fast()" }
+              _ ->
                 let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound e
                 in if unwrapType ty == String then
-                     Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
+                     { bind: "    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n", ref: tag <> ".as_str()", ascii: tag <> ".is_ascii_fast()" }
                    else
-                     Tuple ("    let " <> tag <> " = " <> boxToWithAlive Any bound argAlive e <> ";\n") (tag <> ".unwrap_string_ref()")
+                     { bind: "    let " <> tag <> " = " <> boxToWithAlive Any bound argAlive e <> ";\n", ref: tag <> ".unwrap_string_ref()", ascii: tag <> ".str_is_ascii_fast()" }
           Tuple mbRawLoopBody lsmLoopCode = case splitArrMb of
             Just sp ->
-              let Tuple sepBind sepRef = emitLsmStrRef "__lsm_sep_owned" (Set.unions [ alive, freeVariables fExpr, freeVariables sp.text ]) sp.sep
-                  Tuple txtBind txtRef = emitLsmStrRef "__lsm_txt_owned" (Set.union alive (freeVariables fExpr)) sp.text
+              let sepInfo = emitLsmStrRef "__lsm_sep_owned" (Set.unions [ alive, freeVariables fExpr, freeVariables sp.text ]) sp.sep
+                  txtInfo = emitLsmStrRef "__lsm_txt_owned" (Set.union alive (freeVariables fExpr)) sp.text
+                  sepBind = sepInfo.bind
+                  sepRef = sepInfo.ref
+                  txtBind = txtInfo.bind
+                  txtRef = txtInfo.ref
                   lsmReuseAscii = lsmReuse { knownAsciiStrVars = Map.insert elParam "true" lsmReuse.knownAsciiStrVars }
                   lsmStepAscii = emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZeroArity lsmReuseAscii aritiesMap globalClassFields loopBound loopAlive accParam lsmVar body
                   lsmReuseNonAscii = lsmReuse { knownAsciiStrVars = Map.insert elParam "false" lsmReuse.knownAsciiStrVars }
@@ -158,7 +168,7 @@ emitLinearStrMapFoldCore fc =
                     NeutralExpr (Lit (LitString s)) | s /= "" -> true
                     _ -> false
                   splitArg = fromMaybe "__lsm_sep" sepSingleChar
-                  txtAsciiCond = fromMaybe "__lsm_txt.is_ascii()" (localVarName sp.text >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars)
+                  txtAsciiCond = txtInfo.ascii
                   splitFastBody =
                     "        if " <> txtAsciiCond <> " {\n" <>
                     "            for " <> elParam <> " in __lsm_txt.split(" <> splitArg <> ") {\n" <>

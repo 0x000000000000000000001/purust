@@ -255,6 +255,12 @@ pursStringRuntimeSource =
   "        let len = bytes.len();\n" <>
   "        if len <= PURS_STR_INLINE_CAP { return Self::from_inline_bytes(bytes, true); }\n" <>
   "        let s = unsafe { std::str::from_utf8_unchecked(bytes) }.to_owned();\n" <>
+  "        Self::from_ascii_owned(s)\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn from_ascii_owned(s: String) -> Self {\n" <>
+  "        let len = s.len();\n" <>
+  "        if len <= PURS_STR_INLINE_CAP { return Self::from_inline_bytes(s.as_bytes(), true); }\n" <>
   "        let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(1), cu_index: std::sync::OnceLock::new() });\n" <>
   "        if len <= PURS_STR_MAX_SLICE_LEN {\n" <>
   "            Self::from_rc_slice(buf, 0, len as u32)\n" <>

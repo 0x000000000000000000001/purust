@@ -38,6 +38,7 @@ import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDire
 import Purust.CodeGen.List.Analysis (matchTwoListQueueLetUpdate)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
 import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUsesInEff, ownedFieldSources, rewriteOwnedFields)
+import Purust.CodeGen.Loop.SliceBceAnalysis (updateSliceBceForLet)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall, substRecordDeltaReads)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprBindsName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, fieldBase, freeVariables, getTyPrefix, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
@@ -79,6 +80,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
     || Map.member name reuseContext.flatRecSliceVars
     || Map.member name reuseContext.adtArraySliceVars
     || isJust reuseContext.countedLoopBounds
+    || isJust reuseContext.sliceBce
     || Map.member name reuseContext.downcastAdtVars
     || Map.member name reuseContext.downcastMaybeAdtVars
     || not (Map.isEmpty reuseContext.hoistedCtorFields)
@@ -150,6 +152,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
                   Just br | br.base /= Just name && br.local /= name -> Map.insert name br cleanBA
                   _ -> cleanBA
             in Just (clb { invariantIntVars = cleanInv, idxAliases = nextIdx, affineAliases = nextAff, boundedRoVars = nextBV, boundedRoIdxAliases = nextBA, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= name && bv /= name) clb.guardedInvIntReads })
+      , sliceBce = reuseContext.sliceBce >>= updateSliceBceForLet name val
       , downcastAdtVars = Map.delete name reuseContext.downcastAdtVars
       , downcastMaybeAdtVars = Map.delete name reuseContext.downcastMaybeAdtVars
       , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= name) reuseContext.hoistedCtorFields

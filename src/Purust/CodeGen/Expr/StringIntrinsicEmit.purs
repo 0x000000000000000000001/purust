@@ -25,6 +25,7 @@ import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directC
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbs)
 
 emitStringIntrinsicCall
@@ -75,6 +76,63 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                Tuple ("let " <> tag <> " = " <> emitBoxed String argAlive e <> "; ") (tag <> ".as_str()")
              else
                Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") (tag <> ".unwrap_string_ref()")
+    isDirectPursStrLocal nm =
+      not (Set.member nm reuseContext.borrowedStrVars)
+        && not (Set.member nm reuseContext.stackStrVars)
+        && not (Map.member nm reuseContext.packedStr7Vars)
+        && not (Set.member nm reuseContext.stackStrAccParams)
+        && not (Map.member nm reuseContext.unboxedVars)
+        && map unwrapType (Map.lookup nm bound) == Just String
+    isDirectValLocal nm =
+      isDirectValueLocal reuseContext nm
+        && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm bound) == Just "crate::UnknownType"
+    emitBorrowedStrAscii tag argAlive e = case stripCodegenWrappers e of
+      NeutralExpr (Lit (LitString s)) ->
+        let lit = rustStrLiteral s
+        in { bind: "", ref: lit, ascii: lit <> ".is_ascii()" }
+      _ -> case localVarName e of
+        Just nm | Set.member nm reuseContext.borrowedStrVars ->
+          { bind: "", ref: nm, ascii: fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+        Just nm | Set.member nm reuseContext.stackStrVars ->
+          { bind: "", ref: nm <> ".as_str()", ascii: nm <> ".is_ascii()" }
+        Just nm | isDirectPursStrLocal nm ->
+          { bind: "", ref: nm <> ".as_str()", ascii: fromMaybe ("(" <> nm <> ").is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+        Just nm | isDirectValLocal nm ->
+          let vRef = borrowValueLocalExpr reuseContext nm
+          in { bind: "", ref: "(" <> vRef <> ").unwrap_string_ref()", ascii: fromMaybe ("(" <> vRef <> ").str_is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+        _ ->
+          { bind: "let " <> tag <> ": purust_core::PursString = " <> emitBoxed String argAlive e <> "; ", ref: tag <> ".as_str()", ascii: tag <> ".is_ascii_fast()" }
+    emitBorrowedVal tag argAlive e = case localVarName e of
+      Just nm | isDirectValLocal nm -> Tuple "" (borrowValueLocalExpr reuseContext nm)
+      _ -> Tuple ("let " <> tag <> ": crate::UnknownType = " <> emitBoxed Any argAlive e <> "; ") ("&" <> tag)
+    emitFromCodePointArr arrArg = case localVarName arrArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
+      Just (Tuple nm sv) ->
+        let fnNm = if Set.member nm reuseContext.int32SliceVars then "purust_from_code_point_i32_slice" else "purust_from_code_point_i64_slice"
+        in boxUnbox renames valueEnums globalClassFields currentMod appTy String ("purust_core::" <> fnNm <> "(" <> sv <> ")")
+      Nothing ->
+        let Tuple aBind aRef = emitBorrowedVal "__fcp_arr" alive arrArg
+            call = "purust_core::purust_from_code_point_array(" <> aRef <> ")"
+            exprCode = if String.null aBind then call else "{ " <> aBind <> call <> " }"
+        in boxUnbox renames valueEnums globalClassFields currentMod appTy String exprCode
+    emitToCodePointArr sArg =
+      let exprCode = case stripCodegenWrappers sArg of
+            NeutralExpr (Lit (LitString s)) ->
+              let lit = rustStrLiteral s
+              in "purust_core::purust_str_to_code_point_array(" <> lit <> ", " <> lit <> ".is_ascii())"
+            _ -> case localVarName sArg of
+              Just nm | Set.member nm reuseContext.borrowedStrVars ->
+                let asc = fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars)
+                in "purust_core::purust_str_to_code_point_array(" <> nm <> ", " <> asc <> ")"
+              Just nm | Set.member nm reuseContext.stackStrVars ->
+                "purust_core::purust_str_to_code_point_array(" <> nm <> ".as_str(), " <> nm <> ".is_ascii())"
+              Just nm | isDirectPursStrLocal nm ->
+                "purust_core::purust_to_code_point_array(&" <> nm <> ")"
+              Just nm | isDirectValLocal nm ->
+                let vRef = borrowValueLocalExpr reuseContext nm
+                in "{ let __tcp_v = " <> vRef <> "; purust_core::purust_str_to_code_point_array(__tcp_v.unwrap_string_ref(), __tcp_v.str_is_ascii_fast()) }"
+              _ ->
+                "{ let __tcp_s: purust_core::PursString = " <> emitBoxed String alive sArg <> "; purust_core::purust_to_code_point_array(&__tcp_s) }"
+      in boxUnbox renames valueEnums globalClassFields currentMod appTy Any exprCode
   in case directCallName currentMod fn, argsArr of
     Just "Data_Enum_toCharCode", [ cArg ] ->
       let cCode = emitBoxed Char alive cArg
@@ -431,6 +489,21 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
         _ ->
           let sCode = emitBoxed String alive sArg
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("purust_core::str_cp_take_purs(" <> nCode <> ", " <> sCode <> ")"))
+    Just "Data_String_CodePoints_fromCodePointArray", [ arrArg ] ->
+      Just (emitFromCodePointArr arrArg)
+    Just "Data_String_CodePoints__fromCodePointArray", [ _, arrArg ] ->
+      Just (emitFromCodePointArr arrArg)
+    Just "Data_String_CodePoints_toCodePointArray", [ sArg ] ->
+      Just (emitToCodePointArr sArg)
+    Just "Data_String_CodePoints__toCodePointArray", [ _, _, sArg ] ->
+      Just (emitToCodePointArr sArg)
+    Just "Data_String_Common_joinWith", [ sepArg, arrArg ] ->
+      let sepInfo = emitBorrowedStrAscii "__jw_sep" (Set.union alive (freeVariables arrArg)) sepArg
+          arrAlive = if String.null sepInfo.bind then Set.union alive (freeVariables sepArg) else alive
+          Tuple arrBind arrRef = emitBorrowedVal "__jw_arr" arrAlive arrArg
+          call = "purust_core::purust_str_join_with_ascii(" <> sepInfo.ref <> ", " <> sepInfo.ascii <> ", " <> arrRef <> ")"
+          exprCode = if String.null sepInfo.bind && String.null arrBind then call else "{ " <> sepInfo.bind <> arrBind <> call <> " }"
+      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String exprCode)
     Just "Data_String_Common_toLower", [ sArg ] ->
       let commonPrefix = if currentMod == "Data_String_Common" then "crate::" else "Purs_Data_String_Common::"
       in case localVarName sArg of

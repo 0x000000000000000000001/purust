@@ -360,25 +360,35 @@ tryEmitFusedSplitFold exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZe
                   actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound e
               in boxUnbox renames valueEnums globalClassFields currentMod expectedTy actualTy raw
             emitStrRef tag argAlive e = case stripCodegenWrappers e of
-              NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+              NeutralExpr (Lit (LitString s)) ->
+                let lit = rustStrLiteral s
+                in { bind: "", ref: lit, ascii: lit <> ".is_ascii()" }
               _ -> case localVarName e of
-                Just nm | Set.member nm reuseContext.borrowedStrVars -> Tuple "" nm
-                Just nm -> case map unwrapType (Map.lookup nm bound) of
-                  Just String -> Tuple "" (nm <> ".as_str()")
-                  Just Any -> Tuple "" (nm <> ".unwrap_string_ref()")
-                  _ -> Tuple ("let " <> tag <> " = " <> emitBoxed String argAlive e <> "; ") (tag <> ".as_str()")
-                Nothing ->
+                Just nm | Set.member nm reuseContext.borrowedStrVars ->
+                  { bind: "", ref: nm, ascii: fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+                Just nm | Set.member nm reuseContext.stackStrVars ->
+                  { bind: "", ref: nm <> ".as_str()", ascii: nm <> ".is_ascii()" }
+                Just nm | not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) ->
+                  case map unwrapType (Map.lookup nm bound) of
+                    Just String -> { bind: "", ref: nm <> ".as_str()", ascii: fromMaybe ("(" <> nm <> ").is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+                    Just Any -> { bind: "", ref: nm <> ".unwrap_string_ref()", ascii: fromMaybe ("(" <> nm <> ").str_is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars) }
+                    _ -> { bind: "let " <> tag <> " = " <> emitBoxed String argAlive e <> "; ", ref: tag <> ".as_str()", ascii: tag <> ".is_ascii_fast()" }
+                _ ->
                   let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound e
                   in if unwrapType ty == String then
-                       Tuple ("let " <> tag <> " = " <> emitBoxed String argAlive e <> "; ") (tag <> ".as_str()")
+                       { bind: "let " <> tag <> " = " <> emitBoxed String argAlive e <> "; ", ref: tag <> ".as_str()", ascii: tag <> ".is_ascii_fast()" }
                      else
-                       Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") (tag <> ".unwrap_string_ref()")
+                       { bind: "let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ", ref: tag <> ".unwrap_string_ref()", ascii: tag <> ".str_is_ascii_fast()" }
             bodyFvs = Set.delete info.elParam (Set.delete info.accParam (freeVariables info.stepBody))
             initFvs = Set.delete info.lenVarName (freeVariables info.initExpr)
             afterSepAlive = Set.union alive (Set.union (freeVariables info.text) (Set.union initFvs bodyFvs))
             afterTextAlive = Set.union alive (Set.union initFvs bodyFvs)
-            Tuple sepBind sepRef = emitStrRef "__sp_pat_s" afterSepAlive info.sep
-            Tuple textBind textRef = emitStrRef "__sp_txt_s" afterTextAlive info.text
+            sepInfo = emitStrRef "__sp_pat_s" afterSepAlive info.sep
+            textInfo = emitStrRef "__sp_txt_s" afterTextAlive info.text
+            sepBind = sepInfo.bind
+            sepRef = sepInfo.ref
+            textBind = textInfo.bind
+            textRef = textInfo.ref
             lenBind =
               if info.needsLen then
                 "    let mut " <> info.lenVarName <> ": i64 = if __sp_pat.is_empty() { if __sp_txt.is_empty() { 0 } else if __sp_txt_ascii { __sp_txt.len() as i64 } else { __sp_txt.chars().count() as i64 } } else if __sp_pat.len() == 1 { let __sp_b = __sp_pat.as_bytes()[0]; __sp_txt.as_bytes().iter().filter(|&&__b| __b == __sp_b).count() as i64 + 1 } else { __sp_txt.split(__sp_pat).count() as i64 };\n"
@@ -402,7 +412,7 @@ tryEmitFusedSplitFold exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZe
             bindAcc = if info.accParam /= "_" then "            let mut " <> info.accParam <> ": " <> accTyStr <> " = __fl_acc;\n" else "            drop(__fl_acc);\n"
             loopRes =
               "{\n    " <> sepBind <> textBind <>
-              "let __sp_pat: &str = " <> sepRef <> ";\n    let __sp_txt: &str = " <> textRef <> ";\n    let __sp_txt_ascii: bool = __sp_txt.is_ascii();\n" <>
+              "let __sp_pat: &str = " <> sepRef <> ";\n    let __sp_txt: &str = " <> textRef <> ";\n    let __sp_txt_ascii: bool = " <> textInfo.ascii <> ";\n" <>
               lenBind <>
               "    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
               "    if __sp_pat.is_empty() {\n" <>

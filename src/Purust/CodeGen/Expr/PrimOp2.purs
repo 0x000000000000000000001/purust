@@ -23,6 +23,7 @@ import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
+import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex, matchBceNoOverflowAdd)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
@@ -308,9 +309,12 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
         idxExprCode _ = idxExprCodeWith alive
     in case op of
       OpIntNum OpAdd ->
-        if hasInt32 && (isNative32 a || isNative32 b)
-        then "((" <> emitI32 aliveForA a <> ").wrapping_add(" <> emitI32 alive b <> ") as i64)"
-        else "(((" <> aStrInt unit <> ") as i32).wrapping_add((" <> bStrInt unit <> ") as i32) as i64)"
+        case reuseContext.sliceBce >>= \bce -> matchBceNoOverflowAdd int32s bce a b of
+          Just fastAdd -> fastAdd
+          Nothing ->
+            if hasInt32 && (isNative32 a || isNative32 b)
+            then "((" <> emitI32 aliveForA a <> ").wrapping_add(" <> emitI32 alive b <> ") as i64)"
+            else "(((" <> aStrInt unit <> ") as i32).wrapping_add((" <> bStrInt unit <> ") as i32) as i64)"
       OpIntNum OpSubtract ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_sub(" <> emitI32 alive b <> ") as i64)"
@@ -566,6 +570,15 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
       OpBooleanOr -> "(" <> aStrBool unit <> " || " <> bStrBool unit <> ")"
       OpArrayIndex ->
         let idxCode = idxExprCode unit
+            bceIdx nm = reuseContext.sliceBce >>= \bce -> emitBceUsizeIndex int32s bce nm b
+            sliceGet nm sv = case bceIdx nm of
+              Just "__BCE_STATIC__" -> "unsafe { *" <> sv <> ".get_unchecked((" <> idxCode <> ") as usize) }"
+              Just uExpr -> "unsafe { *" <> sv <> ".get_unchecked(" <> uExpr <> ") }"
+              Nothing -> sv <> "[(" <> idxCode <> ") as usize]"
+            sliceRef nm sv = case bceIdx nm of
+              Just "__BCE_STATIC__" -> "unsafe { " <> sv <> ".get_unchecked((" <> idxCode <> ") as usize) }"
+              Just uExpr -> "unsafe { " <> sv <> ".get_unchecked(" <> uExpr <> ") }"
+              Nothing -> "&" <> sv <> "[(" <> idxCode <> ") as usize]"
         in case viewSliceOf mbLoop a of
           Just view -> case view.elemVar of
             Just ev | localVarName b == Just ev.idxVar ->
@@ -587,19 +600,21 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 _ -> view.arg <> "[" <> idxUsize <> "].clone()"
           Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
             Just (Tuple nm sliceVar) ->
-              if Set.member nm reuseContext.int32SliceVars then "(" <> sliceVar <> "[(" <> idxCode <> ") as usize] as i64)"
-              else sliceVar <> "[(" <> idxCode <> ") as usize]"
-            Nothing -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.numArraySliceVars of
-              Just sliceVar -> sliceVar <> "[(" <> idxCode <> ") as usize]"
-              Nothing -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.f32ArraySliceVars of
-                Just sliceVar -> sliceVar <> "[(" <> idxCode <> ") as usize]"
-                Nothing -> case Tuple (localVarName a >>= flip Map.lookup reuseContext.flatRecSliceVars) (localVarName a >>= flip Map.lookup reuseContext.boxedArraySliceVars) of
-                  Tuple (Just fr) _ -> "purust_core::" <> fr.structName <> "::into_value(" <> fr.sliceVar <> "[(" <> idxCode <> ") as usize].clone())"
-                  Tuple Nothing (Just sliceVar) -> case unwrapType aTy of
-                    Array Int -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
-                    Array Number -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
-                    Array elT | isFloat32Type elT -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
-                    _ -> sliceVar <> "[(" <> idxCode <> ") as usize].clone()"
+              if Set.member nm reuseContext.int32SliceVars then "(" <> sliceGet nm sliceVar <> " as i64)"
+              else sliceGet nm sliceVar
+            Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.numArraySliceVars) of
+              Just (Tuple nm sliceVar) -> sliceGet nm sliceVar
+              Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.f32ArraySliceVars) of
+                Just (Tuple nm sliceVar) -> sliceGet nm sliceVar
+                Nothing -> case Tuple (localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatRecSliceVars)) (localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.boxedArraySliceVars)) of
+                  Tuple (Just (Tuple nm fr)) _ -> "purust_core::" <> fr.structName <> "::into_value((" <> sliceRef nm fr.sliceVar <> ").clone())"
+                  Tuple Nothing (Just (Tuple nm sliceVar)) ->
+                    let elRef = sliceRef nm sliceVar
+                    in case unwrapType aTy of
+                      Array Int -> "match " <> elRef <> " { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
+                      Array Number -> "match " <> elRef <> " { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
+                      Array elT | isFloat32Type elT -> "match " <> elRef <> " { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
+                      _ -> "(" <> elRef <> ").clone()"
                   Tuple Nothing Nothing -> case localVarName a >>= flip Map.lookup reuseContext.borrowedFrozenSTArrs of
                     Just fz ->
                       let idxUsize = "(" <> idxCode <> ") as usize"

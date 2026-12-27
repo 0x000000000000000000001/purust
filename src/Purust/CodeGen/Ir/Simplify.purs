@@ -96,16 +96,24 @@ hoistLoopAsciiStrs currentMod reuseContext loopBound varyingVars rootBody =
             _ -> Array.foldl (\acc ch -> merge acc (collect ch)) { strs: Set.empty, shadowed: Set.empty } (exprChildren e)
       in merge fromOpt childRes
     info = collect rootBody
+    isDirectPursStr nm =
+      not (Set.member nm reuseContext.borrowedStrVars)
+        && not (Set.member nm reuseContext.stackStrVars)
+        && not (Map.member nm reuseContext.packedStr7Vars)
+        && not (Set.member nm reuseContext.stackStrAccParams)
+        && not (Map.member nm reuseContext.unboxedVars)
+        && map unwrapType (Map.lookup nm loopBound) == Just String
     eligible = Array.filter (\nm ->
       not (Set.member nm varyingVars)
         && not (Set.member nm info.shadowed)
         && not (Map.member nm reuseContext.knownAsciiStrVars)
-        && (Set.member nm reuseContext.borrowedStrVars || map unwrapType (Map.lookup nm loopBound) == Just String)
+        && (Set.member nm reuseContext.borrowedStrVars || Set.member nm reuseContext.stackStrVars || isDirectPursStr nm)
     ) (Array.fromFoldable info.strs)
   in if Array.null eligible then { decls: "", reuse: reuseContext }
      else
        let entries = map (\nm -> Tuple nm ("__purust_ascii_" <> nm)) eligible
-           decls = String.joinWith "" (map (\(Tuple nm av) -> "let " <> av <> ": bool = (" <> nm <> ").is_ascii();\n        ") entries)
+           asciiCall nm = if isDirectPursStr nm then ".is_ascii_fast()" else ".is_ascii()"
+           decls = String.joinWith "" (map (\(Tuple nm av) -> "let " <> av <> ": bool = (" <> nm <> ")" <> asciiCall nm <> ";\n        ") entries)
        in { decls, reuse: reuseContext { knownAsciiStrVars = Map.union (Map.fromFoldable entries) reuseContext.knownAsciiStrVars } }
 
 expandLocalFnCaptures

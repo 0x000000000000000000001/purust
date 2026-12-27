@@ -26,7 +26,7 @@ import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedStrArg)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, inlineLeadingJoins, localVarName, sanitizeIdent, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, inlineLeadingJoins, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ActiveArenaSpec, ArenaAdtSpec, EmitExprFn, LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.ArenaRegion.Analysis (findRegionCandidate, isArenaValueExpr, isRcInExpr, unboxedRetRustTypeInArena)
@@ -419,9 +419,13 @@ tryEmitArenaTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, r
               else
                 let prepared = Array.mapWithIndex (\i cArg ->
                       if Array.elem i sp.asciiIdxs then
-                        case Array.index argsArray i >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-                          Just av -> { pre: "", arg: cArg, asc: Just (Tuple i av) }
-                          Nothing ->
+                        case Array.index argsArray i >>= localVarName of
+                          Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> { pre: "", arg: cArg, asc: Just (Tuple i av) }
+                          Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
+                            { pre: "", arg: cArg, asc: Just (Tuple i ("(" <> nm <> ").is_ascii_fast()")) }
+                          Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
+                            { pre: "", arg: cArg, asc: Just (Tuple i ("(" <> nm <> ").str_is_ascii_fast()")) }
+                          _ ->
                             let tmp = "__purust_ar_as_" <> show i
                             in { pre: "let " <> tmp <> ": &str = " <> cArg <> "; ", arg: tmp, asc: Just (Tuple i (tmp <> ".is_ascii()")) }
                       else { pre: "", arg: cArg, asc: Nothing }

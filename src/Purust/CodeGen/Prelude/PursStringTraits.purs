@@ -122,7 +122,7 @@ pursStringTraitsSource =
   "        raw[15] = (bytes.len() as u8) | 0x40;\n" <>
   "        return PursString { raw, _marker: std::marker::PhantomData };\n" <>
   "    }\n" <>
-  "    PursString::from_std_string(purust_ascii_to_lower(s))\n" <>
+  "    PursString::from_ascii_owned(purust_ascii_to_lower(s))\n" <>
   "}\n" <>
   "#[inline]\n" <>
   "pub fn purust_ascii_to_upper_purs(s: &str) -> PursString {\n" <>
@@ -133,5 +133,5 @@ pursStringTraitsSource =
   "        raw[15] = (bytes.len() as u8) | 0x40;\n" <>
   "        return PursString { raw, _marker: std::marker::PhantomData };\n" <>
   "    }\n" <>
-  "    PursString::from_std_string(purust_ascii_to_upper(s))\n" <>
+  "    PursString::from_ascii_owned(purust_ascii_to_upper(s))\n" <>
   "}\n\n"

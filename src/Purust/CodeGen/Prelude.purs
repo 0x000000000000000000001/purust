@@ -20,6 +20,7 @@ import Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource)
 import Purust.CodeGen.Prelude.Parallel (parallelRuntimeSource)
 import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
 import Purust.CodeGen.Prelude.PursString (pursStringRuntimeSource)
+import Purust.CodeGen.Prelude.StringCodePoints (stringCodePointsRuntimeSource)
 import Purust.CodeGen.Prelude.Records (RecordNames, emitRecordSectionsFiltered)
 import Purust.CodeGen.Prelude.Records (RecordNames) as RecordsReExport
 import Purust.CodeGen.Prelude.FastExn (fastExnAndTailSource)
@@ -416,6 +417,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   arenaRuntimeSource <>
   arrayAndShowRuntimeSource <>
   reprItemsSource <>
+  stringCodePointsRuntimeSource <>
   thunkAndRecordASource <>
   recordStructs <>
   "\n\n" <>

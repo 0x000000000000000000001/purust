@@ -31,6 +31,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, maybe)
 import Purust.CodeGen.Types (ActiveArenaSpec, CountedAffineIdx(..), ReuseContext)
+import Purust.CodeGen.Loop.SliceBceAnalysis (shadowSliceBce)
 import Purust.CodeGen.TypeRepr (stripCodegenWrappers, freeVariables, localIdentOf, sanitizeIdent)
 
 -- | Evaluate lazy `Maybe` producers in order, returning the first `Just` without
@@ -94,6 +95,7 @@ clearNestedFnLocals ctx = (clearBranchTargets ctx)
   , flatRecSliceVars = Map.empty
   , adtArraySliceVars = Map.empty
   , countedLoopBounds = Nothing
+  , sliceBce = Nothing
   , localInt32Vars = Set.empty
   , smallMulIntVars = Set.empty
   , smallMulMaybeIntVars = Set.empty
@@ -175,6 +177,7 @@ shadowReuseVars names ctx =
           || Map.member s r.flatRecSliceVars
           || Map.member s r.adtArraySliceVars
           || isJust r.countedLoopBounds
+          || isJust r.sliceBce
           || Map.member s r.downcastAdtVars
           || Map.member s r.downcastMaybeAdtVars
           || not (Map.isEmpty r.hoistedCtorFields)
@@ -255,6 +258,7 @@ shadowReuseVars names ctx =
                         AffColMajor x -> x.strideVar /= s && x.colVar /= s
                       ) (Map.delete s clb.affineAliases)
                   in Just (clb { invariantIntVars = Set.delete s clb.invariantIntVars, idxAliases = Map.filter (\co -> co.base /= Just s) (Map.delete s clb.idxAliases), affineAliases = affClean, boundedRoVars = Set.delete s clb.boundedRoVars, boundedRoIdxAliases = Map.filter (\br -> br.base /= Just s && br.local /= s) (Map.delete s clb.boundedRoIdxAliases), provenSTRoSlices = Map.filterWithKey (\(Tuple arrNm mbBase) _ -> arrNm /= s && mbBase /= Just s) clb.provenSTRoSlices, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= s && bv /= s) clb.guardedInvIntReads })
+            , sliceBce = r.sliceBce >>= shadowSliceBce s
             , downcastAdtVars = Map.delete s r.downcastAdtVars
             , downcastMaybeAdtVars = Map.delete s r.downcastMaybeAdtVars
             , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= s) r.hoistedCtorFields
@@ -289,6 +293,7 @@ shadowReuseVars names ctx =
 hasOutlineBlockingContext :: ReuseContext -> Boolean
 hasOutlineBlockingContext r =
   isJust r.countedLoopBounds
+    || isJust r.sliceBce
     || isJust r.inPlaceCompact
     || isJust r.suffixCopySpec
     || isJust r.fusedInlineStr
@@ -508,6 +513,7 @@ emptyReuseContext =
   , adtArraySliceVars: Map.empty
   , plainScalarAdts: Set.empty
   , countedLoopBounds: Nothing
+  , sliceBce: Nothing
   , downcastAdtVars: Map.empty
   , downcastMaybeAdtVars: Map.empty
   , hoistedCtorFields: Map.empty

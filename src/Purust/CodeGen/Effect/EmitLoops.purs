@@ -27,6 +27,7 @@ import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, e
 import Purust.CodeGen.Ir.Analysis (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, resolveCountedOffsetWith, stripEffectLambda)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, wrapHoistedLoopArraySlices, wrapHoistedLoopArraySlicesMulti)
 import Purust.CodeGen.Loop.Analysis (analyzeClosedLoopCellWithSelf, analyzeClosedLoopCellWithSelfMany, analyzeScalarTailRecRecord, wrapClosedLoopCell, wrapClosedLoopCellMany)
+import Purust.CodeGen.Loop.SliceBceEffectEmit (tryWrapForSliceBce, tryWrapWhileSliceBce)
 import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect)
 
 emitInlineRefModify ::
@@ -339,7 +340,12 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                                              <> "        for __purust_for_i in __purust_for_lo..__purust_for_hi {\n" <> bindIdx <> stepStmt <> chk <> "        }\n"
                                              <> "    }\n    crate::Value::Unit"
                                        in Just fastLoop
-                          in fromMaybe plainLoop mbProvenFor
+                          in let baseFor = fromMaybe plainLoop mbProvenFor
+                                 emitPlainFor fCtx =
+                                   let fStep = "        (" <> execEff fCtx loopBound loopAlive innerReal <> ").drop_fast();\n"
+                                   in "for __purust_for_i in __purust_for_lo..__purust_for_hi {\n" <> bindIdx <> fStep <> chk <> "    }\n    crate::Value::Unit"
+                             in if isClosed || isEff || isJust mbProvenFor then baseFor
+                                else fromMaybe baseFor (tryWrapForSliceBce currentMod r loopBound idxName innerReal emitPlainFor baseFor)
                     in if isClosed || not hasCell then
                          wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields ctx loopBound loopParams innerReal emitCore
                        else emitCore ctx
@@ -376,7 +382,11 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
               let condExpr = case mbDirectBoolCond of
                     Just b -> b
                     Nothing -> "(" <> execEff r bound loopAlive condReal <> ").unwrap_bool()"
-              in "{\n    while " <> condExpr <> " {\n        " <> bodyStmt <> "\n    }\n    crate::Value::Unit\n}"
+                  plainWhile = "{\n    while " <> condExpr <> " {\n        " <> bodyStmt <> "\n    }\n    crate::Value::Unit\n}"
+                  emitBodyFor bCtx = case emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity bCtx aritiesMap globalClassFields bound loopAlive bodyReal of
+                    Just s -> s <> ";"
+                    Nothing -> "(" <> execEff bCtx bound loopAlive bodyReal <> ").drop_fast();"
+              in fromMaybe plainWhile (tryWrapWhileSliceBce { emitExpr, renames, valueEnums, currentMod, allZeroArity, r, aritiesMap, globalClassFields, bound, loopAlive, condReal, bodyReal, emitBodyStmt: emitBodyFor, fallbackWhile: plainWhile })
       in if isEff then
            wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseContext bound Set.empty [ condReal, bodyReal ] emitWhileCore
          else

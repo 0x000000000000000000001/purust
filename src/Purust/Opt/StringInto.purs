@@ -22,7 +22,7 @@ import Purust.CodeGen.Array.EmitSort (emitArraySort)
 import Purust.CodeGen.Expr.AppBorrowArgs (tryEmitStringIntoCall)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr)
-import Purust.CodeGen.ReuseContextOps (shadowReuseVars)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal, shadowReuseVars)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, FusedOptCall(..), ReuseContext, StringIntoSpec)
 import Purust.DataLayout (ValueEnums)
@@ -52,6 +52,7 @@ computeStringIntoFns modNameStr aritiesMap strBorrowFns adtBorrowFns sborrowAsci
           Just (JoinWithMapArray _) -> true
           _ -> case directCallName modNameStr fn of
             Just "Data_String_Common_joinWith" -> true
+            Just "Data_String_CodePoints_fromCodePointArray" -> true
             Just "Data_Show_showIntImpl" -> true
             Just "Data_Show_showNumberImpl" -> true
             Just "Data_Show_showCharImpl" -> true
@@ -312,7 +313,16 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                   in Just (boxTo pTy curReuse curBound aAlive a)
               ) asArr
               capArgs = lr.capNames
-              capAsciiArgs = map (\c -> fromMaybe (c <> ".is_ascii()") (Map.lookup c curReuse.knownAsciiStrVars)) lr.capAsciiVars
+              fastCapAsc c = case Map.lookup c curReuse.knownAsciiStrVars of
+                Just av -> av
+                Nothing ->
+                  if Set.member c curReuse.borrowedStrVars || Set.member c curReuse.stackStrVars then c <> ".is_ascii()"
+                  else if not (Map.member c curReuse.unboxedVars) && not (Map.member c curReuse.packedStr7Vars) && not (Set.member c curReuse.stackStrAccParams) && map unwrapType (Map.lookup c curBound) == Just String then
+                    "(" <> c <> ").is_ascii_fast()"
+                  else if not (Map.member c curReuse.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup c curBound) == Just "crate::UnknownType" then
+                    "(" <> c <> ").str_is_ascii_fast()"
+                  else c <> ".is_ascii()"
+              capAsciiArgs = map fastCapAsc lr.capAsciiVars
               callStmt = lr.fnName <> "(" <> String.joinWith ", " (capArgs <> nonAccArgs <> capAsciiArgs <> [ "&mut *__purust_out" ]) <> ");"
           in "{\n" <> initCode <> "\n" <> callStmt <> "\n}"
         _ -> case arrayIntrinsicCall currentMod false fn asArr of
@@ -352,6 +362,27 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                     "purust_core::purust_show_string_into(&mut *__purust_out, " <> nm <> ".as_str());"
                   _ ->
                     "{ let __si_ps: purust_core::PursString = " <> boxTo String curReuse curBound curAlive a <> "; purust_core::purust_show_string_into(&mut *__purust_out, __si_ps.as_str()); }"
+                Just "Data_String_Common_joinWith", [ sepE, arrE ] ->
+                  let sepAlive = Set.union curAlive (freeVariables arrE)
+                      Tuple sepBind sepRef = case stripCodegenWrappers sepE of
+                        NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+                        _ -> case localVarName sepE of
+                          Just nm | Set.member nm curReuse.borrowedStrVars -> Tuple "" nm
+                          Just nm | Set.member nm curReuse.stackStrVars -> Tuple "" (nm <> ".as_str()")
+                          Just nm | not (Map.member nm curReuse.unboxedVars) && not (Map.member nm curReuse.packedStr7Vars) && not (Set.member nm curReuse.stackStrAccParams) && map unwrapType (Map.lookup nm curBound) == Just String -> Tuple "" (nm <> ".as_str()")
+                          _ -> Tuple ("let __si_sep: purust_core::PursString = " <> boxTo String curReuse curBound sepAlive sepE <> "; ") "__si_sep.as_str()"
+                      arrAlive = if String.null sepBind then Set.union curAlive (freeVariables sepE) else curAlive
+                      Tuple arrBind arrRef = case localVarName arrE of
+                        Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
+                          Tuple "" (borrowValueLocalExpr curReuse nm)
+                        _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound arrAlive arrE <> "; ") "&__si_arr"
+                  in "{ " <> sepBind <> arrBind <> "purust_core::purust_str_join_with_into(&mut *__purust_out, " <> sepRef <> ", " <> arrRef <> "); }"
+                Just "Data_String_CodePoints_fromCodePointArray", [ arrE ] ->
+                  let Tuple arrBind arrRef = case localVarName arrE of
+                        Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
+                          Tuple "" (borrowValueLocalExpr curReuse nm)
+                        _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive arrE <> "; ") "&__si_arr"
+                  in "{ " <> arrBind <> "purust_core::purust_from_code_point_array_into(&mut *__purust_out, " <> arrRef <> "); }"
                 _, _ ->
                   let sCode = boxTo String curReuse curBound curAlive expr
                   in "{ let __si_s: purust_core::PursString = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"

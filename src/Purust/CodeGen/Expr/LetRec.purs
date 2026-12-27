@@ -32,6 +32,7 @@ import Purust.CodeGen.List.Analysis (analyzeLazyStackListBranch, analyzeStackLis
 import Purust.CodeGen.List.Emit (emitTrmcListFilter)
 import Purust.CodeGen.List.FilterAnalysis (analyzeTrmcListFilter)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, extractLetRecAbs)
+import Purust.CodeGen.Loop.SliceBceEmit (tryWrapTcoSliceBce)
 import Purust.CodeGen.Map.Analysis (analyzeLinearLoopMap, emitLinearLoopMapInit, extractInOrderMapFoldLetRec)
 import Purust.CodeGen.Map.RoAnalysis (analyzeRoDenseIntMaps)
 import Purust.CodeGen.ReuseContextOps (clearNestedFnLocals, firstLazyOr)
@@ -143,10 +144,7 @@ tryEmitInlineEffectLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAr
                   loopLabel = "'__purust_etco_" <> nSan
                   loopCtx = { name: nSan, params: dedupedParams, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty }
                   loopReuse = (shadowReuseVars dedupedParams reuseContext)
-                    { tcoLoopLabel = Just loopLabel
-                    , countedLoopBounds = Nothing
-                    , altFailJoin = Nothing
-                    }
+                    { tcoLoopLabel = Just loopLabel, countedLoopBounds = Nothing, sliceBce = Nothing, altFailJoin = Nothing }
                   loopAlive = Set.union alive outerRhsFvs
                   bodyCode = emitExpr renames valueEnums currentMod allZeroArity loopReuse (Just loopCtx) aritiesMap globalClassFields innerBound loopAlive true info.rhsBody
                 in Just ("{\n" <> String.joinWith "" initTemps <> String.joinWith "" paramBinds <> "    " <> loopLabel <> ": loop {\n        break " <> bodyCode <> ";\n    }\n}")
@@ -608,7 +606,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
                          thenBody = if lazyBr.popInThen then stackListPopCode <> emitArm r lazyBr.thenArm else emitArm lazyR lazyBr.thenArm
                          elseBody = if lazyBr.popInThen then emitArm lazyR lazyBr.elseArm else stackListPopCode <> emitArm r lazyBr.elseArm
                      in loopHeadFor (thenBody <> elseBody) <> "break if " <> condCode <> " {\n            " <> thenBody <> "\n        } else {\n            " <> elseBody <> "\n        };\n        }")
-              _ -> asciiHoist.decls <> wrapSl (\r -> let raw = renderLoopBodyWith r curLCtx in loopHeadFor raw <> stackListPopCode <> "break " <> raw <> ";\n        }")
+              _ -> asciiHoist.decls <> wrapSl (\r -> let raw = renderLoopBodyWith r curLCtx in let fb = loopHeadFor raw <> stackListPopCode <> "break " <> raw <> ";\n        }" in if stackListPopCode == "" && isNothing mbAlwaysOkCtor && isNothing arenaWorkerInfo then fromMaybe fb (tryWrapTcoSliceBce { emitExpr, renames, valueEnums, currentMod, allZeroArity, curReuse: r, lCtx: curLCtx, aritiesMap, globalClassFields, loopBound: innerBound, loopLive: loopBodyAlive, loopName: nSan, params: dedupedParams, varyingVars: loopVarying, retType: refinedRetType, mbUnboxedRet: localUnboxedRet, body: innerExpr, fallbackLoopCode: fb }) else fb)
           b64 = emitWithInPlace lCtx
           b32Raw = if Array.null i32Names then "" else emitWithInPlace (map (\l -> l { int32Vars = i32Set }) lCtx)
           stridedI32Mb =

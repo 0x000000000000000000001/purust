@@ -549,7 +549,7 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
                 Nothing -> case spec.strBorrow of
                   Just sIdxs | Set.member 0 sIdxs ->
                     if Array.null spec.asciiIdxs then fNm <> "__into((" <> refSrc <> ").unwrap_string_ref(), " <> outMut <> ");"
-                    else "{ let __si_s = (" <> refSrc <> ").unwrap_string_ref(); " <> fNm <> "__into(__si_s, __si_s.is_ascii(), " <> outMut <> "); }"
+                    else "{ let __si_s = (" <> refSrc <> ").unwrap_string_ref(); " <> fNm <> "__into(__si_s, (" <> refSrc <> ").str_is_ascii_fast(), " <> outMut <> "); }"
                   _ -> fNm <> "__into(" <> boxUnbox renames valueEnums globalClassFields currentMod argTy Any ownSrc <> ", " <> outMut <> ");"
         in case mbSplitSrc, spec.strBorrow of
           Just sp, Just sIdxs | Set.member 0 sIdxs ->

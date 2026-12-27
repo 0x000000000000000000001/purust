@@ -40,6 +40,7 @@ import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTr
 import Purust.CodeGen.List.Analysis (matchTwoListPopLet)
 import Purust.CodeGen.List.Emit (emitListCallWithTransforms)
 import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, extractFusedRegexMatchFirstBranch)
+import Purust.CodeGen.Loop.SliceBceAnalysis (resolveBceIndex, resolveStaticRangeWith)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall)
 import Purust.CodeGen.Map.Analysis (matchFlatMapLet)
 import Purust.CodeGen.Map.Emit (emitFlatMapProducer, emitScalarizedFoldRecordLet)
@@ -206,6 +207,8 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveBoundedRoIdx clb chainValue)
             , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
+            , isNothing (reuseContext.sliceBce >>= \bce -> resolveBceIndex bce chainValue)
+            , isNothing (reuseContext.sliceBce >>= \bce -> resolveStaticRangeWith bce.staticRangeVars chainValue)
             , not (isDeadPureNullary chainValue && not (exprMentionsVar cName chainBody))
             , not (isDirectAbsVal chainValue)
             , not (not reuseContext.devMode && (isPureConstDictRecord chainValue || isKnownPreludeDict currentMod chainValue))
@@ -497,7 +500,7 @@ tryEmitTwoListPopLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
 tryEmitAltJoinTco :: ExprCtx -> String -> Level -> Map.Map String ExprType -> Maybe LoopContext -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitAltJoinTco { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name lvl newBound newMbLoop val body = do
   guard (not inEffectBlock)
-  guard (isNothing reuseContext.altFailJoin && isNothing reuseContext.activeScopedEnv && isNothing reuseContext.countedLoopBounds && isNothing reuseContext.targetArrayPush && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.scalarizedRecExitVars)
+  guard (isNothing reuseContext.altFailJoin && isNothing reuseContext.activeScopedEnv && isNothing reuseContext.countedLoopBounds && isNothing reuseContext.sliceBce && isNothing reuseContext.targetArrayPush && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.scalarizedRecExitVars)
   loop <- newMbLoop
   guard loop.tco
   aj <- matchAltJoinBody currentMod name body

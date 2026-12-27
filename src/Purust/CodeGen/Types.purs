@@ -16,6 +16,9 @@ module Purust.CodeGen.Types
   , CountedOffset
   , CountedAffineIdx(..)
   , CountedLoopBounds
+  , SliceBceInvBase(..)
+  , SliceBceIdx
+  , SliceBceContext
   , DirectEffFnInfo
   , AltFailJoin
   , HeadPeelListFn
@@ -239,6 +242,29 @@ type CountedLoopBounds =
   , boundedRoIdxAliases :: Map String { base :: Maybe String, local :: String }
   }
 
+data SliceBceInvBase
+  = BceInvVar String
+  | BceInvDiff String String
+  | BceInvSum String String
+  | BceInvNeg String
+
+derive instance eqSliceBceInvBase :: Eq SliceBceInvBase
+derive instance ordSliceBceInvBase :: Ord SliceBceInvBase
+
+type SliceBceIdx = { iv :: String, scale :: Int, base :: Maybe SliceBceInvBase, off :: Int }
+
+type SliceBceContext =
+  { idxVar :: String
+  , coVars :: Set String
+  , invVars :: Set String
+  , nonOverflowVars :: Set String
+  , maxSafeStep :: Int
+  , aliases :: Map String SliceBceIdx
+  , staticRangeVars :: Map String { lo :: Int, hi :: Int }
+  , provenAffine :: Map (Tuple String (Tuple (Tuple String Int) (Maybe SliceBceInvBase))) { minOff :: Int, maxOff :: Int, baseVar :: Maybe String }
+  , provenStatic :: Map String Int
+  }
+
 type DirectEffFnInfo =
   { effName :: String
   , argTypes :: Array ExprType
@@ -362,6 +388,7 @@ type ReuseContext =
   , adtArraySliceVars :: Map String { sliceVar :: String, innerAdt :: String, isScalarAdt :: Boolean }
   , plainScalarAdts :: Set String
   , countedLoopBounds :: Maybe CountedLoopBounds
+  , sliceBce :: Maybe SliceBceContext
   , downcastAdtVars :: Map String { refVar :: String, innerAdt :: String }
   , downcastMaybeAdtVars :: Map String { refVar :: String, innerAdt :: String }
   , hoistedCtorFields :: Map String { baseVar :: String, varName :: String, fieldTy :: ExprType }

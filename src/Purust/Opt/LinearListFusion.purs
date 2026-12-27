@@ -567,7 +567,7 @@ tryEmitFusedHeadPeelFold emitExpr renames valueEnums currentMod allZeroArity reu
           guard (not (Set.member fnName (freeVariables stepExpr)) && not (Set.member listVar (freeVariables stepExpr)))
           -- Emit fused Rust code
           let
-            boxCtx = reuseContext { hoistedCtorFields = Map.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing }
+            boxCtx = reuseContext { hoistedCtorFields = Map.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, sliceBce = Nothing }
             emitVal expectedTy curBound curAlive ex =
               let r = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields curBound curAlive false ex
                   t = inferTypeExpr currentMod aritiesMap globalClassFields curBound ex

@@ -21,7 +21,7 @@ import Purust.CodeGen.TypeRepr (arrayIntrinsicCallWithArities, boxUnbox, boxUnbo
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, directUncurriedEffectCall, matchFusedOptCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
-import Purust.CodeGen.Expr.PrimEmit (emitBoxedFusedOptCall, emitForeignObjectIntrinsicCall, emitRecordIntrinsicCall, emitUnboxedFusedOptCall)
+import Purust.CodeGen.Expr.PrimEmit (emitBoxedFusedOptCall, emitForeignObjectIntrinsicCall, emitRecordIntrinsicCall, emitStringIntrinsicCall, emitUnboxedFusedOptCall)
 import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
 import Purust.CodeGen.Array.AutoGpuFusion (emitNativeStructArrayCall)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
@@ -69,6 +69,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
           Nothing -> if reuseContext.devMode then Nothing else emitNativeStructArrayCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args
         mbRecCode = emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args
         mbFoCode = emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args
+        mbStrCode = if reuseContext.devMode then Nothing else emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity (if reuseContext.targetCowStr then boxCtx { targetCowStr = true } else boxCtx) mbLoop aritiesMap globalClassFields bound alive appTy fn args
         mbOptCode = case matchFusedOptCall currentMod (NeutralExpr (UncurriedApp fn args)) of
           Just optCall | Map.member "Data_Maybe_Just" aritiesMap ->
             case reuseContext.targetUnboxedRet >>= \uk -> emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive uk optCall of
@@ -174,14 +175,15 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                        in Just { code: "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
                                 "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        _u.drop_fast();\n        " <>
                                 lInfo.fnName <> "(" <> String.joinWith ", " thunkCallArgs <> ")\n    })))\n}", alreadyUnboxed: false }
-    in case mbLocalDirectUa, (if isJust reuseContext.targetArrayPush then Nothing else emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args), mbArrCode, mbFoCode, mbRecCode, mbOptCode, directCallName currentMod fn of
-      Just ldRes, _, _, _, _, _, _ -> if ldRes.alreadyUnboxed then ldRes.code else wrapUa ldRes.code
-      Nothing, Just mapCode, _, _, _, _, _ -> wrapUa mapCode
-      Nothing, Nothing, Just arrCode, _, _, _, _ -> if uaArrDirectUnboxed then arrCode else wrapUa arrCode
-      Nothing, Nothing, Nothing, Just foCode, _, _, _ -> wrapUa foCode
-      Nothing, Nothing, Nothing, Nothing, Just recCode, _, _ -> wrapUa recCode
-      Nothing, Nothing, Nothing, Nothing, Nothing, Just optRes, _ -> if optRes.alreadyUnboxed then optRes.code else wrapUa optRes.code
-      Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Just fullName
+    in case mbLocalDirectUa, (if isJust reuseContext.targetArrayPush then Nothing else emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args), mbArrCode, mbFoCode, mbRecCode, mbStrCode, mbOptCode, directCallName currentMod fn of
+      Just ldRes, _, _, _, _, _, _, _ -> if ldRes.alreadyUnboxed then ldRes.code else wrapUa ldRes.code
+      Nothing, Just mapCode, _, _, _, _, _, _ -> wrapUa mapCode
+      Nothing, Nothing, Just arrCode, _, _, _, _, _ -> if uaArrDirectUnboxed then arrCode else wrapUa arrCode
+      Nothing, Nothing, Nothing, Just foCode, _, _, _, _ -> wrapUa foCode
+      Nothing, Nothing, Nothing, Nothing, Just recCode, _, _, _ -> wrapUa recCode
+      Nothing, Nothing, Nothing, Nothing, Nothing, Just strCode, _, _ -> wrapUa strCode
+      Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Just optRes, _ -> if optRes.alreadyUnboxed then optRes.code else wrapUa optRes.code
+      Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Just fullName
         | Just sig <- Map.lookup fullName reuseContext.uncurriedFns
         , Array.length args == Array.length sig.argTypes ->
             let argsFree = map freeVariables args
@@ -196,7 +198,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                 ) args
                 callCode = fullName <> "__purust_fn(" <> String.joinWith ", " argCodes <> ")"
             in wrapUa (boxUnbox renames valueEnums globalClassFields currentMod appTy sig.retType callCode)
-      Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, _ ->
+      Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, _ ->
         case localVarName fn >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unwrappedUncurriedVars) of
           Just (Tuple fnNm ufn) | Array.length args == Array.length ufn.argTypes ->
             let n = Array.length args

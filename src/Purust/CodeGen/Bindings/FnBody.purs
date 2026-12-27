@@ -32,6 +32,7 @@ import Purust.CodeGen.List.TrmcEmit (tryEmitTopTrmcSpine)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, wrapClosedLoopCellWithSelf)
 import Purust.CodeGen.Loop.ForkJoinRec (tryEmitForkJoinRec)
 import Purust.CodeGen.Loop.InvariantRecHoist (hoistInvariantRecordFields)
+import Purust.CodeGen.Loop.SliceBceEmit (tryWrapTcoSliceBce)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (clearBranchTargets, firstLazy, firstLazyOr)
@@ -350,6 +351,14 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     i64Code = renderTopBodyWith topLoopReuse effMbLoop
     i32Names = if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then selectInt32LoopVars modNameStr identName effParamPairs [] effTopBody else []
     wrapLoop normalCode = tcoLoopHead identName normalCode <> "\n            break " <> normalCode <> ";\n        }"
+    emitLoopWithBce curReuse lCtx =
+      let fb = wrapLoop (renderTopBodyWith curReuse lCtx)
+      in fromMaybe fb (tryWrapTcoSliceBce
+           { emitExpr, renames, valueEnums, currentMod: modNameStr, allZeroArity, curReuse, lCtx
+           , aritiesMap: effArities, globalClassFields, loopBound: effBound, loopLive: topInvLive
+           , loopName: identName, params: effDeduped, varyingVars: topVarying, retType, mbUnboxedRet
+           , body: effTopBody, fallbackLoopCode: fb
+           })
     wrapIntArrSlice emitCore = case topInvIntArrMb of
       Just ia ->
         let fastReuse32 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, int32SliceVars = Set.insert ia.param topLoopReuse.int32SliceVars }
@@ -415,7 +424,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || not (Array.null tcoUnboxedClosedRecParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)))
   in if Array.null i32Names then
     if hasTopWrapper then
-      Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> wrapLoop (renderTopBodyWith curReuse effMbLoop)))) true
+      Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> emitLoopWithBce curReuse effMbLoop))) true
     else if not (Array.null topNonRecIntSlices) || not (Array.null topNonRecBoxedSlices) || not (Array.null topNonRecFlatRecSlices) then
       Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\r1 -> wrapNonRecBoxedSlices topNonRecBoxedSlices r1 (\r2 -> wrapNonRecFlatRecSlices topNonRecFlatRecSlices r2 (\curReuse -> renderTopBodyWith curReuse effMbLoop)))) false
     else if Array.null ufnEntries then Tuple i64Code false
@@ -423,7 +432,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     else Tuple (ufnDecls <> i64Code) false
   else
     let i32Loop = Just { name: identName, params: effDeduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.fromFoldable i32Names }
-        emitBoth curReuse = wrapInt32LoopBodies i32Names (wrapLoop (renderTopBodyWith curReuse i32Loop)) (wrapLoop (renderTopBodyWith curReuse effMbLoop))
+        emitBoth curReuse = wrapInt32LoopBodies i32Names (emitLoopWithBce curReuse i32Loop) (emitLoopWithBce curReuse effMbLoop)
     in Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice emitBoth)) true
 
 emitUnextractedFnBody :: FnBodyInput -> Tuple String Boolean

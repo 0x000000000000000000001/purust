@@ -98,6 +98,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , sliceOnlyIntVars = Set.empty
       , adtArraySliceVars = Map.empty
       , countedLoopBounds = Nothing
+      , sliceBce = Nothing
       , localInt32Vars = Set.empty
       , lazySelfVars = Map.empty
       , smallMulIntVars = Set.empty
