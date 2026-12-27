@@ -178,17 +178,24 @@ emitMapAlterAndBulkCall emitExpr renames valueEnums currentMod allZeroArity reus
           rCode = emitBoxed mapTy (Set.union alive combFree) right
       in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_union_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
     MapIntersection { ord, keyKind, left, right } ->
-      let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
-          lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+      let lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
           rCode = emitBoxed mapTy alive right
-      in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_intersection_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
+      in case keyKind of
+        Just OrdString -> retMap ("{ " <> mapPrefix <> "__purust_map_intersection_str(" <> lCode <> ", " <> rCode <> ") }")
+        _ ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_intersection_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
     MapIntersectionWith { ord, keyKind, combine, left, right } ->
       let combFree = freeVariables combine
-          cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])
           comb = emitCombine combine (Set.unions [ alive, freeVariables left, freeVariables right ])
           lCode = emitBoxed mapTy (Set.unions [ alive, combFree, freeVariables right ]) left
           rCode = emitBoxed mapTy (Set.union alive combFree) right
-      in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_intersection_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
+      in case keyKind of
+        Just OrdString ->
+          retMap ("{ " <> comb.bind <> mapPrefix <> "__purust_map_intersection_with_str(" <> comb.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
+        _ ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])
+          in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_intersection_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
     MapUnsafeIntersectionWith { cmpFn, keyKind, combine, left, right } ->
       let combFree = freeVariables combine
           cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, combFree, freeVariables left, freeVariables right ])
@@ -197,10 +204,13 @@ emitMapAlterAndBulkCall emitExpr renames valueEnums currentMod allZeroArity reus
           rCode = emitBoxed mapTy (Set.union alive combFree) right
       in retMap ("{ " <> cmp.bind <> comb.bind <> mapPrefix <> "__purust_map_intersection_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
     MapDifference { ord, keyKind, left, right } ->
-      let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
-          lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+      let lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
           rCode = emitBoxed mapTy alive right
-      in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_difference_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
+      in case keyKind of
+        Just OrdString -> retMap ("{ " <> mapPrefix <> "__purust_map_difference_str(" <> lCode <> ", " <> rCode <> ") }")
+        _ ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_difference_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
     MapUnsafeDifference { cmpFn, keyKind, left, right } ->
       let cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, freeVariables left, freeVariables right ])
           lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left

@@ -6,7 +6,7 @@ module Purust.MapIntrinsics.CowMapStrOps
 cowMapStrOpsLines :: Array String
 cowMapStrOpsLines =
   [ "// Fast String-keyed Map operations with FlatStr7, FlatStr, and StrTree prefix-keyed CoW B-tree."
-  , "const __PURUST_FLAT_STR_MAX: usize = 32;"
+  , "const __PURUST_FLAT_STR_MAX: usize = 12;"
   , ""
   , "fn __purust_str_map_to_sorted_purs(m: &crate::Map) -> Vec<(purust_core::PursString, crate::UnknownType)> {"
   , "    let mut out = Vec::with_capacity(__purust_map_sz(m) as usize);"
@@ -569,7 +569,7 @@ cowMapStrOpsLines =
   , "    if (rs <= 16 || rs * 4 <= ls) && matches!(l.as_ref(), crate::Map::StrTree(_)) {"
   , "        let crate::Map::StrTree(t) = std::rc::Rc::make_mut(&mut l) else { unreachable!() };"
   , "        if let crate::Map::StrTree(rt) = r.as_ref() {"
-  , "            rt.visit_entries(&mut |rk, rv| { if t.get(rk.as_str()).is_none() { t.insert_purs_if_absent(rk, rv.clone()); } });"
+  , "            rt.visit_entries(&mut |rk, rv| { t.insert_purs_if_absent(rk, rv.clone()); });"
   , "        } else {"
   , "            __purust_map_visit_entries_str(r.as_ref(), &mut |rk, rv| { if t.get(rk.as_ref()).is_none() { t.insert_str(rk.as_ref(), rv.clone()); } });"
   , "        }"
