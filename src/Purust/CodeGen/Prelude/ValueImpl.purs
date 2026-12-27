@@ -307,6 +307,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => perceus_ptr::PerceusPtr::new(Vec::new()),\n" <>
   "            Value::Array(v) => v.clone(),\n" <>
+  "            Value::ByteArray(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
   "            Value::Int32Array(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
   "            Value::IntArray(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
   "            Value::NumberArray(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect()),\n" <>
@@ -317,7 +318,27 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
-  "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::Float32Array(_) | Value::NativeArray(_))\n" <>
+  "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::ByteArray(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::Float32Array(_) | Value::NativeArray(_))\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn byte_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<u8>>> {\n" <>
+  "        match self.resolve() { Value::ByteArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn byte_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<u8>>> {\n" <>
+  "        match self { Value::ByteArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn byte_array_slice_now(&self) -> Option<&[u8]> { match self { Value::EmptyArray => Some(&[]), Value::ByteArray(v) => Some(v.as_slice()), _ => None } }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int_slice_now(&self) -> Option<IntSlice<'_>> {\n" <>
+  "        match self {\n" <>
+  "            Value::EmptyArray => Some(IntSlice::Bytes(&[])),\n" <>
+  "            Value::ByteArray(v) => Some(IntSlice::Bytes(v.as_slice())),\n" <>
+  "            Value::Int32Array(v) => Some(IntSlice::I32(v.as_slice())),\n" <>
+  "            Value::IntArray(v) => Some(IntSlice::I64(v.as_slice())),\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int32_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i32>>> {\n" <>
@@ -346,6 +367,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => Some(perceus_ptr::PerceusPtr::new(Vec::new())),\n" <>
   "            Value::Array(v) => Some(v.clone()),\n" <>
+  "            Value::ByteArray(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
   "            Value::Int32Array(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
   "            Value::IntArray(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
   "            Value::NumberArray(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect())),\n" <>
@@ -361,6 +383,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self {\n" <>
   "            Value::EmptyArray => 0,\n" <>
   "            Value::Array(v) => v.len(),\n" <>
+  "            Value::ByteArray(v) => v.len(),\n" <>
   "            Value::Int32Array(v) => v.len(),\n" <>
   "            Value::IntArray(v) => v.len(),\n" <>
   "            Value::NumberArray(v) => v.len(),\n" <>
@@ -370,7 +393,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn array_len_slow(&self) -> usize {\n" <>
-  "        match self.resolve() { Value::EmptyArray => 0, Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::Float32Array(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
+  "        match self.resolve() { Value::EmptyArray => 0, Value::Array(v) => v.len(), Value::ByteArray(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::Float32Array(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn array_get(&self, index: usize) -> UnknownType {\n" <>
@@ -385,6 +408,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].clone(),\n" <>
+  "            Value::ByteArray(v) => Value::Int(v[index] as i64),\n" <>
   "            Value::Int32Array(v) => Value::Int(v[index] as i64),\n" <>
   "            Value::IntArray(v) => Value::Int(v[index]),\n" <>
   "            Value::NumberArray(v) => Value::Number(v[index]),\n" <>
@@ -409,6 +433,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).cloned(),\n" <>
+  "            Value::ByteArray(v) => v.get(idx).map(|&n| Value::Int(n as i64)),\n" <>
   "            Value::Int32Array(v) => v.get(idx).map(|&n| Value::Int(n as i64)),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| Value::Int(n)),\n" <>
   "            Value::NumberArray(v) => v.get(idx).map(|&n| Value::Number(n)),\n" <>
@@ -433,6 +458,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).map(std::borrow::Cow::Borrowed),\n" <>
+  "            Value::ByteArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n as i64))),\n" <>
   "            Value::Int32Array(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n as i64))),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n))),\n" <>
   "            Value::NumberArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Number(n))),\n" <>
@@ -483,6 +509,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline]\n" <>
   "    pub fn array_get_int(&self, index: usize) -> i64 {\n" <>
   "        match self {\n" <>
+  "            Value::ByteArray(v) => if let Some(&x) = v.get(index) { return x as i64; },\n" <>
   "            Value::IntArray(v) => if let Some(&x) = v.get(index) { return x; },\n" <>
   "            Value::Int32Array(v) => if let Some(&x) = v.get(index) { return x as i64; },\n" <>
   "            _ => {}\n" <>
@@ -495,6 +522,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => if let Value::Int(x) = &v[index] { *x } else { panic!(\"Expected Int element\"); },\n" <>
+  "            Value::ByteArray(v) => v[index] as i64,\n" <>
   "            Value::Int32Array(v) => v[index] as i64,\n" <>
   "            Value::IntArray(v) => v[index],\n" <>
   "            Value::NumberArray(v) => v[index] as i64,\n" <>
@@ -518,6 +546,7 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::Array(v) => v[index].unwrap_number(),\n" <>
   "            Value::NumberArray(v) => v[index],\n" <>
   "            Value::Float32Array(v) => v[index] as f64,\n" <>
+  "            Value::ByteArray(v) => v[index] as f64,\n" <>
   "            Value::Int32Array(v) => v[index] as f64,\n" <>
   "            Value::IntArray(v) => v[index] as f64,\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index).unwrap_number(),\n" <>
@@ -534,7 +563,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn array_get_float32_slow(&self, index: usize) -> f32 {\n" <>
-  "        match self.resolve() { Value::EmptyArray => panic!(\"Array index out of bounds\"), Value::Float32Array(v) => v[index], Value::Array(v) => v[index].unwrap_float32(), Value::NumberArray(v) => v[index] as f32, Value::NativeArray(v) => native_array_item(v, index).unwrap_float32(), _ => panic!(\"Expected Array\") }\n" <>
+  "        match self.resolve() { Value::EmptyArray => panic!(\"Array index out of bounds\"), Value::Float32Array(v) => v[index], Value::Array(v) => v[index].unwrap_float32(), Value::NumberArray(v) => v[index] as f32, Value::ByteArray(v) => v[index] as f32, Value::Int32Array(v) => v[index] as f32, Value::NativeArray(v) => native_array_item(v, index).unwrap_float32(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
   funcUnwraps <>
   "    #[inline(always)]\n" <>

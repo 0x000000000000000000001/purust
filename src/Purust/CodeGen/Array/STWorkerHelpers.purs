@@ -30,7 +30,7 @@ import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
-import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, effectResultType, extractPartialPeekCall, extractPeekImplCall, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
 import Purust.CodeGen.Effect.RefBorrowEmit (refElemType)
@@ -72,19 +72,20 @@ wrapSTWorkerLockBlock typedLayouts renames valueEnums globalClassFields currentM
           map (\j -> "!std::ptr::eq(__st_c_" <> show i <> ", __st_c_" <> show j <> ")") (Array.range (i + 1) (n - 1))
         ) (Array.range 0 (n - 2))
       guardDecls = String.joinWith "" (Array.mapWithIndex (\i a ->
-        let mutKw = if a.readOnly then "" else "mut "
-            initEmpty = if a.readOnly then "" else
-              "        if matches!(*__st_g_" <> show i <> ", " <> arrStPrefix <> "PurustSTBuf::Empty) {\n" <>
-              "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(purust_core::PurustVecLike::purust_new_vec());\n" <>
-              "        }\n"
-        in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n" <> initEmpty
+        let mutKw = if a.readOnly && a.elemKind /= STArrInt then "" else "mut "
+        in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n"
       ) arrSpecs)
       optExprs = Array.mapWithIndex (\i a ->
-        let variant = arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind
-        in if a.readOnly then
-             "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(__rc)), _ => std::option::Option::None }"
-           else
-             "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(__rc)), _ => std::option::Option::None }"
+        let g = "(*__st_g_" <> show i <> ")"
+        in case a.readOnly, a.elemKind of
+          true, STArrInt -> g <> ".ensure_slice_int32s()"
+          true, STArrNumber -> g <> ".as_slice_numbers()"
+          true, STArrBool -> g <> ".as_slice_bools()"
+          true, _ -> g <> ".as_slice_boxed()"
+          false, STArrInt -> g <> ".ensure_mut_int32s()"
+          false, STArrNumber -> g <> ".ensure_mut_numbers()"
+          false, STArrBool -> g <> ".ensure_mut_bools()"
+          false, _ -> g <> ".ensure_mut_boxed()"
       ) arrSpecs
       patBinds = map (\a -> "std::option::Option::Some(__purust_starr_vec_" <> a.varName <> ")") arrSpecs
       patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"

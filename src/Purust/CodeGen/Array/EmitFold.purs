@@ -686,9 +686,30 @@ emitFoldFallback fc mkIntIter =
                    , gpuMinMb: map _.minLen gpuMb
                    }
               Nothing -> { armI32: int32IterFinal, armI64: intIterFinal, armNa: "", gpuMinMb: Nothing }
+            byteIterFinal =
+              if Set.isEmpty i32FoldVars then int32IterRaw
+              else
+                let shadowed = boundNames body
+                    unsafe = unsafeInt32Vars currentMod "" body
+                    elIsI32 = elParam /= "_" && not (Set.member elParam shadowed) && not (Set.member elParam unsafe)
+                    i32Vars32 = if elIsI32 then Set.insert elParam i32FoldVars else i32FoldVars
+                    i32LoopCtx = Just { name: "", params: [], view: Nothing, tco: false, impl: Nothing, captures: [], int32Vars: i32Vars32 }
+                    stepBodyI32 = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity foldReuse i32LoopCtx aritiesMap globalClassFields foldBound loopAlive body
+                    bindAccI32 = "                let mut " <> accParam <> ": i32 = __fl_acc_i32;\n"
+                    bindElI32 = if elParam == "_" then "" else if elIsI32 then "                let mut " <> elParam <> ": i32 = __fl_el32 as i32;\n" else "                let mut " <> elParam <> ": i64 = __fl_el32 as i64;\n"
+                    iterExpr = if isRight then "__fl_ints.iter().rev()" else "__fl_ints.iter()"
+                in "        if !__fl_ints.is_empty() && ((__fl_acc as i32) as i64) == __fl_acc {\n" <> hoistDecls <>
+                   "            let mut __fl_acc_i32: i32 = __fl_acc as i32;\n" <>
+                   "            for &__fl_el32 in " <> iterExpr <> " {\n" <>
+                   bindAccI32 <> bindElI32 <>
+                   "                __fl_acc_i32 = " <> stepBodyI32 <> ";\n" <>
+                   "            }\n" <>
+                   "            __fl_acc = __fl_acc_i32 as i64;\n" <>
+                   "        } else {\n" <> int32IterRaw <> "\n        }"
         in explainFoldSite valueEnums currentMod reuseContext bound isRight accTy elTy [ accParam, elParam ] body (map _.plan foldParMb) gpuMinMb $
            "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
            "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+           "        purust_core::IntItemsRef::Bytes(__fl_ints) => {\n" <> byteIterFinal <> "\n        }\n" <>
            "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <> armI32 <> "\n        }\n" <>
            "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <> armI64 <> "\n        }\n" <>
            armNa <>

@@ -249,50 +249,39 @@ emitNativeStructArrayCall ::
   Array NeutralExpr ->
   Maybe String
 emitNativeStructArrayCall emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
-  | not reuseContext.autoPar = Nothing
   | isJust reuseContext.activeArena || isJust reuseContext.activeScopedEnv = Nothing
   | isJust reuseContext.targetArrayPush || isJust reuseContext.targetUnboxedRet = Nothing
   | otherwise =
       let
         arrPfx = if currentMod == "Data_Array" then "crate::" else "Purs_Data_Array::"
-        semiPfx = if currentMod == "Data_Semigroup" then "crate::" else "Purs_Data_Semigroup::"
         argLoop = argLoopContext mbLoop
         boxWith targetTy curAlive expr =
           let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext argLoop aritiesMap globalClassFields bound curAlive false expr
           in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields bound expr) raw
         wrapRet code = boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
       in case directCallName currentMod fn, argsArr of
-        Just "Data_Array_sliceImpl", [ sE, eE, aE ] ->
+        Just nm, [ nE, vE ] | nm == "Data_Array_replicateImpl" || nm == "Data_Array_replicate" ->
+          let nCode = boxWith Int (Set.union alive (freeVariables vE)) nE
+              vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound vE
+          in if unwrapType vTy == Int then
+               let vCode = boxWith Int alive vE
+               in Just $ wrapRet ("purust_core::purust_array_replicate_int(" <> nCode <> ", " <> vCode <> ")")
+             else
+               let vCode = boxWith Any alive vE
+               in Just $ wrapRet ("purust_core::purust_array_replicate(" <> nCode <> ", " <> vCode <> ")")
+        Just nm, [ sE, eE, aE ] | nm == "Data_Array_sliceImpl" || nm == "Data_Array_slice" ->
           let sCode = boxWith Int (Set.unions [ alive, freeVariables eE, freeVariables aE ]) sE
               eCode = boxWith Int (Set.union alive (freeVariables aE)) eE
               aCode = boxWith Any alive aE
-          in Just $ wrapRet $
-            "{\n    let __gs_s: i64 = " <> sCode <> ";\n"
-              <> "    let __gs_e: i64 = " <> eCode <> ";\n"
-              <> "    let __gs_arr = " <> aCode <> ";\n"
-              <> "    if let std::option::Option::Some(__gv) = purust_core::try_native_slice(__gs_s, __gs_e, &__gs_arr) { __gv } else { (" <> arrPfx <> "Data_Array_sliceImpl()).call_func3(crate::mk_int(__gs_s), crate::mk_int(__gs_e), __gs_arr) }\n}"
-        Just "Data_Array_slice", [ sE, eE, aE ] ->
-          let sCode = boxWith Int (Set.unions [ alive, freeVariables eE, freeVariables aE ]) sE
-              eCode = boxWith Int (Set.union alive (freeVariables aE)) eE
-              aCode = boxWith Any alive aE
-          in Just $ wrapRet $
-            "{\n    let __gs_s: i64 = " <> sCode <> ";\n"
-              <> "    let __gs_e: i64 = " <> eCode <> ";\n"
-              <> "    let __gs_arr = " <> aCode <> ";\n"
-              <> "    if let std::option::Option::Some(__gv) = purust_core::try_native_slice(__gs_s, __gs_e, &__gs_arr) { __gv } else { " <> arrPfx <> "Data_Array_slice(__gs_s, __gs_e, __gs_arr) }\n}"
+          in Just $ wrapRet ("purust_core::purust_array_slice(" <> sCode <> ", " <> eCode <> ", &(" <> aCode <> "))")
         Just "Data_Array_reverse", [ aE ] ->
           let aCode = boxWith Any alive aE
-          in Just $ wrapRet $
-            "{\n    let __gr_arr = " <> aCode <> ";\n"
-              <> "    if let std::option::Option::Some(__gv) = purust_core::try_native_reverse(&__gr_arr) { __gv } else { " <> arrPfx <> "Data_Array_reverse(__gr_arr) }\n}"
+          in Just $ wrapRet ("purust_core::purust_array_reverse(&(" <> aCode <> "))")
         Just "Data_Semigroup_concatArray", [ aE, bE ] ->
           let aCode = boxWith Any (Set.union alive (freeVariables bE)) aE
               bCode = boxWith Any alive bE
-          in Just $ wrapRet $
-            "{\n    let __gc_a = " <> aCode <> ";\n"
-              <> "    let __gc_b = " <> bCode <> ";\n"
-              <> "    if let std::option::Option::Some(__gv) = purust_core::try_native_concat_pair(&__gc_a, &__gc_b) { __gv } else { " <> semiPfx <> "Data_Semigroup_concatArray(__gc_a, __gc_b) }\n}"
-        Just "Data_Array_concat", [ xsE ] ->
+          in Just $ wrapRet ("purust_core::purust_array_concat_pair(" <> aCode <> ", " <> bCode <> ")")
+        Just "Data_Array_concat", [ xsE ] | reuseContext.autoPar ->
           let xsCode = boxWith Any alive xsE
           in Just $ wrapRet $
             "{\n    let __gcm_xs = " <> xsCode <> ";\n"

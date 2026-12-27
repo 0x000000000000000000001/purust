@@ -120,6 +120,9 @@ jsonHelpersSource =
   "        purust_core::Value::Array(items) => std::option::Option::Some(serde_json::Value::Array(\n" <>
   "            items.iter().map(|el| __purust_to_json(el).unwrap_or(serde_json::Value::Null)).collect(),\n" <>
   "        )),\n" <>
+  "        purust_core::Value::ByteArray(items) => std::option::Option::Some(serde_json::Value::Array(\n" <>
+  "            items.iter().map(|&n| serde_json::Value::Number(serde_json::Number::from(n as i64))).collect(),\n" <>
+  "        )),\n" <>
   "        purust_core::Value::Int32Array(items) => std::option::Option::Some(serde_json::Value::Array(\n" <>
   "            items.iter().map(|&n| serde_json::Value::Number(serde_json::Number::from(n as i64))).collect(),\n" <>
   "        )),\n" <>

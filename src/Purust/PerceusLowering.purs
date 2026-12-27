@@ -276,6 +276,7 @@ hasDisqualifyingFfiPattern hasUseRc aliases localFfiTypes adtsSet s =
       if hasUseRc then
         if hasBareRcAssoc s then
           [ "Value::Array("
+          , "Value::ByteArray("
           , "Value::IntArray("
           , "Value::Int32Array("
           , "Value::NumberArray("
@@ -318,6 +319,7 @@ hasUnsafeFfiRcNew aliases localFfiTypes adtsSet src = go 0
     , "Value::Class("
     , "Value::ClassShared("
     , "Value::Array("
+    , "Value::ByteArray("
     , "Value::IntArray("
     , "Value::Int32Array("
     , "Value::NumberArray("

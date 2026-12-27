@@ -26,7 +26,7 @@ import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ClosedLoopCell(..), InlineEffectLoop(..), ReuseContext, STArrElemKind(..))
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
-import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractFinalRetType, isEffectNode, localVarName, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractFinalRetType, isEffectNode, localVarName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, isEffectOrSTType, matchFusedOptCall, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall, inlineRefModifyCall)
@@ -585,7 +585,7 @@ analyzeClosedLoopCellWithSelfMany mbSelfLoop valueEnums currentMod reuseContext 
         && case Map.lookup nm loopBound of
              Just ty -> codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType"
              Nothing -> false
-    arrVars = Array.filter (\nm -> not (Map.member nm reuseContext.intSTArrVars)) (Array.fromFoldable cells.stArr)
+    arrVars = Array.filter (\nm -> not (Map.member nm reuseContext.intSTArrVars) && not (Map.member nm reuseContext.strBuilderVars)) (Array.fromFoldable cells.stArr)
     arrSet = Set.fromFoldable arrVars
     checkManySTArrs =
       let step mbAcc r = do
@@ -755,19 +755,20 @@ wrapClosedLoopCellInner mbSelfLoop valueEnums currentMod reuseContext aritiesMap
               map (\j -> "!std::ptr::eq(__st_c_" <> show i <> ", __st_c_" <> show j <> ")") (Array.range (i + 1) (n - 1))
             ) (Array.range 0 (n - 2))
           guardDecls = String.joinWith "" (Array.mapWithIndex (\i a ->
-            let mutKw = if a.readOnly then "" else "mut "
-                initEmpty = if a.readOnly then "" else
-                  "        if matches!(*__st_g_" <> show i <> ", " <> arrStPrefix <> "PurustSTBuf::Empty) {\n" <>
-                  "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(purust_core::PurustVecLike::purust_new_vec());\n" <>
-                  "        }\n"
-            in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n" <> initEmpty
+            let mutKw = if a.readOnly && a.elemKind /= STArrInt then "" else "mut "
+            in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n"
           ) arrs)
           optExprs = Array.mapWithIndex (\i a ->
-            let variant = arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind
-            in if a.readOnly then
-                 "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(__rc)), _ => std::option::Option::None }"
-               else
-                 "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(__rc)), _ => std::option::Option::None }"
+            let g = "(*__st_g_" <> show i <> ")"
+            in case a.readOnly, a.elemKind of
+              true, STArrInt -> g <> ".ensure_slice_int32s()"
+              true, STArrNumber -> g <> ".as_slice_numbers()"
+              true, STArrBool -> g <> ".as_slice_bools()"
+              true, _ -> g <> ".as_slice_boxed()"
+              false, STArrInt -> g <> ".ensure_mut_int32s()"
+              false, STArrNumber -> g <> ".ensure_mut_numbers()"
+              false, STArrBool -> g <> ".ensure_mut_bools()"
+              false, _ -> g <> ".ensure_mut_boxed()"
           ) arrs
           patBinds = map (\a -> "std::option::Option::Some(mut __purust_starr_vec_" <> a.varName <> ")") arrs
           patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"

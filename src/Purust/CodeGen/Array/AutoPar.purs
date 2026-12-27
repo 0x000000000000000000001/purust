@@ -528,6 +528,8 @@ hasSpecialLocalCapture r v =
     || Set.member v r.borrowedRefValVars
     || Map.member v r.intArraySliceVars
     || Set.member v r.int32SliceVars
+    || Set.member v r.byteSliceVars
+    || Set.member v r.polyIntSliceVars
     || Set.member v r.sliceOnlyIntVars
     || Map.member v r.numArraySliceVars
     || Map.member v r.f32ArraySliceVars

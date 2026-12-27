@@ -28,6 +28,7 @@ import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs)
 import Purust.CodeGen.Array.Analysis (wrapHoistedLoopArraySlices, wrapSTWorkerLockBlock)
 import Purust.CodeGen.Loop.Analysis (wrapClosedLoopCellWithSelfParams)
 import Purust.CodeGen.Effect.Emit (emitSTCountedLoop)
+import Purust.Opt.STStringBuilder (emitSTStringBuilderWorkerCompanion)
 
 emitRoStrMapCompanion
   :: { emitExpr :: EmitExprFn
@@ -131,7 +132,8 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
             else Nothing
           hasSelfTail = isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effBody
           effInlineAttr = if not isSelfRecursive && exprSizeWithin 45 effBody then "#[inline]\n" else ""
-      in case Map.lookup identName reuseContext.stWorkerSpecs of
+          sbCompStr = emitSTStringBuilderWorkerCompanion emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext mergedArities globalClassFields bound identName deduped paramPairs rawEffBody
+      in sbCompStr <> case Map.lookup identName reuseContext.stWorkerSpecs of
         Just stSpec ->
           let stParamMap = Map.fromFoldable (map (\sp -> Tuple sp.paramIdx sp) stSpec.stParams)
               stLtParts = [ "'__st" ]

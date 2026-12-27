@@ -28,6 +28,7 @@ import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
 import Purust.CodeGen.Effect.Emit (emitSTArrPartialPeekExpr, emitSTArrPartialPokeExpr, emitSTArrPokeExpr, tryEmitSTWorkerCall)
 import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowLastDirectCall, emitSTArrayPeekCall, stArrayPeekTypedSuffix)
 import Purust.CodeGen.Expr.AppEmit (genApp)
+import Purust.Opt.STStringBuilder (tryEmitSTStringBuilderPushExpr)
 
 emitUncurriedAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
 emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } fn args =
@@ -246,6 +247,9 @@ emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroAr
                 , not stInfo.readOnly ->
                     Just (emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive true stInfo nm idxE valE)
               Just "Data_Array_ST_pushImpl", [ valE, arrE ]
+                | Just sbPush <- tryEmitSTStringBuilderPushExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive true valE arrE ->
+                    Just sbPush
+              Just "Data_Array_ST_pushImpl", [ valE, arrE ]
                 | Just nm <- localVarName arrE
                 , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
                 , not stInfo.readOnly ->
@@ -264,7 +268,7 @@ emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroAr
                         canMove = not stInfo.readOnly && not (Set.member nm alive) && not hasLiveBorrow
                         vecExpr = if canMove then "std::mem::take(&mut *" <> stInfo.vecVar <> ")" else stInfo.vecVar <> ".clone()"
                     in Just $ case stInfo.elemKind of
-                      STArrInt -> "crate::mk_int32_array(" <> vecExpr <> ")"
+                      STArrInt -> if canMove then "purust_core::st_freeze_int32_vec(&mut *" <> stInfo.vecVar <> ")" else "purust_core::st_freeze_int32_slice(" <> stInfo.vecVar <> ".as_slice())"
                       STArrNumber -> "crate::mk_number_array(" <> vecExpr <> ")"
                       STArrBool -> "crate::mk_array(" <> stInfo.vecVar <> ".iter().map(|&__b| crate::mk_bool(__b)).collect())"
                       STArrAdt _ _ _ ->

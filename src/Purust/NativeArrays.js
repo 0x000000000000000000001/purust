@@ -369,7 +369,70 @@ pub fn native_array_item(owner: &std::rc::Rc<NativeArrayOwner>, index: usize) ->
 
 // The common FFI traversal view preserves the backing representation. Only
 // callers explicitly requesting unwrap_array allocate a Vec of Value views.
-pub struct ArrayItems { value: IntItems, front: usize, back: usize }
+enum ArrayItemsBacking {
+    Empty,
+    Boxed(perceus_ptr::PerceusPtr<Vec<UnknownType>>),
+    Bytes(perceus_ptr::PerceusPtr<Vec<u8>>),
+    Ints32(perceus_ptr::PerceusPtr<Vec<i32>>),
+    Ints(perceus_ptr::PerceusPtr<Vec<i64>>),
+    Numbers(perceus_ptr::PerceusPtr<Vec<f64>>),
+    Float32s(perceus_ptr::PerceusPtr<Vec<f32>>),
+    Native(std::rc::Rc<NativeArrayOwner>),
+}
+impl ArrayItemsBacking {
+    #[inline]
+    fn from_value(xs: &Value) -> Self {
+        match xs {
+            Value::EmptyArray => Self::Empty,
+            Value::Array(v) => Self::Boxed(v.clone()),
+            Value::ByteArray(v) => Self::Bytes(v.clone()),
+            Value::Int32Array(v) => Self::Ints32(v.clone()),
+            _ => Self::from_value_slow(xs),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn from_value_slow(xs: &Value) -> Self {
+        match xs.resolve() {
+            Value::EmptyArray => Self::Empty,
+            Value::Array(v) => Self::Boxed(v.clone()),
+            Value::ByteArray(v) => Self::Bytes(v.clone()),
+            Value::Int32Array(v) => Self::Ints32(v.clone()),
+            Value::IntArray(v) => Self::Ints(v.clone()),
+            Value::NumberArray(v) => Self::Numbers(v.clone()),
+            Value::Float32Array(v) => Self::Float32s(v.clone()),
+            Value::NativeArray(v) => Self::Native(v.clone()),
+            _ => panic!("Expected Array"),
+        }
+    }
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Boxed(v) => v.len(),
+            Self::Bytes(v) => v.len(),
+            Self::Ints32(v) => v.len(),
+            Self::Ints(v) => v.len(),
+            Self::Numbers(v) => v.len(),
+            Self::Float32s(v) => v.len(),
+            Self::Native(v) => v.len(),
+        }
+    }
+    #[inline]
+    fn raw(&self, index: usize) -> UnknownType {
+        match self {
+            Self::Boxed(v) => v[index].clone(),
+            Self::Bytes(v) => Value::Int(v[index] as i64),
+            Self::Ints32(v) => Value::Int(v[index] as i64),
+            Self::Ints(v) => Value::Int(v[index]),
+            Self::Numbers(v) => Value::Number(v[index]),
+            Self::Float32s(v) => Value::Float32(v[index]),
+            Self::Native(v) => native_array_item(v, index),
+            Self::Empty => panic!("Array index out of bounds"),
+        }
+    }
+}
+pub struct ArrayItems { value: ArrayItemsBacking, front: usize, back: usize }
 impl std::iter::Iterator for ArrayItems {
     type Item = Value;
     #[inline]
@@ -397,7 +460,7 @@ impl std::iter::ExactSizeIterator for ArrayItems {}
 impl Value {
     #[inline]
     pub fn array_iter(&self) -> ArrayItems {
-        let value = IntItems::from(self);
+        let value = ArrayItemsBacking::from_value(self);
         let back = value.len();
         ArrayItems { value, front: 0, back }
     }

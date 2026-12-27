@@ -105,9 +105,9 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
     emitBorrowedVal tag argAlive e = case localVarName e of
       Just nm | isDirectValLocal nm -> Tuple "" (borrowValueLocalExpr reuseContext nm)
       _ -> Tuple ("let " <> tag <> ": crate::UnknownType = " <> emitBoxed Any argAlive e <> "; ") ("&" <> tag)
-    emitFromCodePointArr arrArg = case localVarName arrArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
+    emitFromCodePointArr arrArg = case localVarName arrArg >>= \nm -> if Set.member nm reuseContext.polyIntSliceVars then Nothing else map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
       Just (Tuple nm sv) ->
-        let fnNm = if Set.member nm reuseContext.int32SliceVars then "purust_from_code_point_i32_slice" else "purust_from_code_point_i64_slice"
+        let fnNm = if Set.member nm reuseContext.byteSliceVars then "purust_from_code_point_u8_slice" else if Set.member nm reuseContext.int32SliceVars then "purust_from_code_point_i32_slice" else "purust_from_code_point_i64_slice"
         in boxUnbox renames valueEnums globalClassFields currentMod appTy String ("purust_core::" <> fnNm <> "(" <> sv <> ")")
       Nothing ->
         let Tuple aBind aRef = emitBorrowedVal "__fcp_arr" alive arrArg
@@ -135,8 +135,12 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
       in boxUnbox renames valueEnums globalClassFields currentMod appTy Any exprCode
   in case directCallName currentMod fn, argsArr of
     Just "Data_Enum_toCharCode", [ cArg ] ->
-      let cCode = emitBoxed Char alive cArg
-      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(purust_core::purust_char_to_code_unit(" <> cCode <> ") as i64)"))
+      case localVarName cArg of
+        Just cNm | Set.member cNm reuseContext.knownAsciiCharVars ->
+          Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(((" <> cNm <> " as u32) & 0x7F) as i64)"))
+        _ ->
+          let cCode = emitBoxed Char alive cArg
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(purust_core::purust_char_to_code_unit(" <> cCode <> ") as i64)"))
     Just "Data_String_CodeUnits_countPrefix", [ predArg, sArg ] ->
       let cuPrefix = if currentMod == "Data_String_CodeUnits" then "crate::" else "Purs_Data_String_CodeUnits::"
           predTy = Func [ Char ] Boolean
@@ -498,12 +502,17 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
     Just "Data_String_CodePoints__toCodePointArray", [ _, _, sArg ] ->
       Just (emitToCodePointArr sArg)
     Just "Data_String_Common_joinWith", [ sepArg, arrArg ] ->
-      let sepInfo = emitBorrowedStrAscii "__jw_sep" (Set.union alive (freeVariables arrArg)) sepArg
-          arrAlive = if String.null sepInfo.bind then Set.union alive (freeVariables sepArg) else alive
-          Tuple arrBind arrRef = emitBorrowedVal "__jw_arr" arrAlive arrArg
-          call = "purust_core::purust_str_join_with_ascii(" <> sepInfo.ref <> ", " <> sepInfo.ascii <> ", " <> arrRef <> ")"
-          exprCode = if String.null sepInfo.bind && String.null arrBind then call else "{ " <> sepInfo.bind <> arrBind <> call <> " }"
-      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String exprCode)
+      case localVarName arrArg >>= \fnm -> Map.lookup fnm reuseContext.strBuilderFrozenVars of
+        Just fb ->
+          let resCode = if fb.isDirectOut then "purust_core::PursString::EMPTY" else "purust_core::PursString::from_std_string(std::mem::take(&mut *" <> fb.sbVar <> "))"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String resCode)
+        Nothing ->
+          let sepInfo = emitBorrowedStrAscii "__jw_sep" (Set.union alive (freeVariables arrArg)) sepArg
+              arrAlive = if String.null sepInfo.bind then Set.union alive (freeVariables sepArg) else alive
+              Tuple arrBind arrRef = emitBorrowedVal "__jw_arr" arrAlive arrArg
+              call = "purust_core::purust_str_join_with_ascii(" <> sepInfo.ref <> ", " <> sepInfo.ascii <> ", " <> arrRef <> ")"
+              exprCode = if String.null sepInfo.bind && String.null arrBind then call else "{ " <> sepInfo.bind <> arrBind <> call <> " }"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String exprCode)
     Just "Data_String_Common_toLower", [ sArg ] ->
       let commonPrefix = if currentMod == "Data_String_Common" then "crate::" else "Purs_Data_String_Common::"
       in case localVarName sArg of

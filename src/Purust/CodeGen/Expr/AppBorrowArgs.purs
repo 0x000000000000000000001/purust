@@ -502,5 +502,5 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
               parts = Array.mapWithIndex emitArg argsArray
               binds = String.joinWith "" (map _.bind parts)
               callArgs = map _.arg parts <> Array.mapMaybe (\idx -> Array.index parts idx >>= _.ascii) spec.asciiIdxs
-              callStmt = calleeName <> "__into(" <> String.joinWith ", " (Array.snoc callArgs outExpr) <> ");"
+              callStmt = spec.fnPath <> "(" <> String.joinWith ", " (Array.snoc callArgs outExpr) <> ");"
           in Just (if binds == "" then callStmt else "{ " <> binds <> callStmt <> " }")

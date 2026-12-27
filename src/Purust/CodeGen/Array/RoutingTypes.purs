@@ -6,6 +6,7 @@ module Purust.CodeGen.Array.RoutingTypes
   , STWorkerRetKind(..)
   , STWorkerParam
   , STWorkerSpec
+  , StringIntoSpec
   , CrossModuleRouting
   , emptyCrossModuleRouting
   ) where
@@ -70,10 +71,20 @@ type GpuExportMod =
   , newtypeCtors :: Set String
   }
 
+type StringIntoSpec =
+  { arity :: Int
+  , fnPath :: String
+  , isPublic :: Boolean
+  , adtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
+  , strBorrow :: Maybe (Set Int)
+  , asciiIdxs :: Array Int
+  }
+
 -- | Cross-module routing context passed into per-module Rust codegen.
 type CrossModuleRouting =
   { externalPureFns :: Map String PureFnInfo
   , externalGpuMods :: Map String GpuExportMod
+  , externalStringInto :: Map String StringIntoSpec
   , explainRouting :: Boolean
   }
 
@@ -81,5 +92,6 @@ emptyCrossModuleRouting :: CrossModuleRouting
 emptyCrossModuleRouting =
   { externalPureFns: Map.empty
   , externalGpuMods: Map.empty
+  , externalStringInto: Map.empty
   , explainRouting: false
   }

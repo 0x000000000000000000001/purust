@@ -17,6 +17,7 @@ import Purust.CodeGen.Effect.Traversals (reprItemsSource, typedTraversalsSource)
 import Purust.CodeGen.Prelude.Arena (arenaRuntimeSource)
 import Purust.CodeGen.Prelude.ArrayShow (arrayAndShowRuntimeSource, thunkAndRecordASource)
 import Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource)
+import Purust.CodeGen.Prelude.IntSlice (intSliceRuntimeSource)
 import Purust.CodeGen.Prelude.Parallel (parallelRuntimeSource)
 import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
 import Purust.CodeGen.Prelude.PursString (pursStringRuntimeSource)
@@ -238,6 +239,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
   "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
   "    Array(perceus_ptr::PerceusPtr<Vec<UnknownType>>),\n" <>
+  "    ByteArray(perceus_ptr::PerceusPtr<Vec<u8>>),\n" <>
   "    Int32Array(perceus_ptr::PerceusPtr<Vec<i32>>),\n" <>
   "    IntArray(perceus_ptr::PerceusPtr<Vec<i64>>),\n" <>
   "    NumberArray(perceus_ptr::PerceusPtr<Vec<f64>>),\n" <>
@@ -285,6 +287,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::DynamicRecord(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Record(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Array(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::ByteArray(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Int32Array(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::IntArray(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::NumberArray(p) => Some(p.as_raw_u8()),\n" <>
@@ -326,6 +329,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Record_a(p) => unsafe { perceus_ptr::PerceusPtr::<Record_a>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::DynamicRecord(p) => unsafe { perceus_ptr::PerceusPtr::<RecordFields>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<UnknownType>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::ByteArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<u8>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Int32Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i32>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::IntArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i64>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::NumberArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<f64>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
@@ -349,6 +353,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::ClassShared(v) => Some((3, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
   "            Value::Class(v) => Some((0, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
   "            Value::Array(v) => Some((1, v.as_identity_ptr())),\n" <>
+  "            Value::ByteArray(v) => Some((11, v.as_identity_ptr())),\n" <>
   "            Value::IntArray(v) => Some((2, v.as_identity_ptr())),\n" <>
   "            Value::Int32Array(v) => Some((4, v.as_identity_ptr())),\n" <>
   "            Value::NumberArray(v) => Some((5, v.as_identity_ptr())),\n" <>
@@ -417,6 +422,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   arenaRuntimeSource <>
   arrayAndShowRuntimeSource <>
   reprItemsSource <>
+  intSliceRuntimeSource <>
   stringCodePointsRuntimeSource <>
   thunkAndRecordASource <>
   recordStructs <>

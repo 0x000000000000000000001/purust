@@ -36,6 +36,7 @@ import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr)
 import Purust.Opt.STArrayOpt (extractForwardedUnboxedMaybe, extractUnboxedMaybeElemKind, isUnboxedMaybeEffExpr, varForwardedToTagOrField)
 import Purust.CodeGen.Effect.EmitLoops (emitScalarLoopAssign)
 import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect)
+import Purust.CodeGen.ReuseContextOps (intSliceGetOptExpr)
 
 type TailRecRangeTarget =
   { rangeLabel :: String
@@ -454,8 +455,7 @@ emitTailRecStepBody cfg = genStepBody
                             , Just sv <- Map.lookup arrNm curReuse.intArraySliceVars ->
                                 let idxRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound aliveForVal false idxExpr
                                     idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields curBound idxExpr) idxRaw
-                                    getSfx = if Set.member arrNm curReuse.int32SliceVars then ".copied().map(|__x| __x as i64)" else ".copied()"
-                                in Tuple "" ("{ let __ia_i: i64 = " <> idxCode <> "; if __ia_i >= 0 { " <> sv <> ".get(__ia_i as usize)" <> getSfx <> " } else { std::option::Option::None } }")
+                                in Tuple "" ("{ let __ia_i: i64 = " <> idxCode <> "; if __ia_i >= 0 { " <> intSliceGetOptExpr curReuse arrNm sv "__ia_i as usize" <> " } else { std::option::Option::None } }")
                           UnboxedMaybe Number, Just (OptArrayIndex arrExpr idxExpr)
                             | Just arrNm <- localVarName arrExpr
                             , Just sv <- Map.lookup arrNm curReuse.numArraySliceVars ->

@@ -36,6 +36,7 @@ import Purust.ModuleValues as ModuleValues
 import Purust.Opt.UnboxedRecState (emitUnboxedRecStateCompanion)
 import Purust.Opt.ScopedEnvMap (scopedEnvNewExpr, scopedEnvRustType)
 import Purust.Opt.StringInto (emitStringIntoCompanion)
+import Purust.Opt.StringIntoOpt (emitOptStringIntoCompanion)
 
 type BindingOptions =
   { threaded :: Boolean
@@ -382,6 +383,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
     strIntoComp = case extracted of
       Just (Tuple _ siBody) | isNothing nativeOverride && isNothing mbDirectEff ->
         emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName isSelfRecursive paramPairs siBody
+          <> emitOptStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName paramPairs siBody
       _ -> ""
     flatRecComp = case Map.lookup identName reuseContext.flatRecFns of
       Just frSpec | isNothing nativeOverride && isNothing mbDirectEff ->

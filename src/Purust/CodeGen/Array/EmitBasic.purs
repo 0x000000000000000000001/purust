@@ -155,7 +155,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 Just { f, p0, e1, e2, a }
           _ -> Nothing
         slicePrefix var nExpr =
-          "if " <> var <> ".array_len() == " <> nExpr <> " { " <> var <> " } else { match purust_core::IntItemsRef::from(&" <> var <> ") { purust_core::IntItemsRef::Ints32(__v) => crate::mk_int32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Ints(__v) => crate::mk_int_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Numbers(__v) => crate::mk_number_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Float32s(__v) => crate::mk_float32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Boxed(__v) => crate::mk_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Native(_) => crate::mk_array(" <> var <> ".array_iter().take(" <> nExpr <> ").collect()) } }"
+          "if " <> var <> ".array_len() == " <> nExpr <> " { " <> var <> " } else { match purust_core::IntItemsRef::from(&" <> var <> ") { purust_core::IntItemsRef::Bytes(__v) => crate::mk_byte_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Ints32(__v) => crate::mk_int32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Ints(__v) => crate::mk_int_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Numbers(__v) => crate::mk_number_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Float32s(__v) => crate::mk_float32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Boxed(__v) => crate::mk_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Native(_) => crate::mk_array(" <> var <> ".array_iter().take(" <> nExpr <> ").collect()) } }"
       in case zipTuplePair of
         Just (Tuple a b) ->
           let aCode = boxToWithAlive Any bound (Set.union alive (freeVariables b)) a
@@ -422,6 +422,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   iterScalarOrBoxed =
                     if elIsInt then
                       "    match purust_core::IntItemsRef::from(&__map_arr) {\n"
+                        <> "        purust_core::IntItemsRef::Bytes(__s) => { for " <> (if withIndex then "(__map_i, &__x)" else "&__x") <> " in __s.iter()" <> (if withIndex then ".enumerate()" else "") <> " { " <> emitCall "__x as i64" <> " } }\n"
                         <> "        purust_core::IntItemsRef::Ints32(__s) => { for " <> (if withIndex then "(__map_i, &__x)" else "&__x") <> " in __s.iter()" <> (if withIndex then ".enumerate()" else "") <> " { " <> emitCall "__x as i64" <> " } }\n"
                         <> "        purust_core::IntItemsRef::Ints(__s) => { for " <> (if withIndex then "(__map_i, &__x)" else "&__x") <> " in __s.iter()" <> (if withIndex then ".enumerate()" else "") <> " { " <> emitCall "__x" <> " } }\n"
                         <> "        _ => {\n" <> iterBoxed <> "        }\n    }\n"
@@ -495,7 +496,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   "{\n    let __map_arr = " <> arrCode <> ";\n" <>
                   (if unwrapType elTy == Int || unwrapType elTy == Number || isFloat32Type elTy || unwrapType elTy == Any then
                     "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
-                    (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
+                    (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Bytes(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
                     (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
                     (if isFloat32Type elTy || unwrapType elTy == Any then "        purust_core::IntItemsRef::Float32s(__map_f32s) => {\n" <> f32Loop <> "\n        }\n" else "") <>
                     "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
@@ -514,7 +515,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                             in { armI32: maybe cpuI32 (\g -> wrapGpu3TierMapI32WithCaps g "__map_ints" cpuI32) gpuMb, armI64: wrapParSliceCaptures capPlan.sliceCaps (wrapParMapSlice plan withIndex "__map_ints" "&__map_el" (bindIdx <> bindElInt <> "                " <> pExpr) out.wrap seqI64) seqI64, armNa: maybe "" (\g -> "        purust_core::IntItemsRef::Native(__map_na) => {\n" <> wrapGpuResidentMapI32NativeWithCaps g "__map_na" boxArm <> "\n        }\n") gpuMb }
                           Nothing -> { armI32: seqI32, armI64: seqI64, armNa: "" }
                     in "{\n    let __map_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
-                       "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> armI32 <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> armI64 <> "\n        }\n" <> armNa <>
+                       "        purust_core::IntItemsRef::Bytes(__map_ints) => {\n" <> seqI32 <> "\n        }\n        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> armI32 <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> armI64 <> "\n        }\n" <> armNa <>
                        "        _ => {\n" <> boxArm <> "\n        }\n    }\n}"
                   else if not outIsInt && not outIsNum && not outIsF32 && unwrapType elTy /= Int && unwrapType elTy /= Number && not (isFloat32Type elTy) && elParam /= "_" then
                     let slotReuse = shadowReuseVars (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx
@@ -549,6 +550,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                           "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            }\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
                             (if unwrapType elTy == Any then
                               "            match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                              "                purust_core::IntItemsRef::Bytes(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>
                               "                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>
                               "                purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n                }\n" <>
                               "                purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n                }\n" <>
@@ -561,7 +563,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                           "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
                           (if unwrapType elTy == Int || unwrapType elTy == Number || isFloat32Type elTy || unwrapType elTy == Any then
                             "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
-                            (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
+                            (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Bytes(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
                             (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
                             (if isFloat32Type elTy || unwrapType elTy == Any then "        purust_core::IntItemsRef::Float32s(__map_f32s) => {\n" <> f32Loop <> "\n        }\n" else "") <>
                             "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
@@ -655,7 +657,8 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                       in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> wrapGpu3TierFilterI32 gpuFltMb "__flt_arr" (predDef
                            <> "    match purust_core::IntItemsRef::from(&__flt_arr) {\n"
                            <> (if elIsInt || unwrapType elTy == Any then
-                                "        purust_core::IntItemsRef::Ints32(__s) => { " <> wrapFltArm true "__s" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" cSeqI32 <> " }\n"
+                                "        purust_core::IntItemsRef::Bytes(__s) => { let mut __o: std::vec::Vec<u8> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el8 in __s.iter() { let __flt_el: i64 = __flt_el8 as i64; if __flt_pred(" <> callArgInt <> ") { __o.push(__flt_el8); } } crate::mk_byte_array(__o) }\n"
+                                <> "        purust_core::IntItemsRef::Ints32(__s) => { " <> wrapFltArm true "__s" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" cSeqI32 <> " }\n"
                                 <> "        purust_core::IntItemsRef::Ints(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindInt "crate::mk_int_array" cSeqI64 <> " }\n"
                               else "")
                            <> (if elIsNum || unwrapType elTy == Any then
@@ -667,6 +670,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 Just (PushVec pushVec) ->
                   "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
                   (if unwrapType elTy == Int || unwrapType elTy == Any then
+                    "        purust_core::IntItemsRef::Bytes(__flt_ints) => {\n            for &__flt_el8 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el8 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n" <>
                     "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n" <>
                     "        purust_core::IntItemsRef::Ints(__flt_ints) => {\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n"
                   else "") <>
@@ -679,12 +683,14 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   "{\n    let __flt_arr = " <> arrCode <> ";\n    if let std::option::Option::Some(__flt_sl) = __flt_arr.boxed_array_slice_now() {\n        for __flt_el in __flt_sl.iter() {\n" <> bindElBoxedRef <> "            if " <> predCode <> " { " <> cb <> "(0u64, __flt_el.unwrap_string_ref()); }\n        }\n    } else {\n        for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "            if " <> predCode <> " { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); }\n        }\n    }\n}"
                 Just _ -> ""
                 Nothing ->
-                  let seqI32 = "            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el32; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int32_array(__flt_out)"
+                  let seqU8 = "            let mut __flt_out: std::vec::Vec<u8> = std::vec::Vec::with_capacity(__flt_ints.len());\n            for &__flt_el8 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el8 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { __flt_out.push(__flt_el8); }\n            }\n            crate::mk_byte_array(__flt_out)"
+                      seqI32 = "            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el32; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int32_array(__flt_out)"
                       seqI64 = "            let mut __flt_out: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int_array(__flt_out)"
                       seqNum = "            let mut __flt_out: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__flt_nums.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_number_array(__flt_out)"
                       seqBox = "            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxedRef <> "                if " <> predCode <> " { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)"
                   in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> wrapGpu3TierFilterI32 gpuFltMb "__flt_arr" ("    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
                      (if unwrapType elTy == Int || unwrapType elTy == Any then
+                       "        purust_core::IntItemsRef::Bytes(__flt_ints) => {\n" <> seqU8 <> "\n        }\n" <>
                        "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n" <> wrapFltArm true "__flt_ints" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" seqI32 <> "\n        }\n" <>
                        "        purust_core::IntItemsRef::Ints(__flt_ints) => {\n" <> wrapFltArm true "__flt_ints" "&__flt_el" fltParBindInt "crate::mk_int_array" seqI64 <> "\n        }\n"
                      else "") <>

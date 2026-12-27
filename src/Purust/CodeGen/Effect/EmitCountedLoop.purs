@@ -24,6 +24,7 @@ import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildr
 import Purust.CodeGen.Ir.Core (bodyUsesInt32Ops, exprSmallIntBound, extractPartialPokeCall, extractPeekImplCall, hasTailSelfCall, inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, matchBoundedLocalExpr, matchFusedOptCall, resolveAffineOffsetWith, resolveBoundedRoIdxWith, resolveCountedOffsetWith, resolveInvariantOffsetWith, wrapColdFallback)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, maySetFastExnWith)
+import Purust.CodeGen.ReuseContextOps (isNarrowIntSlice)
 
 emitSTCountedLoop
   :: EmitExprFn -> Map.Map String String
@@ -326,12 +327,12 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                   let optAcc = case matchFusedOptCall currentMod stripped of
                         Just (OptArrayIndex arrE idxE) ->
                           case localVarName arrE, resolveCountedOffsetWith idxVar inv aliases idxE of
-                            Just arrNm, Just co | Map.member arrNm r.intArraySliceVars ->
+                            Just arrNm, Just co | Map.member arrNm r.intArraySliceVars && not (Set.member arrNm r.polyIntSliceVars) ->
                               emptyAcc { intSlices = Map.singleton arrNm { base: co.base, minOff: co.off, maxOff: co.off } }
                             Just arrNm, Just co | Map.member arrNm r.numArraySliceVars ->
                               emptyAcc { numSlices = Map.singleton arrNm { base: co.base, minOff: co.off, maxOff: co.off } }
                             Just arrNm, Nothing -> case resolveInvariantOffsetWith inv idxE of
-                              Just iv | Map.member arrNm r.intArraySliceVars ->
+                              Just iv | Map.member arrNm r.intArraySliceVars && not (Set.member arrNm r.polyIntSliceVars) ->
                                 emptyAcc { invIntReads = Set.singleton (Tuple arrNm (Tuple iv.baseVar iv.off)) }
                               Just iv | Map.member arrNm r.numArraySliceVars ->
                                 emptyAcc { invNumReads = Set.singleton (Tuple arrNm (Tuple iv.baseVar iv.off)) }
@@ -378,7 +379,7 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
             ) (Array.fromFoldable scanned.stAffine)
             provenSTAffineEntries = Array.catMaybes provenSTAffineArr
             provenInvIntEntries = Array.catMaybes $ Array.mapWithIndex (\idx (Tuple arrNm (Tuple bv off)) ->
-              map (\sv -> { idx, arrNm, baseVar: bv, off, srcVar: sv, isI32: Set.member arrNm r.int32SliceVars, hoistedVar: "__st_inv_i_" <> show idx })
+              map (\sv -> { idx, arrNm, baseVar: bv, off, srcVar: sv, isI32: isNarrowIntSlice r arrNm, hoistedVar: "__st_inv_i_" <> show idx })
                 (Map.lookup arrNm r.intArraySliceVars)
             ) (Array.fromFoldable scanned.invIntReads)
             provenInvNumEntries = Array.catMaybes $ Array.mapWithIndex (\idx (Tuple arrNm (Tuple bv off)) ->
@@ -645,7 +646,7 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
             ) plan.provenInvNumEntries
           sliceBinds =
             foldMap (\(Tuple arrNm x) ->
-              let elemTy = if Set.member arrNm r.int32SliceVars then "i32" else "i64"
+              let elemTy = if Set.member arrNm r.byteSliceVars then "u8" else if Set.member arrNm r.int32SliceVars then "i32" else "i64"
               in "        let " <> x.sliceVar <> ": &[" <> elemTy <> "] = &" <> x.srcVar <> "[" <> sliceRange x.base x.maxOff <> "];\n"
             ) plan.provenIntEntries
             <> foldMap (\(Tuple _ x) ->

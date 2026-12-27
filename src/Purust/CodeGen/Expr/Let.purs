@@ -39,6 +39,8 @@ import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, exprBindsName, exprChi
 import Purust.CodeGen.Types (ExprCtx, UnboxedRetKind(..))
 import Purust.Opt.ArenaRegion.Analysis (letValProducesArena)
 import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
+import Purust.Opt.STStringBuilder (tryEmitSTStringBuilderLetPush)
+import Purust.Opt.StringIntoOpt (tryEmitSpeculativeOptPush)
 import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
 
 emitLetArm :: ExprCtx -> Maybe Ident -> Level -> NeutralExpr -> NeutralExpr -> String
@@ -324,7 +326,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   in case unwrapType valTy of
                     Array Int ->
                       let cs = emitElems Int 0
-                          sReuse = bodyReuse { intArraySliceVars = Map.insert name slVar bodyReuse.intArraySliceVars, int32SliceVars = Set.delete name bodyReuse.int32SliceVars }
+                          sReuse = bodyReuse { intArraySliceVars = Map.insert name slVar bodyReuse.intArraySliceVars, int32SliceVars = Set.delete name bodyReuse.int32SliceVars, byteSliceVars = Set.delete name bodyReuse.byteSliceVars, polyIntSliceVars = Set.delete name bodyReuse.polyIntSliceVars }
                       in Just ("{\n    let " <> arrVar <> ": [i64; " <> show n <> "] = [" <> String.joinWith ", " cs <> "];\n    let " <> slVar <> ": &[i64] = &" <> arrVar <> "[..];\n    " <> emitExpr renames valueEnums currentMod allZeroArity sReuse newMbLoop aritiesMap globalClassFields newBound alive false body <> "\n}")
                     Array Number ->
                       let cs = emitElems Number 0
@@ -351,6 +353,8 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     [ inlineTailRecInLet
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineReplicateIntoThawLet currentMod name val body) else Nothing
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
+    , \_ -> tryEmitSpeculativeOptPush emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock name val body
+    , \_ -> tryEmitSTStringBuilderLetPush emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock name val body
     , \_ -> if isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLetsWith (maybe Set.empty (\lp -> Set.singleton lp.name) mbLoop) mbId lvl val body)
     , \_ -> tryEmitFusedMapLookup exprCtx name newBound newMbLoop val body
     , \_ -> if isJust reuseContext.targetArrayPush then Nothing else tryEmitFusedMapFindMinMax exprCtx name newBound newMbLoop val body

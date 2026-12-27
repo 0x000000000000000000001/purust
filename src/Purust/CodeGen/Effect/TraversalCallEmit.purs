@@ -17,7 +17,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, viewSliceOf)
@@ -366,7 +366,11 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
               Nothing -> "&" <> sv <> "[(" <> emitIdx alive <> ") as usize]"
         in case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
         Just (Tuple nm sliceVar) ->
-          pure (Tuple Int (if Set.member nm reuseContext.int32SliceVars then "(" <> sliceGet nm sliceVar <> " as i64)" else sliceGet nm sliceVar))
+          let intVal = case bceIdx nm of
+                Just "__BCE_STATIC__" -> intSliceGetUncheckedExpr reuseContext nm sliceVar ("(" <> emitIdx alive <> ") as usize")
+                Just uExpr -> intSliceGetUncheckedExpr reuseContext nm sliceVar uExpr
+                Nothing -> intSliceGetExpr reuseContext nm sliceVar ("(" <> emitIdx alive <> ") as usize")
+          in pure (Tuple Int intVal)
         Nothing -> case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.numArraySliceVars) of
           Just (Tuple nm sliceVar) -> pure (Tuple Number (sliceGet nm sliceVar))
           Nothing -> case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.f32ArraySliceVars) of

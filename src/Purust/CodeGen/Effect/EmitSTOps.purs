@@ -34,6 +34,7 @@ import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, countedUsize
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Effect.RefBorrowEmit (emitDiscardedScalarRefWriteExpr)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
+import Purust.Opt.STStringBuilder (emitDiscardedSTStringBuilderEffect)
 
 emitSTArrPokeExpr
   :: EmitExprFn -> Map.Map String String
@@ -394,7 +395,10 @@ emitDiscardedIntCellEffect
   -> Set.Set String
   -> NeutralExpr
   -> Maybe String
-emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive = go bound
+emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive = \expr0 ->
+  case emitDiscardedSTStringBuilderEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive expr0 of
+    Just sbStmt -> Just sbStmt
+    Nothing -> go bound expr0
   where
   emitInt curB curAlive e =
     let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curB curAlive false e

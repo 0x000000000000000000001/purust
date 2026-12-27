@@ -27,7 +27,7 @@ import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex, matchBceNoOverfl
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.Opt.STArrayOpt (shiftFromPowerOfTwoMask)
 
 emitPrimOp2Arm :: ExprCtx -> BackendOperator2 -> NeutralExpr -> NeutralExpr -> String
@@ -599,9 +599,10 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 Array elT | isFloat32Type elT -> "match &" <> view.arg <> "[" <> idxUsize <> "] { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
                 _ -> view.arg <> "[" <> idxUsize <> "].clone()"
           Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
-            Just (Tuple nm sliceVar) ->
-              if Set.member nm reuseContext.int32SliceVars then "(" <> sliceGet nm sliceVar <> " as i64)"
-              else sliceGet nm sliceVar
+            Just (Tuple nm sliceVar) -> case bceIdx nm of
+              Just "__BCE_STATIC__" -> intSliceGetUncheckedExpr reuseContext nm sliceVar ("(" <> idxCode <> ") as usize")
+              Just uExpr -> intSliceGetUncheckedExpr reuseContext nm sliceVar uExpr
+              Nothing -> intSliceGetExpr reuseContext nm sliceVar ("(" <> idxCode <> ") as usize")
             Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.numArraySliceVars) of
               Just (Tuple nm sliceVar) -> sliceGet nm sliceVar
               Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.f32ArraySliceVars) of

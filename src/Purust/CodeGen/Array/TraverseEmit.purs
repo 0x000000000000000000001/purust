@@ -738,6 +738,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                 if unwrapType elTy == Int then
                   "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
                   "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                  "        purust_core::IntItemsRef::Bytes(__fl_ints) => {\n" <> int32Iter <> "\n        }\n" <>
                   "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <> (if useI32Fold then int32IterI32 else int32Iter) <> "\n        }\n" <>
                   "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <> (if useI32Fold then intIterI32 else intIter) <> "\n        }\n" <>
                   "        _ => {\n" <> boxedIter <> "\n        }\n    }\n    __fl_acc\n}"

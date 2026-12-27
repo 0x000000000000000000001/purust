@@ -83,6 +83,7 @@ function mkMix(roundsExpr, xExpr, baseLvl) {
 const emptyCross = {
   externalPureFns: emptyMap,
   externalGpuMods: emptyMap,
+  externalStringInto: emptyMap,
   explainRouting: false,
 };
 

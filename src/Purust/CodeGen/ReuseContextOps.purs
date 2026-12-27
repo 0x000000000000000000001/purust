@@ -18,6 +18,10 @@ module Purust.CodeGen.ReuseContextOps
   , isArenaLocalVar
   , isArenaRcInVar
   , arenaEnumForVar
+  , isNarrowIntSlice
+  , intSliceGetExpr
+  , intSliceGetUncheckedExpr
+  , intSliceGetOptExpr
   ) where
 
 import Prelude
@@ -87,10 +91,17 @@ clearNestedFnLocals ctx = (clearBranchTargets ctx)
   , ownedDirectRecVars = Map.empty
   , intArraySliceVars = Map.empty
   , int32SliceVars = Set.empty
+  , byteSliceVars = Set.empty
+  , polyIntSliceVars = Set.empty
+  , asciiStrByteSliceVars = Map.empty
   , sliceOnlyIntVars = Set.empty
   , numArraySliceVars = Map.empty
   , f32ArraySliceVars = Map.empty
   , boxedArraySliceVars = Map.empty
+  , intSTArrVars = Map.empty
+  , strBuilderVars = Map.empty
+  , strBuilderFrozenVars = Map.empty
+  , strBuilderDiscardRet = false
   , borrowedFrozenSTArrs = Map.empty
   , flatRecSliceVars = Map.empty
   , adtArraySliceVars = Map.empty
@@ -142,6 +153,7 @@ shadowReuseVars names ctx =
           || Set.member s r.stackStrVars
           || Map.member s r.packedStr7Vars
           || Map.member s r.knownAsciiStrVars
+          || Map.member s r.asciiStrByteSliceVars
           || Set.member s r.knownAsciiCharVars
           || Set.member s r.borrowedAdtVars
           || Set.member s r.borrowedRcAdtVars
@@ -167,8 +179,14 @@ shadowReuseVars names ctx =
           || Map.member s r.intRefVars
           || Map.member s r.valRefVars
           || Map.member s r.intSTArrVars
+          || Map.member s r.strBuilderVars
+          || Map.member s r.strBuilderFrozenVars
+          || Map.member s r.strBuilderWorkers
+          || Array.any (\sw -> Array.elem s sw.captures) (Array.fromFoldable (Map.values r.strBuilderWorkers))
           || Map.member s r.intArraySliceVars
           || Set.member s r.int32SliceVars
+          || Set.member s r.byteSliceVars
+          || Set.member s r.polyIntSliceVars
           || Set.member s r.sliceOnlyIntVars
           || Map.member s r.numArraySliceVars
           || Map.member s r.f32ArraySliceVars
@@ -216,6 +234,7 @@ shadowReuseVars names ctx =
             , stackStrVars = Set.delete s r.stackStrVars
             , packedStr7Vars = Map.delete s r.packedStr7Vars
             , knownAsciiStrVars = Map.delete s r.knownAsciiStrVars
+            , asciiStrByteSliceVars = Map.delete s r.asciiStrByteSliceVars
             , knownAsciiCharVars = Set.delete s r.knownAsciiCharVars
             , borrowedAdtVars = Set.delete s r.borrowedAdtVars
             , borrowedRcAdtVars = Set.delete s r.borrowedRcAdtVars
@@ -241,8 +260,13 @@ shadowReuseVars names ctx =
             , intRefVars = Map.delete s r.intRefVars
             , valRefVars = Map.delete s r.valRefVars
             , intSTArrVars = Map.delete s r.intSTArrVars
+            , strBuilderVars = Map.delete s r.strBuilderVars
+            , strBuilderFrozenVars = Map.delete s r.strBuilderFrozenVars
+            , strBuilderWorkers = Map.filter (\sw -> not (Array.elem s sw.captures)) (Map.delete s r.strBuilderWorkers)
             , intArraySliceVars = Map.delete s r.intArraySliceVars
             , int32SliceVars = Set.delete s r.int32SliceVars
+            , byteSliceVars = Set.delete s r.byteSliceVars
+            , polyIntSliceVars = Set.delete s r.polyIntSliceVars
             , sliceOnlyIntVars = Set.delete s r.sliceOnlyIntVars
             , numArraySliceVars = Map.delete s r.numArraySliceVars
             , f32ArraySliceVars = Map.delete s r.f32ArraySliceVars
@@ -303,6 +327,10 @@ hasOutlineBlockingContext r =
     || isJust r.targetUnboxedEffScalar
     || isJust r.targetArrayPush
     || isJust r.targetStrOut
+    || not (Map.isEmpty r.strBuilderVars)
+    || not (Map.isEmpty r.strBuilderFrozenVars)
+    || not (Map.isEmpty r.asciiStrByteSliceVars)
+    || r.strBuilderDiscardRet
     || isJust r.altFailJoin
     || isJust r.spineInitVec
     || r.targetCowStr
@@ -328,8 +356,12 @@ isSpecialLocalVar r v =
     || Map.member v r.intRefVars
     || Map.member v r.valRefVars
     || Map.member v r.intSTArrVars
+    || Map.member v r.strBuilderVars
+    || Map.member v r.strBuilderFrozenVars
     || Map.member v r.intArraySliceVars
     || Set.member v r.int32SliceVars
+    || Set.member v r.byteSliceVars
+    || Set.member v r.polyIntSliceVars
     || Set.member v r.sliceOnlyIntVars
     || Map.member v r.numArraySliceVars
     || Map.member v r.f32ArraySliceVars
@@ -385,6 +417,8 @@ isDirectValueLocal r v =
     ( Map.member v r.intRefVars
         || Map.member v r.valRefVars
         || Map.member v r.intSTArrVars
+        || Map.member v r.strBuilderVars
+        || Map.member v r.strBuilderFrozenVars
         || Set.member v r.sliceOnlyIntVars
         || Map.member v r.scalarizedRecExitVars
         || Map.member v r.directRecPtrVars
@@ -477,6 +511,27 @@ arenaEnumForVar mbArena varNm defaultEnum = case mbArena of
     "crate::" <> ar.adt.arenaEnumName
   _ -> defaultEnum
 
+isNarrowIntSlice :: ReuseContext -> String -> Boolean
+isNarrowIntSlice r nm = Set.member nm r.int32SliceVars || Set.member nm r.byteSliceVars
+
+intSliceGetExpr :: ReuseContext -> String -> String -> String -> String
+intSliceGetExpr r nm sv uExpr =
+  if Set.member nm r.polyIntSliceVars then sv <> ".get_i64(" <> uExpr <> ")"
+  else if isNarrowIntSlice r nm then "(" <> sv <> "[" <> uExpr <> "] as i64)"
+  else sv <> "[" <> uExpr <> "]"
+
+intSliceGetUncheckedExpr :: ReuseContext -> String -> String -> String -> String
+intSliceGetUncheckedExpr r nm sv uExpr =
+  if Set.member nm r.polyIntSliceVars then "unsafe { " <> sv <> ".get_unchecked_i64(" <> uExpr <> ") }"
+  else if isNarrowIntSlice r nm then "(unsafe { *" <> sv <> ".get_unchecked(" <> uExpr <> ") } as i64)"
+  else "unsafe { *" <> sv <> ".get_unchecked(" <> uExpr <> ") }"
+
+intSliceGetOptExpr :: ReuseContext -> String -> String -> String -> String
+intSliceGetOptExpr r nm sv uExpr =
+  if Set.member nm r.polyIntSliceVars then sv <> ".get_opt_i64(" <> uExpr <> ")"
+  else if isNarrowIntSlice r nm then sv <> ".get(" <> uExpr <> ").copied().map(|__x| __x as i64)"
+  else sv <> ".get(" <> uExpr <> ").copied()"
+
 emptyReuseContext :: ReuseContext
 emptyReuseContext =
   { workers: Set.empty
@@ -504,6 +559,8 @@ emptyReuseContext =
   , hasLockedOuterSTArr: false
   , intArraySliceVars: Map.empty
   , int32SliceVars: Set.empty
+  , byteSliceVars: Set.empty
+  , polyIntSliceVars: Set.empty
   , sliceOnlyIntVars: Set.empty
   , numArraySliceVars: Map.empty
   , f32ArraySliceVars: Map.empty
@@ -581,6 +638,7 @@ emptyReuseContext =
   , localStrAsciiLoops: Map.empty
   , localCapAsciiLoops: Map.empty
   , knownAsciiStrVars: Map.empty
+  , asciiStrByteSliceVars: Map.empty
   , knownAsciiCharVars: Set.empty
   , unboxedVars: Map.empty
   , unboxedRecStateVars: Map.empty
@@ -614,6 +672,11 @@ emptyReuseContext =
   , activeArena: Nothing
   , localArenaRecLoops: Map.empty
   , stringIntoFns: Map.empty
+  , optStringIntoFns: Map.empty
+  , strBuilderVars: Map.empty
+  , strBuilderFrozenVars: Map.empty
+  , strBuilderWorkers: Map.empty
+  , strBuilderDiscardRet: false
   , targetStrOut: Nothing
   , localInt32Vars: Set.empty
   , smallMulIntVars: Set.empty

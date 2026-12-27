@@ -69,6 +69,7 @@ sliceVarsOf r =
     , r.numArraySliceVars
     , r.f32ArraySliceVars
     , r.boxedArraySliceVars
+    , r.asciiStrByteSliceVars
     , map _.sliceVar r.flatRecSliceVars
     ]
 
@@ -368,11 +369,18 @@ scanArmSliceReads currentMod sliceMap0 ivVars0 invVars0 outerGuard armAdj0 =
     in mergeSliceReadScan sub here
   go slices ivs invs aliases staticVars curAdj e@(NeutralExpr syn) = case syn of
     PrimOp (Op2 OpArrayIndex arrE idxE) -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
-    App fn args
-      | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl"
-      , [ arrE, idxE ] <- NonEmptyArray.toArray args -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
-    UncurriedApp fn [ arrE, idxE ]
-      | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
+    App fn args -> case directCallName currentMod fn, NonEmptyArray.toArray args of
+      Just "Data_Array_unsafeIndexImpl", [ arrE, idxE ] -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
+      Just "Data_Array_index", [ arrE, idxE ] -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
+      Just "Data_Array_indexImpl", [ _, _, arrE, idxE ] -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
+      Just "Data_String_CodeUnits_charAt", [ idxE, strE ] -> recordRead slices ivs invs aliases staticVars curAdj strE idxE
+      Just "Data_String_CodeUnits__charAt", [ _, _, idxE, strE ] -> recordRead slices ivs invs aliases staticVars curAdj strE idxE
+      _, _ -> Array.foldl (\acc ch -> mergeSliceReadScan acc (go slices ivs invs aliases staticVars curAdj ch)) emptySliceReadScan (exprChildren e)
+    UncurriedApp fn args -> case directCallName currentMod fn, args of
+      Just "Data_Array_unsafeIndexImpl", [ arrE, idxE ] -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
+      Just "Data_Array_indexImpl", [ _, _, arrE, idxE ] -> recordRead slices ivs invs aliases staticVars curAdj arrE idxE
+      Just "Data_String_CodeUnits__charAt", [ _, _, idxE, strE ] -> recordRead slices ivs invs aliases staticVars curAdj strE idxE
+      _, _ -> Array.foldl (\acc ch -> mergeSliceReadScan acc (go slices ivs invs aliases staticVars curAdj ch)) emptySliceReadScan (exprChildren e)
     Branch pairs fb ->
       let pairsArr = NonEmptyArray.toArray pairs
           mbOg = guardActive ivs invs

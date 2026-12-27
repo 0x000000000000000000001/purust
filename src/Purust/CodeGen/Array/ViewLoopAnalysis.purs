@@ -7,6 +7,8 @@ module Purust.CodeGen.Array.ViewLoopAnalysis
   , collectHoistableLoopArraysMany
   , wrapHoistedLoopArraySlices
   , wrapHoistedLoopArraySlicesMulti
+  , wrapHoistedAsciiStrByteSlices
+  , hasHoistableAsciiStrs
   ) where
 
 import Prelude
@@ -23,11 +25,12 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Data.String.CodeUnits as SCU
 import Purust.CodeGen.Types (CyclicViewLoopSpec, FusedOptCall(..), ReuseContext)
 import Purust.CodeGen.ReuseContextOps (isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
-import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.Ir.Core (exprSizeWithin, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall, wrapColdFallback)
 
 -- Array operands of direct index reads, in no particular order.
@@ -372,6 +375,114 @@ wrapHoistedLoopArraySlices
 wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody emitLoop =
   wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseContext loopBound varyingVars [ rootBody ] emitLoop
 
+collectHoistableAsciiStrs
+  :: String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> Array { varName :: String, isBorrowed :: Boolean, isDirectPursStr :: Boolean }
+collectHoistableAsciiStrs currentMod reuseContext loopBound varyingVars roots =
+  let
+    identOf mbId lvl = case mbId of
+      Just (Ident n) -> sanitizeIdent n
+      Nothing -> "lvl_" <> show (unwrap lvl)
+    emptyInfo = { strs: Set.empty, shadowed: Set.empty }
+    merge a b = { strs: Set.union a.strs b.strs, shadowed: Set.union a.shadowed b.shadowed }
+    collect e@(NeutralExpr syn) =
+      let fromSelf = case matchFusedOptCall currentMod e of
+            Just (OptCharAt _ sExpr) -> case localVarName sExpr of
+              Just nm -> { strs: Set.singleton nm, shadowed: Set.empty }
+              Nothing -> emptyInfo
+            _ -> emptyInfo
+          childRes = case syn of
+            Let mbId lvl v b ->
+              let r = merge (collect v) (collect b)
+              in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
+            EffectBind mbId lvl v b ->
+              let r = merge (collect v) (collect b)
+              in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
+            LetRec _ bs b ->
+              Array.foldl (\acc (Tuple (Ident n) v) ->
+                let r = merge acc (collect v)
+                in r { shadowed = Set.insert (sanitizeIdent n) r.shadowed }) (collect b) (NonEmptyArray.toArray bs)
+            Abs ps b ->
+              let r = collect b
+                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) (NonEmptyArray.toArray ps))
+              in r { shadowed = Set.union psSet r.shadowed }
+            UncurriedAbs ps b ->
+              let r = collect b
+                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
+              in r { shadowed = Set.union psSet r.shadowed }
+            UncurriedEffectAbs ps b ->
+              let r = collect b
+                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
+              in r { shadowed = Set.union psSet r.shadowed }
+            _ -> Array.foldl (\acc ch -> merge acc (collect ch)) emptyInfo (exprChildren e)
+      in merge fromSelf childRes
+    info = Array.foldl (\acc r -> merge acc (collect r)) emptyInfo roots
+    isDirectPursStr nm =
+      not (Set.member nm reuseContext.borrowedStrVars)
+        && not (Set.member nm reuseContext.stackStrVars)
+        && not (Map.member nm reuseContext.packedStr7Vars)
+        && not (Set.member nm reuseContext.stackStrAccParams)
+        && not (Map.member nm reuseContext.unboxedVars)
+        && map unwrapType (Map.lookup nm loopBound) == Just String
+  in Array.take 2 $ Array.mapMaybe (\nm ->
+    let isBorrowed = Set.member nm reuseContext.borrowedStrVars
+        isStack = Set.member nm reuseContext.stackStrVars
+        isDirect = isDirectPursStr nm
+    in if Set.member nm varyingVars
+         || Set.member nm info.shadowed
+         || Map.member nm reuseContext.asciiStrByteSliceVars
+         || not (isBorrowed || isStack || isDirect) then Nothing
+       else Just { varName: nm, isBorrowed, isDirectPursStr: isDirect }
+  ) (Array.fromFoldable info.strs)
+
+hasHoistableAsciiStrs
+  :: String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> Boolean
+hasHoistableAsciiStrs currentMod reuseContext loopBound varyingVars roots =
+  not reuseContext.devMode && not (Array.null (collectHoistableAsciiStrs currentMod reuseContext loopBound varyingVars roots))
+
+wrapHoistedAsciiStrByteSlices
+  :: String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> (ReuseContext -> String)
+  -> String
+wrapHoistedAsciiStrByteSlices currentMod reuseContext loopBound varyingVars roots emitLoop =
+  let
+    eligible = collectHoistableAsciiStrs currentMod reuseContext loopBound varyingVars roots
+    withinConst = Array.all (exprSizeWithin 1200) roots
+    withinKnown = Array.all (exprSizeWithin 600) roots
+    withinUnknown = Array.all (exprSizeWithin 300) roots
+    wrapOne entry innerEmit r =
+      let nm = entry.varName
+          bsVar = "__purust_sbs_" <> nm
+          bytesExpr = if entry.isBorrowed then nm <> ".as_bytes()" else nm <> ".as_str().as_bytes()"
+          rFast = r
+            { asciiStrByteSliceVars = Map.insert nm bsVar r.asciiStrByteSliceVars
+            , knownAsciiStrVars = Map.insert nm "true" r.knownAsciiStrVars
+            }
+      in case Map.lookup nm r.knownAsciiStrVars of
+        Just "true" ->
+          "{\n    let " <> bsVar <> ": &[u8] = " <> bytesExpr <> ";\n    " <> innerEmit rFast <> "\n}"
+        Just av | (withinConst && SCU.take 15 av == "__PURUST_ASCII_") || withinKnown ->
+          "if " <> av <> " {\n    let " <> bsVar <> ": &[u8] = " <> bytesExpr <> ";\n    " <> innerEmit rFast <> "\n} else {\n    " <> innerEmit r <> "\n}"
+        Nothing | withinUnknown ->
+          let ascCheck = if entry.isDirectPursStr then "(" <> nm <> ").is_ascii_fast()" else "(" <> nm <> ").is_ascii()"
+          in "if " <> ascCheck <> " {\n    let " <> bsVar <> ": &[u8] = " <> bytesExpr <> ";\n    " <> innerEmit rFast <> "\n} else {\n    " <> innerEmit r <> "\n}"
+        _ -> innerEmit r
+  in if reuseContext.devMode || Array.null eligible then emitLoop reuseContext
+     else (Array.foldr wrapOne emitLoop eligible) reuseContext
+
 wrapHoistedLoopArraySlicesMulti
   :: ValueEnums
   -> String
@@ -382,16 +493,23 @@ wrapHoistedLoopArraySlicesMulti
   -> Array NeutralExpr
   -> (ReuseContext -> String)
   -> String
-wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots emitLoop =
-  let specs = collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots
+wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots rawEmitLoop =
+  let emitLoop r = wrapHoistedAsciiStrByteSlices currentMod r loopBound varyingVars roots rawEmitLoop
+      specs = collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots
       sliceVarFor s = (if s.kind == "int" then "__purust_isl_" else if s.kind == "num" then "__purust_nsl_" else if s.kind == "f32" then "__purust_fsl_" else "__purust_bsl_") <> s.varName
-      sliceMethodFor isI32 s = if s.kind == "int" then (if isI32 then "int32_array_slice_now" else "int_array_slice_now") else if s.kind == "num" then "number_array_slice_now" else if s.kind == "f32" then "float32_array_slice_now" else "boxed_array_slice_now"
+      sliceMethodFor mode s = if s.kind == "int" then (if mode == "u8" then "byte_array_slice_now" else if mode == "i32" then "int32_array_slice_now" else if mode == "poly" then "int_slice_now" else "int_array_slice_now") else if s.kind == "num" then "number_array_slice_now" else if s.kind == "f32" then "float32_array_slice_now" else "boxed_array_slice_now"
       adtSliceVarFor s = "__purust_tsl_" <> s.varName
-      addSlice isI32 r s sv =
-        if s.kind == "int" then r { intArraySliceVars = Map.insert s.varName sv r.intArraySliceVars, int32SliceVars = if isI32 then Set.insert s.varName r.int32SliceVars else Set.delete s.varName r.int32SliceVars }
+      addSlice mode r s sv =
+        if s.kind == "int" then r
+          { intArraySliceVars = Map.insert s.varName sv r.intArraySliceVars
+          , byteSliceVars = if mode == "u8" then Set.insert s.varName r.byteSliceVars else Set.delete s.varName r.byteSliceVars
+          , int32SliceVars = if mode == "i32" then Set.insert s.varName r.int32SliceVars else Set.delete s.varName r.int32SliceVars
+          , polyIntSliceVars = if mode == "poly" then Set.insert s.varName r.polyIntSliceVars else Set.delete s.varName r.polyIntSliceVars
+          }
         else if s.kind == "num" then r { numArraySliceVars = Map.insert s.varName sv r.numArraySliceVars }
         else if s.kind == "f32" then r { f32ArraySliceVars = Map.insert s.varName sv r.f32ArraySliceVars }
         else r { boxedArraySliceVars = Map.insert s.varName sv r.boxedArraySliceVars }
+      smallRoots = Array.all (exprSizeWithin 180) roots
       wrapAdtVec s sv innerEmit r = case s.adtInner of
         Nothing -> innerEmit r
         Just ai ->
@@ -408,54 +526,62 @@ wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseCon
     [ s0 ] ->
       let sv0 = sliceVarFor s0
       in if s0.kind == "int" then
-           let r32 = addSlice true reuseContext s0 sv0
-               r64 = addSlice false reuseContext s0 sv0
+           let rU8 = addSlice "u8" reuseContext s0 sv0
+               r32 = addSlice "i32" reuseContext s0 sv0
+               r64 = addSlice "i64" reuseContext s0 sv0
                slowBranch = "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
-           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
+           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").byte_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop rU8 <> "\n    } else if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
          else
-           let m0 = sliceMethodFor false s0
-               fastReuse = addSlice false reuseContext s0 sv0
+           let m0 = sliceMethodFor "i64" s0
+               fastReuse = addSlice "i64" reuseContext s0 sv0
                fallback = if s0.isPoly then emitLoop reuseContext else wrapColdFallback (emitLoop reuseContext)
            in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ")." <> m0 <> "() {\n        " <> wrapAdtVec s0 sv0 emitLoop fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
     [ s0, s1 ] ->
       let sv0 = sliceVarFor s0
           sv1 = sliceVarFor s1
-      in if s0.kind == "int" || s1.kind == "int" then
-           let m0_32 = sliceMethodFor true s0
-               m1_32 = sliceMethodFor true s1
-               m0_64 = sliceMethodFor false s0
-               m1_64 = sliceMethodFor false s1
-               r32 = addSlice true (addSlice true reuseContext s0 sv0) s1 sv1
-               r64 = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
-               slowBranch = "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_64 <> "(), (" <> s1.varName <> ")." <> m1_64 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
-           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_32 <> "(), (" <> s1.varName <> ")." <> m1_32 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
+          wrap2 r = wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r
+          pairArm m0 m1 =
+            let r = addSlice m1 (addSlice m0 reuseContext s0 sv0) s1 sv1
+            in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> sliceMethodFor m0 s0 <> "(), (" <> s1.varName <> ")." <> sliceMethodFor m1 s1 <> "()) {\n        " <> wrap2 r <> "\n    }"
+      in if s0.kind == "int" && s1.kind == "int" then
+           let coldPoly = (if smallRoots then "" else pairArm "i32" "u8" <> " else ") <> pairArm "poly" "poly" <> " else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in pairArm "u8" "i32"
+             <> " else " <> pairArm "i32" "i32"
+             <> " else " <> pairArm "u8" "u8"
+             <> (if smallRoots then " else " <> pairArm "i32" "u8" else "")
+             <> " else {\n        " <> wrapColdFallback coldPoly <> "\n    }"
+         else if s0.kind == "int" || s1.kind == "int" then
+           let slowBranch = pairArm "i64" "i64" <> " else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in pairArm "u8" "u8" <> " else " <> pairArm "i32" "i32" <> " else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
          else
-           let m0 = sliceMethodFor false s0
-               m1 = sliceMethodFor false s1
-               fastReuse = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
+           let m0 = sliceMethodFor "i64" s0
+               m1 = sliceMethodFor "i64" s1
+               fastReuse = addSlice "i64" (addSlice "i64" reuseContext s0 sv0) s1 sv1
                fallback = if s0.isPoly || s1.isPoly then emitLoop reuseContext else wrapColdFallback (emitLoop reuseContext)
-           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrap2 fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
     [ s0, s1, s2 ] ->
       let sv0 = sliceVarFor s0
           sv1 = sliceVarFor s1
           sv2 = sliceVarFor s2
           wrapAll r = wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 (\r1 -> wrapAdtVec s2 sv2 emitLoop r1) r0) r
-      in if s0.kind == "int" || s1.kind == "int" || s2.kind == "int" then
-           let m0_32 = sliceMethodFor true s0
-               m1_32 = sliceMethodFor true s1
-               m2_32 = sliceMethodFor true s2
-               m0_64 = sliceMethodFor false s0
-               m1_64 = sliceMethodFor false s1
-               m2_64 = sliceMethodFor false s2
-               r32 = addSlice true (addSlice true (addSlice true reuseContext s0 sv0) s1 sv1) s2 sv2
-               r64 = addSlice false (addSlice false (addSlice false reuseContext s0 sv0) s1 sv1) s2 sv2
-               slowBranch = "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> "), std::option::Option::Some(" <> sv2 <> ")) = ((" <> s0.varName <> ")." <> m0_64 <> "(), (" <> s1.varName <> ")." <> m1_64 <> "(), (" <> s2.varName <> ")." <> m2_64 <> "()) {\n        " <> wrapAll r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
-           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> "), std::option::Option::Some(" <> sv2 <> ")) = ((" <> s0.varName <> ")." <> m0_32 <> "(), (" <> s1.varName <> ")." <> m1_32 <> "(), (" <> s2.varName <> ")." <> m2_32 <> "()) {\n        " <> wrapAll r32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
+          triArm m0 m1 m2 =
+            let r = addSlice m2 (addSlice m1 (addSlice m0 reuseContext s0 sv0) s1 sv1) s2 sv2
+            in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> "), std::option::Option::Some(" <> sv2 <> ")) = ((" <> s0.varName <> ")." <> sliceMethodFor m0 s0 <> "(), (" <> s1.varName <> ")." <> sliceMethodFor m1 s1 <> "(), (" <> s2.varName <> ")." <> sliceMethodFor m2 s2 <> "()) {\n        " <> wrapAll r <> "\n    }"
+          intCount = (if s0.kind == "int" then 1 else 0) + (if s1.kind == "int" then 1 else 0) + (if s2.kind == "int" then 1 else 0)
+      in if intCount >= 2 then
+           let coldPoly = (if smallRoots then "" else triArm "u8" "u8" "u8" <> " else ") <> triArm "poly" "poly" "poly" <> " else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in (if s0.kind == "int" then triArm "u8" "i32" "i32" <> " else " else "")
+             <> triArm "i32" "i32" "i32"
+             <> (if smallRoots then " else " <> triArm "u8" "u8" "u8" else "")
+             <> " else {\n        " <> wrapColdFallback coldPoly <> "\n    }"
+         else if intCount == 1 then
+           let slowBranch = triArm "i64" "i64" "i64" <> " else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in triArm "u8" "u8" "u8" <> " else " <> triArm "i32" "i32" "i32" <> " else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
          else
-           let m0 = sliceMethodFor false s0
-               m1 = sliceMethodFor false s1
-               m2 = sliceMethodFor false s2
-               fastReuse = addSlice false (addSlice false (addSlice false reuseContext s0 sv0) s1 sv1) s2 sv2
+           let m0 = sliceMethodFor "i64" s0
+               m1 = sliceMethodFor "i64" s1
+               m2 = sliceMethodFor "i64" s2
+               fastReuse = addSlice "i64" (addSlice "i64" (addSlice "i64" reuseContext s0 sv0) s1 sv1) s2 sv2
                fallback = if s0.isPoly || s1.isPoly || s2.isPoly then emitLoop reuseContext else wrapColdFallback (emitLoop reuseContext)
            in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> "), std::option::Option::Some(" <> sv2 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "(), (" <> s2.varName <> ")." <> m2 <> "()) {\n        " <> wrapAll fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
     _ -> emitLoop reuseContext

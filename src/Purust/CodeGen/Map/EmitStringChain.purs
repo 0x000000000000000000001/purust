@@ -27,7 +27,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Either (Either(..))
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LinearStrMapOp(..), ReuseContext, UnboxedRetKind(..))
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, intSliceGetOptExpr, isArenaLocalVar, isArenaRcInVar)
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, eqPureKeyExpr, inferTypeExpr)
@@ -311,8 +311,7 @@ tryEmitFusedLetLeaf emitExpr renames valueEnums currentMod allZeroArity reuseCon
                 idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields curBound idxExpr) idxRaw
             in case localVarName arrExpr >>= \aNm -> map (Tuple aNm) (Map.lookup aNm reuseContext.intArraySliceVars) of
               Just (Tuple aNm slVar) ->
-                let getSfx = if Set.member aNm reuseContext.int32SliceVars then ".copied().map(|__x| __x as i64)" else ".copied()"
-                    optE = "{ let __ia_i: i64 = " <> idxCode <> "; if __ia_i >= 0 { " <> slVar <> ".get(__ia_i as usize)" <> getSfx <> " } else { std::option::Option::None } }"
+                let optE = "{ let __ia_i: i64 = " <> idxCode <> "; if __ia_i >= 0 { " <> intSliceGetOptExpr reuseContext aNm slVar "__ia_i as usize" <> " } else { std::option::Option::None } }"
                 in Just (emitBranchLet "" optE fVar Int pl)
               Nothing -> case localVarName arrExpr of
                 Just aNm ->

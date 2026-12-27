@@ -1,8 +1,8 @@
 diff --git a/src/Node/Buffer/Immutable.rs b/src/Node/Buffer/Immutable.rs
-index cceae25..d25e638 100644
+index cceae25..0bea0b7 100644
 --- a/src/Node/Buffer/Immutable.rs
 +++ b/src/Node/Buffer/Immutable.rs
-@@ -165,11 +165,17 @@ pub fn Node_Buffer_Immutable_alloc(size: i64) -> Rc<ImmutableBuffer> {
+@@ -165,11 +165,19 @@ pub fn Node_Buffer_Immutable_alloc(size: i64) -> Rc<ImmutableBuffer> {
  }
  
  pub fn Node_Buffer_Immutable_fromArray(values: crate::UnknownType) -> Rc<ImmutableBuffer> {
@@ -11,7 +11,9 @@ index cceae25..d25e638 100644
 -        .iter()
 -        .map(|value| value.unwrap_int() as u8)
 -        .collect();
-+    let bytes = if let Some(ints) = values.int32_array_slice_now() {
++    let bytes = if let Some(b) = values.byte_array_slice_now() {
++        b.to_vec()
++    } else if let Some(ints) = values.int32_array_slice_now() {
 +        ints.iter().map(|&value| value as u8).collect()
 +    } else if let Some(ints) = values.int_array_slice_now() {
 +        ints.iter().map(|&value| value as u8).collect()
@@ -25,7 +27,7 @@ index cceae25..d25e638 100644
      purust_buffer_from_bytes(bytes)
  }
  
-@@ -186,13 +192,9 @@ pub fn Node_Buffer_Immutable_toArrayBuffer(
+@@ -186,13 +194,9 @@ pub fn Node_Buffer_Immutable_toArrayBuffer(
  }
  
  pub fn Node_Buffer_Immutable_toArray(buffer: Rc<ImmutableBuffer>) -> crate::UnknownType {
@@ -38,11 +40,11 @@ index cceae25..d25e638 100644
 -    )
 +    let data = buffer.data.lock().unwrap();
 +    let bytes = &data[buffer.offset..buffer.offset + buffer.length];
-+    purust_core::mk_int32_array(bytes.iter().map(|&byte| byte as i32).collect())
++    purust_core::mk_byte_array(bytes.to_vec())
  }
  
  pub fn Node_Buffer_Immutable_size(buffer: Rc<ImmutableBuffer>) -> i64 {
-@@ -295,9 +297,11 @@ pub fn Node_Buffer_Immutable_getAtOffsetImpl() -> crate::UnknownType {
+@@ -295,9 +299,11 @@ pub fn Node_Buffer_Immutable_getAtOffsetImpl() -> crate::UnknownType {
          let nullable = if offset < 0 || offset as usize >= buffer.len() {
              Purs_Data_Nullable::Data_Nullable_null()
          } else {

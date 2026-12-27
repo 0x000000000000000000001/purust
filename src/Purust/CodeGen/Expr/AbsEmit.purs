@@ -105,6 +105,7 @@ closureMustCloneOutside reuseContext alive =
   Set.unions
     [ alive
     , Map.keys reuseContext.intArraySliceVars
+    , Map.keys reuseContext.asciiStrByteSliceVars
     , Map.keys reuseContext.linearLoopMaps
     , Map.keys reuseContext.directRecPtrVars
     , reuseContext.borrowedRefValVars

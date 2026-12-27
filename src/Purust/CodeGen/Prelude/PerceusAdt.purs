@@ -87,6 +87,7 @@ perceusAdtRuntimeSource =
   "            Value::Record(p) => p.freeze_immortal(),\n" <>
   "            Value::SharedString(s) => s.freeze_immortal(),\n" <>
   "            Value::Array(arr) => { if arr.mark_immortal() { for v in arr.iter() { v.freeze_immortal(); } } }\n" <>
+  "            Value::ByteArray(arr) => { arr.mark_immortal(); }\n" <>
   "            Value::Int32Array(arr) => { arr.mark_immortal(); }\n" <>
   "            Value::IntArray(arr) => { arr.mark_immortal(); }\n" <>
   "            Value::NumberArray(arr) => { arr.mark_immortal(); }\n" <>

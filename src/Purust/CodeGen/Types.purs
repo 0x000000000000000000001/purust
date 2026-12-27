@@ -27,7 +27,7 @@ module Purust.CodeGen.Types
   , ReuseContext
   , LoopContext
   , ArrayPushTarget(..)
-  , StringIntoSpec
+  , OptStringIntoSpec, StrBuilderVar, StrBuilderFrozenVar, StrBuilderWorkerSpec
   , ArrayView
   , CyclicViewLoopSpec
   , InlineEffectLoop(..)
@@ -77,8 +77,8 @@ import Prelude
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.Syntax (Level)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind, STWorkerSpec)
-import Purust.CodeGen.Array.RoutingTypes (STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec) as STWorkerTypesReExport
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind, STWorkerSpec, StringIntoSpec)
+import Purust.CodeGen.Array.RoutingTypes (STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec, StringIntoSpec) as STWorkerTypesReExport
 import Purust.Analysis.ChildCalls as ChildCalls
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.DataLayout (ValueEnums)
@@ -380,7 +380,7 @@ type ReuseContext =
   , hasLockedOuterSTArr :: Boolean
   , borrowedFrozenSTArrs :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
   , intArraySliceVars :: Map String String
-  , int32SliceVars :: Set String
+  , int32SliceVars :: Set String, byteSliceVars :: Set String, polyIntSliceVars :: Set String
   , sliceOnlyIntVars :: Set String
   , numArraySliceVars :: Map String String, f32ArraySliceVars :: Map String String
   , boxedArraySliceVars :: Map String String
@@ -452,7 +452,7 @@ type ReuseContext =
   , sborrowAsciiFns :: Map String (Array Int)
   , localStrAsciiLoops :: Map String (Array Int)
   , localCapAsciiLoops :: Map String (Array String)
-  , knownAsciiStrVars :: Map String String
+  , knownAsciiStrVars :: Map String String, asciiStrByteSliceVars :: Map String String
   , knownAsciiCharVars :: Set String
   , unboxedVars :: Map String UnboxedRetKind
   , unboxedRecStateVars :: Map String UnboxedRecStateVar
@@ -484,7 +484,8 @@ type ReuseContext =
   , arenaEqWorkers :: Set String
   , activeArena :: Maybe ActiveArenaSpec
   , localArenaRecLoops :: Map String { arenaParamIdxs :: Set Int, takesArena :: Boolean }
-  , stringIntoFns :: Map String StringIntoSpec
+  , stringIntoFns :: Map String StringIntoSpec, optStringIntoFns :: Map String OptStringIntoSpec
+  , strBuilderVars :: Map String StrBuilderVar, strBuilderFrozenVars :: Map String StrBuilderFrozenVar, strBuilderWorkers :: Map String StrBuilderWorkerSpec, strBuilderDiscardRet :: Boolean
   , targetStrOut :: Maybe String
   , localInt32Vars :: Set String
   , smallMulIntVars :: Set String
@@ -496,12 +497,10 @@ type ReuseContext =
   , devMode :: Boolean, autoPar :: Boolean, threadedMode :: Boolean, privateArcAdts :: Set String, localPureFns :: Map String PureFnInfo, gpuCtx :: Maybe BackendModule, extGpuMods :: Map String GpuExportMod, explainRouting :: Boolean
   }
 
-type StringIntoSpec =
-  { arity :: Int
-  , adtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
-  , strBorrow :: Maybe (Set Int)
-  , asciiIdxs :: Array Int
-  }
+type OptStringIntoSpec = { arity :: Int, fnName :: String, adtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }, strBorrow :: Maybe (Set Int) }
+type StrBuilderVar = { sbVar :: String, sep :: String, firstFlag :: Maybe String, isDirectOut :: Boolean }
+type StrBuilderFrozenVar = { sbVar :: String, sep :: String, isDirectOut :: Boolean }
+type StrBuilderWorkerSpec = { workerName :: String, arity :: Int, sbParamIdx :: Int, captures :: Array String, discardsRet :: Boolean }
 
 -- A self-recursive loop under tail-call compilation. `view` records a captured
 -- `Array Int` that the body reads by index: the loop is then also generated

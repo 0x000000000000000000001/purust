@@ -280,31 +280,35 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                   NeutralExpr (App f as)
                     | Just "Data_String_Common_joinWith" <- directCallName currentMod f
                     , [ sepE, arrE ] <- NonEmptyArray.toArray as ->
-                        let sepAlive = Set.union aliveForP (freeVariables arrE)
-                            sepInfo = case stripCodegenWrappers sepE of
-                              NeutralExpr (Lit (LitString s)) -> { decl: "", ref: rustStrLiteral s }
-                              _ -> case localVarName sepE of
-                                Just nm | Set.member nm reuseContext.borrowedStrVars -> { decl: "", ref: nm }
-                                Just nm | not (isSpecialLocal nm) && map unwrapType (Map.lookup nm bound) == Just String -> { decl: "", ref: nm <> ".as_str()" }
-                                _ ->
-                                  let sRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound sepAlive false sepE
-                                      sTy = inferTypeExpr currentMod aritiesMap globalClassFields bound sepE
-                                      sOwned = boxUnbox renames valueEnums globalClassFields currentMod String sTy sRaw
-                                      sVar = varName <> "_sep"
-                                  in { decl: "    let " <> sVar <> ": purust_core::PursString = " <> sOwned <> ";\n", ref: sVar <> ".as_str()" }
-                            arrInfo = case localVarName arrE of
-                              Just nm | isDirectValueLocal reuseContext nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
-                                { decl: "", ref: borrowValueLocalExpr reuseContext nm }
-                              _ ->
-                                let aRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arrE
-                                    aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arrE
-                                    aVal = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aRaw
-                                    aVar = varName <> "_arr"
-                                in { decl: "    let " <> aVar <> ": crate::UnknownType = " <> aVal <> ";\n", ref: "&" <> aVar }
-                        in { decl: sepInfo.decl <> arrInfo.decl
-                           , cap: "32"
-                           , push: "    purust_core::purust_str_join_with_into(&mut *__sb, " <> sepInfo.ref <> ", " <> arrInfo.ref <> ");\n"
-                           }
+                        case localVarName arrE >>= \fnm -> Map.lookup fnm reuseContext.strBuilderFrozenVars of
+                          Just fb ->
+                            { decl: "", cap: fb.sbVar <> ".len()", push: if fb.isDirectOut then "" else "    __sb.push_str(" <> fb.sbVar <> ".as_str());\n" }
+                          Nothing ->
+                            let sepAlive = Set.union aliveForP (freeVariables arrE)
+                                sepInfo = case stripCodegenWrappers sepE of
+                                  NeutralExpr (Lit (LitString s)) -> { decl: "", ref: rustStrLiteral s }
+                                  _ -> case localVarName sepE of
+                                    Just nm | Set.member nm reuseContext.borrowedStrVars -> { decl: "", ref: nm }
+                                    Just nm | not (isSpecialLocal nm) && map unwrapType (Map.lookup nm bound) == Just String -> { decl: "", ref: nm <> ".as_str()" }
+                                    _ ->
+                                      let sRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound sepAlive false sepE
+                                          sTy = inferTypeExpr currentMod aritiesMap globalClassFields bound sepE
+                                          sOwned = boxUnbox renames valueEnums globalClassFields currentMod String sTy sRaw
+                                          sVar = varName <> "_sep"
+                                      in { decl: "    let " <> sVar <> ": purust_core::PursString = " <> sOwned <> ";\n", ref: sVar <> ".as_str()" }
+                                arrInfo = case localVarName arrE of
+                                  Just nm | isDirectValueLocal reuseContext nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
+                                    { decl: "", ref: borrowValueLocalExpr reuseContext nm }
+                                  _ ->
+                                    let aRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arrE
+                                        aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arrE
+                                        aVal = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aRaw
+                                        aVar = varName <> "_arr"
+                                    in { decl: "    let " <> aVar <> ": crate::UnknownType = " <> aVal <> ";\n", ref: "&" <> aVar }
+                            in { decl: sepInfo.decl <> arrInfo.decl
+                               , cap: "32"
+                               , push: "    purust_core::purust_str_join_with_into(&mut *__sb, " <> sepInfo.ref <> ", " <> arrInfo.ref <> ");\n"
+                               }
                   NeutralExpr (App f as)
                     | Just arrE <- (case directCallName currentMod f, NonEmptyArray.toArray as of
                         Just "Data_String_CodePoints_fromCodePointArray", [ a ] -> Just a

@@ -574,6 +574,15 @@ mod Purs_Data_Array_ST {
                 PurustSTBuf::Boxed(v) => { v.push(val); v.len() }
             }
         }
+        pub fn as_slice_int32s(&self) -> Option<&[i32]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Int32s(v) => Some(v.as_slice()), _ => None } }
+        pub fn ensure_slice_int32s(&mut self) -> Option<&[i32]> { self.as_slice_int32s() }
+        pub fn as_slice_numbers(&self) -> Option<&[f64]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Numbers(v) => Some(v.as_slice()), _ => None } }
+        pub fn as_slice_bools(&self) -> Option<&[bool]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Bools(v) => Some(v.as_slice()), _ => None } }
+        pub fn as_slice_boxed(&self) -> Option<&[crate::UnknownType]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Boxed(v) => Some(v.as_slice()), _ => None } }
+        pub fn ensure_mut_int32s(&mut self) -> Option<&mut Vec<i32>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Int32s(Vec::new()); } match self { PurustSTBuf::Int32s(v) => Some(v), _ => None } }
+        pub fn ensure_mut_numbers(&mut self) -> Option<&mut Vec<f64>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Numbers(Vec::new()); } match self { PurustSTBuf::Numbers(v) => Some(v), _ => None } }
+        pub fn ensure_mut_bools(&mut self) -> Option<&mut Vec<bool>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Bools(Vec::new()); } match self { PurustSTBuf::Bools(v) => Some(v), _ => None } }
+        pub fn ensure_mut_boxed(&mut self) -> Option<&mut Vec<crate::UnknownType>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Boxed(Vec::new()); } match self { PurustSTBuf::Boxed(v) => Some(v), _ => None } }
     }
     pub struct PurustSTArray(pub crate::perceus_ptr::STCell<PurustSTBuf>);
     impl PurustSTArray {

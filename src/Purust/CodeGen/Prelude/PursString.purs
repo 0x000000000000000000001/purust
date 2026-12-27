@@ -624,6 +624,36 @@ pursStringRuntimeSource =
   "        Self::from_str_slice(&s[b_off..e_off])\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
+  "    pub fn slice_cu_into(&self, begin: i64, end: i64, out: &mut String) {\n" <>
+  "        let cu_len = self.cu_len();\n" <>
+  "        let start_cu = if begin < 0 { (cu_len + begin).max(0) } else { begin.min(cu_len) } as usize;\n" <>
+  "        let stop_cu = if end < 0 { (cu_len + end).max(0) } else { end.min(cu_len) } as usize;\n" <>
+  "        if stop_cu <= start_cu { return; }\n" <>
+  "        if self.is_shared_slice() {\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
+  "            let base = self.start_raw() as usize;\n" <>
+  "            let len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
+  "            let buf = unsafe { perceus_ptr::PerceusPtr::<PursStrBuf>::ref_from_raw(ptr) };\n" <>
+  "            let (b_off, e_off) = if buf.flags() == 1 {\n" <>
+  "                (start_cu, stop_cu)\n" <>
+  "            } else {\n" <>
+  "                let b = buf.byte_offset_in_range(base, base + len, start_cu);\n" <>
+  "                let e = b + buf.byte_offset_in_range(base + b, base + len, stop_cu - start_cu);\n" <>
+  "                (b, e)\n" <>
+  "            };\n" <>
+  "            out.push_str(unsafe { buf.data.get_unchecked(base + b_off..base + e_off) });\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        let s = self.as_str();\n" <>
+  "        if self.is_ascii_fast() {\n" <>
+  "            out.push_str(&s[start_cu..stop_cu]);\n" <>
+  "        } else {\n" <>
+  "            let b_off = purs_str_byte_offset(s, start_cu);\n" <>
+  "            let e_off = b_off + purs_str_byte_offset(&s[b_off..], stop_cu - start_cu);\n" <>
+  "            out.push_str(&s[b_off..e_off]);\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
   "    pub fn append_str(self, rhs: &str) -> Self {\n" <>
   "        if rhs.is_empty() { return self; }\n" <>
   "        let lhs_len = self.len();\n" <>

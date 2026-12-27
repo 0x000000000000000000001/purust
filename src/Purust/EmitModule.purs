@@ -12,6 +12,7 @@ module Purust.EmitModule
   , loadStandardDirectives
   , hashDirectives
   , readModuleInput
+  , findFfiWithOverride
   , generateModuleRust
   , needsForeignFile
   ) where
@@ -50,9 +51,11 @@ import Purust.CodeGen (codegenModuleWithFullCross, codegenExprTypeWithValueEnums
 import Purust.CodeGen.Array.AutoPar (computeForeignPureFns, computeModuleRoutingExports)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
 import Purust.CodeGen.Array.ExplainRouting (extractAndStripRoutingLines)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STWorkerSpec)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STWorkerSpec, StringIntoSpec)
 import Purust.CodeGen.Array.STWorkerCross (computeModuleExportedSTWorkers)
+import Purust.Opt.StringIntoOpt (computeModuleExportedStringInto)
 import Purust.CodeGen.Loop.Analysis (computeModuleDirectEffFns)
+import Purust.CodeGen.Prelude.ExternalFfiUpgrade (stBufCompatMethods, upgradeExternalFfi)
 import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
@@ -111,6 +114,7 @@ type CrossModState =
   , gpuMods :: Map.Map String GpuExportMod
   , gpuExport :: Maybe GpuExportMod
   , stWorkers :: Map.Map String STWorkerSpec
+  , stringInto :: Map.Map String StringIntoSpec
   }
 
 emptyCrossModState :: CrossModState
@@ -124,6 +128,7 @@ emptyCrossModState =
   , gpuMods: Map.empty
   , gpuExport: Nothing
   , stWorkers: Map.empty
+  , stringInto: Map.empty
   }
 
 mergeCrossModState :: CrossModState -> CrossModState -> CrossModState
@@ -137,6 +142,7 @@ mergeCrossModState a b =
   , gpuMods: insertMaybeGpuExport a.gpuExport (Map.union a.gpuMods b.gpuMods)
   , gpuExport: Nothing
   , stWorkers: Map.union a.stWorkers b.stWorkers
+  , stringInto: Map.union a.stringInto b.stringInto
   }
 
 directEffMapToCached :: Map.Map String DirectEffFnInfo -> Array CachedFfiDirectEff
@@ -165,11 +171,29 @@ computeModuleCross env cur coreFnMod backendMod =
       modEff = computeModuleDirectEffFns env.globalValueEnums env.globalArities env.globalClassFields extEffs coreFnMod backendMod
       modRout = computeModuleRoutingExports env.globalValueEnums env.globalArities cur.pureFns coreFnMod backendMod
       modStW = computeModuleExportedSTWorkers env.globalValueEnums env.globalArities env.globalClassFields extEffs cur.stWorkers modBor modRcPbor modUnb modEff coreFnMod backendMod
-  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport, stWorkers: modStW }
+      modStrInto = computeModuleExportedStringInto env.globalValueEnums env.globalArities modBor modRcPbor coreFnMod backendMod
+  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport, stWorkers: modStW, stringInto: modStrInto }
 
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean
 needsForeignFile values source =
   not (Map.isEmpty values) || not (Array.null (foreignUnboundTypes source ""))
+
+findFfiWithOverride :: Maybe String -> String -> Maybe String -> Effect (Maybe String)
+findFfiWithOverride ffiDir dotted mbModPath = do
+  override <- case ffiDir of
+    Nothing -> pure Nothing
+    Just dir -> do
+      let rel = String.replaceAll (Pattern ".") (Replacement "/") dotted <> ".rs"
+          p1 = dir <> "/" <> rel
+          p2 = dir <> "/src/" <> rel
+      e1 <- FS.exists p1
+      if e1 then pure (Just p1)
+      else do
+        e2 <- FS.exists p2
+        pure (if e2 then Just p2 else Nothing)
+  case override of
+    Just p -> pure (Just p)
+    Nothing -> findFfiFile ".rs" [] ffiDir dotted mbModPath
 
 readModuleInput :: Maybe String -> Module Ann -> Effect (Tuple String ModuleInput)
 readModuleInput ffiDir (Module m) = do
@@ -177,7 +201,7 @@ readModuleInput ffiDir (Module m) = do
   sourceExists <- FS.exists m.path
   source <- if sourceExists then FS.readTextFile UTF8 m.path else pure ""
   ffiPathMb <- if needsForeignFile m.foreign source
-    then findFfiFile ".rs" [] ffiDir dotted (Just m.path)
+    then findFfiWithOverride ffiDir dotted (Just m.path)
     else pure Nothing
   ffiContent <- case ffiPathMb of
     Just ffiPath -> do
@@ -290,7 +314,7 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
   let localForeignPure = computeForeignPureFns env.globalValueEnums (String.replaceAll (Pattern ".") (Replacement "_") dotted) env.globalArities (Array.fromFoldable (Map.keys coreFnMod.foreign))
-      crossRouting = { externalPureFns: Map.union localForeignPure cross.pureFns, externalGpuMods: cross.gpuMods, explainRouting: env.explainRouting }
+      crossRouting = { externalPureFns: Map.union localForeignPure cross.pureFns, externalGpuMods: cross.gpuMods, externalStringInto: cross.stringInto, explainRouting: env.explainRouting }
       rsFileRaw = codegenModuleWithFullCross crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet cross.stWorkers env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
@@ -377,7 +401,8 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
         Tuple name (Just ty) -> genFallback name ty
         Tuple _ Nothing -> ""
       ) (Map.toUnfoldable foreignArr)
-  let ffiContent = ffiContentRaw <> stdlibNowHelpers modName ffiContentRaw
+  let ffiUpgraded = upgradeExternalFfi modName ffiContentRaw
+      ffiContent = ffiUpgraded <> stdlibNowHelpers modName ffiUpgraded
       ffiCrates = case ffiPathMb of
         Just _ -> scanRustExternalCrates ffiContent
         Nothing -> []
@@ -548,6 +573,11 @@ stdlibNowHelpers modName ffiContentRaw =
       "#[inline] pub fn Data_Array_ST_pushAll_now(v: crate::UnknownType, a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_pushAllImpl().unwrap_func2()(v, a) }\n" <>
       "#[inline] pub fn Data_Array_ST_splice_now(i: i64, c: i64, v: crate::UnknownType, a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_spliceImpl().unwrap_func4()(crate::mk_int(i), crate::mk_int(c), v, a) }\n") <>
     (if String.contains (Pattern "Data_Array_ST_peek_int_now") ffiContentRaw then ""
+     else if String.contains (Pattern "SharedBytes") ffiContentRaw && String.contains (Pattern "fn purust_st_array") ffiContentRaw then
+      "\n#[inline(always)] pub fn Data_Array_ST_peek_int_now(i: i64, a: &crate::UnknownType) -> std::option::Option<i64> { let __idx = usize::try_from(i).ok()?; match &*purust_st_array(a).lock() { PurustSTBuf::Bytes(v) => v.get(__idx).map(|&x| x as i64), PurustSTBuf::SharedBytes(v) => v.get(__idx).map(|&x| x as i64), PurustSTBuf::Int32s(v) => v.get(__idx).map(|&x| x as i64), PurustSTBuf::SharedInt32s(v) => v.get(__idx).map(|&x| x as i64), PurustSTBuf::Ints(v) => v.get(__idx).copied(), PurustSTBuf::SharedInts(v) => v.get(__idx).copied(), PurustSTBuf::Empty => std::option::Option::None, other => other.get(__idx).map(|v| v.into_int()) } }\n" <>
+      "#[inline(always)] pub fn Data_Array_ST_peek_number_now(i: i64, a: &crate::UnknownType) -> std::option::Option<f64> { let __idx = usize::try_from(i).ok()?; match &*purust_st_array(a).lock() { PurustSTBuf::Numbers(v) => v.get(__idx).copied(), PurustSTBuf::SharedNumbers(v) => v.get(__idx).copied(), PurustSTBuf::Empty => std::option::Option::None, other => other.get(__idx).map(|v| v.into_number()) } }\n" <>
+      "#[inline(always)] pub fn Data_Array_ST_peek_bool_now(i: i64, a: &crate::UnknownType) -> std::option::Option<bool> { let __idx = usize::try_from(i).ok()?; match &*purust_st_array(a).lock() { PurustSTBuf::Bools(v) => v.get(__idx).copied(), PurustSTBuf::Empty => std::option::Option::None, other => other.get(__idx).map(|v| v.into_bool()) } }\n" <>
+      "#[inline(always)] pub fn Data_Array_ST_peek_str_now(i: i64, a: &crate::UnknownType) -> std::option::Option<purust_core::PursString> { let __idx = usize::try_from(i).ok()?; match &*purust_st_array(a).lock() { PurustSTBuf::Boxed(v) => v.get(__idx).map(|v| v.unwrap_purs_string()), PurustSTBuf::SharedBoxed(v) => v.get(__idx).map(|v| v.unwrap_purs_string()), PurustSTBuf::Empty => std::option::Option::None, other => other.get(__idx).map(|v| v.into_purs_string()) } }\n"
      else if String.contains (Pattern "SharedInt32s") ffiContentRaw && String.contains (Pattern "fn purust_st_array") ffiContentRaw then
       "\n#[inline(always)] pub fn Data_Array_ST_peek_int_now(i: i64, a: &crate::UnknownType) -> std::option::Option<i64> { let __idx = usize::try_from(i).ok()?; match &*purust_st_array(a).lock() { PurustSTBuf::Int32s(v) => v.get(__idx).map(|&x| x as i64), PurustSTBuf::SharedInt32s(v) => v.get(__idx).map(|&x| x as i64), PurustSTBuf::Ints(v) => v.get(__idx).copied(), PurustSTBuf::SharedInts(v) => v.get(__idx).copied(), PurustSTBuf::Empty => std::option::Option::None, other => other.get(__idx).map(|v| v.into_int()) } }\n" <>
       "#[inline(always)] pub fn Data_Array_ST_peek_number_now(i: i64, a: &crate::UnknownType) -> std::option::Option<f64> { let __idx = usize::try_from(i).ok()?; match &*purust_st_array(a).lock() { PurustSTBuf::Numbers(v) => v.get(__idx).copied(), PurustSTBuf::SharedNumbers(v) => v.get(__idx).copied(), PurustSTBuf::Empty => std::option::Option::None, other => other.get(__idx).map(|v| v.into_number()) } }\n" <>
@@ -576,8 +606,11 @@ stdlibNowHelpers modName ffiContentRaw =
      else
       "\n#[inline] pub fn Data_Array_ST_sort_by_inline<F: FnMut(&crate::UnknownType, &crate::UnknownType) -> std::cmp::Ordering>(mut cmp: F, a: crate::UnknownType) -> crate::UnknownType { let mut v = Data_Array_ST_freeze_now(a.clone()).unwrap_array().as_ref().clone(); v.sort_by(|l, r| cmp(l, r)); let len = v.len() as i64; drop(Data_Array_ST_splice_now(0, len, crate::mk_array(v), a.clone())); a }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_with_inline<K, KF: FnMut(&crate::UnknownType) -> K, CF: FnMut(&K, &K) -> std::cmp::Ordering>(mut key_fn: KF, mut cmp: CF, a: crate::UnknownType) -> crate::UnknownType { let v = Data_Array_ST_freeze_now(a.clone()).unwrap_array(); let len = v.len(); let mut pairs: Vec<(K, usize)> = Vec::with_capacity(len); for (i, el) in v.iter().enumerate() { pairs.push((key_fn(el), i)); } pairs.sort_unstable_by(|x, y| cmp(&x.0, &y.0).then_with(|| x.1.cmp(&y.1))); let mut out = Vec::with_capacity(len); for (_, i) in pairs { out.push(v[i].clone()); } drop(Data_Array_ST_splice_now(0, len as i64, crate::mk_array(out), a.clone())); a }\n") <>
-    (if String.contains (Pattern "enum PurustSTBuf") ffiContentRaw || String.contains (Pattern "fn purust_st_array") ffiContentRaw then "" else
+    (if String.contains (Pattern "enum PurustSTBuf") ffiContentRaw || String.contains (Pattern "fn purust_st_array") ffiContentRaw then
+      (if String.contains (Pattern "enum PurustSTBuf") ffiContentRaw && not (String.contains (Pattern "fn ensure_mut_int32s") ffiContentRaw) then stBufCompatMethods else "")
+     else
       "\n#[allow(dead_code)] pub enum PurustSTBuf { Empty, Int32s(std::vec::Vec<i32>), Numbers(std::vec::Vec<f64>), Bools(std::vec::Vec<bool>), Boxed(std::vec::Vec<crate::UnknownType>), Unsupported }\n" <>
+      stBufCompatMethods <>
       "pub struct __PurustSTArrayFallback(perceus_ptr::STCell<PurustSTBuf>);\n" <>
       "impl __PurustSTArrayFallback { #[inline(always)] pub fn lock(&self) -> perceus_ptr::STCellGuard<'_, PurustSTBuf> { self.0.lock() } }\n" <>
       "#[inline(always)] pub fn purust_st_array(_a: &crate::UnknownType) -> std::rc::Rc<__PurustSTArrayFallback> { std::rc::Rc::new(__PurustSTArrayFallback(perceus_ptr::STCell::new(PurustSTBuf::Unsupported))) }\n")

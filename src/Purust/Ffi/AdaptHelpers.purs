@@ -106,7 +106,7 @@ adaptZeroCopySlice adaptElem parsed psTy elemRust varExpr tmp = case elemRust of
     { pre:
         [ "let " <> tmp <> "_src = " <> varExpr <> ";"
         , "let " <> tmp <> "_vec;"
-        , "let " <> tmp <> "_slice: &[i32] = match " <> tmp <> "_src.resolve() { purust_core::Value::Int32Array(__ints) => __ints.as_slice(), _ => { " <> tmp <> "_vec = " <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>(); " <> tmp <> "_vec.as_slice() } };"
+        , "let " <> tmp <> "_slice: &[i32] = match " <> tmp <> "_src.resolve() { purust_core::Value::Int32Array(__ints) => __ints.as_slice(), purust_core::Value::ByteArray(__bytes) => { " <> tmp <> "_vec = __bytes.iter().map(|&__b| __b as i32).collect::<Vec<i32>>(); " <> tmp <> "_vec.as_slice() }, _ => { " <> tmp <> "_vec = " <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>(); " <> tmp <> "_vec.as_slice() } };"
         ]
     , expr: tmp <> "_slice"
     }
@@ -147,7 +147,7 @@ adaptCowSlice adaptElem parsed psTy elemRust varExpr tmp = case elemRust of
     }
   RI32 ->
     { pre: ["let " <> tmp <> "_src = " <> varExpr <> ";"]
-    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::Int32Array(__ints) => std::borrow::Cow::Borrowed(__ints.as_slice()), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>()) }"
+    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::Int32Array(__ints) => std::borrow::Cow::Borrowed(__ints.as_slice()), purust_core::Value::ByteArray(__bytes) => std::borrow::Cow::Owned(__bytes.iter().map(|&__b| __b as i32).collect::<Vec<i32>>()), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>()) }"
     }
   RF64 ->
     { pre: ["let " <> tmp <> "_src = " <> varExpr <> ";"]

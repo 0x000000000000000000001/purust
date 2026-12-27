@@ -20,6 +20,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (isAllCopyRecord, isStackEligibleRecord)
 import Purust.CodeGen.Array.Analysis (collectHoistableLoopArrays, wrapHoistedLoopArraySlices)
+import Purust.CodeGen.Array.ViewLoopAnalysis (hasHoistableAsciiStrs)
 import Purust.CodeGen.Array.FlatRecFns (collectTopLevelFlatRecSliceParams)
 import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
 import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelBoxedSliceParams, collectTopLevelIntSliceParams)
@@ -361,9 +362,11 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
            })
     wrapIntArrSlice emitCore = case topInvIntArrMb of
       Just ia ->
-        let fastReuse32 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, int32SliceVars = Set.insert ia.param topLoopReuse.int32SliceVars }
-            fastReuse64 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, int32SliceVars = Set.delete ia.param topLoopReuse.int32SliceVars }
-        in "if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int32_array_slice_now() {\n        " <> emitCore fastReuse32 <> "\n    } else if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int_array_slice_now() {\n        " <> emitCore fastReuse64 <> "\n    } else {\n        " <> emitCore topLoopReuse <> "\n    }"
+        let fastReuse8 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, byteSliceVars = Set.insert ia.param topLoopReuse.byteSliceVars, int32SliceVars = Set.delete ia.param topLoopReuse.int32SliceVars, polyIntSliceVars = Set.delete ia.param topLoopReuse.polyIntSliceVars }
+            fastReuse32 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, byteSliceVars = Set.delete ia.param topLoopReuse.byteSliceVars, int32SliceVars = Set.insert ia.param topLoopReuse.int32SliceVars, polyIntSliceVars = Set.delete ia.param topLoopReuse.polyIntSliceVars }
+            fastReuse64 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, byteSliceVars = Set.delete ia.param topLoopReuse.byteSliceVars, int32SliceVars = Set.delete ia.param topLoopReuse.int32SliceVars, polyIntSliceVars = Set.delete ia.param topLoopReuse.polyIntSliceVars }
+            slowBranch = "if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int_array_slice_now() {\n        " <> emitCore fastReuse64 <> "\n    } else {\n        " <> emitCore topLoopReuse <> "\n    }"
+        in "if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").byte_array_slice_now() {\n        " <> emitCore fastReuse8 <> "\n    } else if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int32_array_slice_now() {\n        " <> emitCore fastReuse32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
       Nothing ->
         if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then
           wrapHoistedLoopArraySlices valueEnums modNameStr globalClassFields topLoopReuse effBound (varyingLoopParams modNameStr identName effDeduped effTopBody) effTopBody emitCore
@@ -413,15 +416,24 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     wrapNonRecIntSlices slices curReuse emitCore = case slices of
       [] -> emitCore curReuse
       [ s0 ] ->
-        let r32 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, int32SliceVars = Set.insert s0.varName curReuse.int32SliceVars }
-            r64 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, int32SliceVars = Set.delete s0.varName curReuse.int32SliceVars }
-        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> emitCore r32 <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
+        let r8 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, byteSliceVars = Set.insert s0.varName curReuse.byteSliceVars, int32SliceVars = Set.delete s0.varName curReuse.int32SliceVars, polyIntSliceVars = Set.delete s0.varName curReuse.polyIntSliceVars }
+            r32 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, byteSliceVars = Set.delete s0.varName curReuse.byteSliceVars, int32SliceVars = Set.insert s0.varName curReuse.int32SliceVars, polyIntSliceVars = Set.delete s0.varName curReuse.polyIntSliceVars }
+            r64 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, byteSliceVars = Set.delete s0.varName curReuse.byteSliceVars, int32SliceVars = Set.delete s0.varName curReuse.int32SliceVars, polyIntSliceVars = Set.delete s0.varName curReuse.polyIntSliceVars }
+        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").byte_array_slice_now() {\n        " <> emitCore r8 <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> emitCore r32 <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
       [ s0, s1 ] ->
-        let r32 = curReuse { intArraySliceVars = Map.insert s1.varName s1.sliceVar (Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars), int32SliceVars = Set.insert s1.varName (Set.insert s0.varName curReuse.int32SliceVars) }
-            r64 = curReuse { intArraySliceVars = Map.insert s1.varName s1.sliceVar (Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars), int32SliceVars = Set.delete s1.varName (Set.delete s0.varName curReuse.int32SliceVars) }
-        in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int32_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r32 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int_array_slice_now(), (" <> s1.varName <> ").int_array_slice_now()) {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
+        let addOne mode r s = r
+              { intArraySliceVars = Map.insert s.varName s.sliceVar r.intArraySliceVars
+              , byteSliceVars = if mode == "u8" then Set.insert s.varName r.byteSliceVars else Set.delete s.varName r.byteSliceVars
+              , int32SliceVars = if mode == "i32" then Set.insert s.varName r.int32SliceVars else Set.delete s.varName r.int32SliceVars
+              , polyIntSliceVars = if mode == "poly" then Set.insert s.varName r.polyIntSliceVars else Set.delete s.varName r.polyIntSliceVars
+              }
+            r88 = addOne "u8" (addOne "u8" curReuse s0) s1
+            r32 = addOne "i32" (addOne "i32" curReuse s0) s1
+            r832 = addOne "i32" (addOne "u8" curReuse s0) s1
+            rPoly = addOne "poly" (addOne "poly" curReuse s0) s1
+        in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").byte_array_slice_now(), (" <> s1.varName <> ").byte_array_slice_now()) {\n        " <> emitCore r88 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int32_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r32 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").byte_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r832 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int_slice_now(), (" <> s1.varName <> ").int_slice_now()) {\n        " <> emitCore rPoly <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
       _ -> emitCore curReuse
-    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || not (Array.null tcoUnboxedClosedRecParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)))
+    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || not (Array.null tcoUnboxedClosedRecParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && (not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)) || hasHoistableAsciiStrs modNameStr topLoopReuse effBound topVarying [ effTopBody ]))
   in if Array.null i32Names then
     if hasTopWrapper then
       Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> emitLoopWithBce curReuse effMbLoop))) true

@@ -30,7 +30,7 @@ import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferT
 import Purust.CodeGen.Ir.Simplify (collectPropBases, expandLocalFnCaptures, mkDeadRecPlan, setupDeadRec)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, intSliceGetExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Types (ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), STArrElemKind(..), UnboxedRetKind(..))
@@ -42,7 +42,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
   let
     freeVars = expandLocalFnCaptures reuseContext.localDirectFns (freeVariables expr)
     toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity))
-      (Array.fromFoldable (Set.intersection freeVars (Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedFuncVars, reuseContext.borrowedStrVars, Map.keys reuseContext.directRecPtrVars ])))
+      (Array.fromFoldable (Set.intersection freeVars (Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.asciiStrByteSliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedFuncVars, reuseContext.borrowedStrVars, Map.keys reuseContext.directRecPtrVars ])))
     outsideClonesCode = String.joinWith "" (map (\v ->
       let sv = sanitizeIdent v
           rhs = case Map.lookup v reuseContext.directRecPtrVars of
@@ -78,7 +78,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 Just Boolean -> "match &" <> sv <> " { purust_core::Value::Bool(__b) => purust_core::Value::Bool(*__b), __rb => __rb.clone() }"
                 Just Char -> "match &" <> sv <> " { purust_core::Value::Char(__c) => purust_core::Value::Char(*__c), __rb => __rb.clone() }"
                 Just String -> "match &" <> sv <> " { purust_core::Value::SharedString(ref __s) => purust_core::Value::SharedString(__s.clone()), __rb => __rb.clone() }"
-                Just (Array Int) -> "match &" <> sv <> " { purust_core::Value::Int32Array(ref __a) => purust_core::Value::Int32Array(perceus_ptr::PerceusPtr::clone(__a)), purust_core::Value::IntArray(ref __a) => purust_core::Value::IntArray(perceus_ptr::PerceusPtr::clone(__a)), __rb => __rb.clone() }"
+                Just (Array Int) -> "match &" <> sv <> " { purust_core::Value::ByteArray(ref __a) => purust_core::Value::ByteArray(perceus_ptr::PerceusPtr::clone(__a)), purust_core::Value::Int32Array(ref __a) => purust_core::Value::Int32Array(perceus_ptr::PerceusPtr::clone(__a)), purust_core::Value::IntArray(ref __a) => purust_core::Value::IntArray(perceus_ptr::PerceusPtr::clone(__a)), __rb => __rb.clone() }"
                 Just (Array Number) -> "match &" <> sv <> " { purust_core::Value::NumberArray(ref __a) => purust_core::Value::NumberArray(perceus_ptr::PerceusPtr::clone(__a)), __rb => __rb.clone() }"
                 _ -> sv <> ".clone()"
       in "    let mut " <> sv <> " = " <> cloneExpr <> ";\n") toCloneInside)
@@ -89,7 +89,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , targetArrayPush = Nothing
       , hoistedCtorFields = Map.empty
       , intArraySliceVars = Map.empty
-      , int32SliceVars = Set.empty
+      , int32SliceVars = Set.empty, byteSliceVars = Set.empty, polyIntSliceVars = Set.empty, asciiStrByteSliceVars = Map.empty
       , numArraySliceVars = Map.empty
       , f32ArraySliceVars = Map.empty
       , boxedArraySliceVars = Map.empty
@@ -181,9 +181,7 @@ emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
       else if not view.boxed then view.arg <> "[" <> idxStr <> "]"
       else unboxValElem ("&" <> view.arg <> "[" <> idxStr <> "]")
     _ | index >= 0 -> case localVarName base >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
-      Just (Tuple nm sliceVar) ->
-        if Set.member nm reuseContext.int32SliceVars then "(" <> sliceVar <> "[" <> idxStr <> "] as i64)"
-        else sliceVar <> "[" <> idxStr <> "]"
+      Just (Tuple nm sliceVar) -> intSliceGetExpr reuseContext nm sliceVar idxStr
       Nothing -> case localVarName base >>= flip Map.lookup reuseContext.numArraySliceVars of
         Just sliceVar -> sliceVar <> "[" <> idxStr <> "]"
         Nothing -> case localVarName base >>= flip Map.lookup reuseContext.f32ArraySliceVars of
@@ -359,6 +357,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                   Nothing ->
                     if Set.member name alive
                       || Map.member name reuseContext.intArraySliceVars
+                      || Map.member name reuseContext.asciiStrByteSliceVars
                       || Map.member name reuseContext.numArraySliceVars
                       || Map.member name reuseContext.f32ArraySliceVars
                       || Map.member name reuseContext.boxedArraySliceVars

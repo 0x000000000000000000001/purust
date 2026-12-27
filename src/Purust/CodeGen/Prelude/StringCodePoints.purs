@@ -191,6 +191,7 @@ stringCodePointsRuntimeSource =
   "#[inline]\n" <>
   "pub fn purust_from_code_point_array(arr: &Value) -> PursString {\n" <>
   "    match IntItemsRef::from(arr) {\n" <>
+  "        IntItemsRef::Bytes(b) => purust_from_code_point_u8_slice(b.as_slice()),\n" <>
   "        IntItemsRef::Ints32(ints) => purust_from_code_point_i32_slice(ints.as_slice()),\n" <>
   "        IntItemsRef::Ints(ints) => purust_from_code_point_i64_slice(ints.as_slice()),\n" <>
   "        IntItemsRef::Boxed(slice) => purust_from_code_point_boxed_slice(slice),\n" <>
@@ -200,6 +201,7 @@ stringCodePointsRuntimeSource =
   "#[inline]\n" <>
   "pub fn purust_from_code_point_array_into(out: &mut String, arr: &Value) {\n" <>
   "    match IntItemsRef::from(arr) {\n" <>
+  "        IntItemsRef::Bytes(b) => purust_from_code_point_u8_into(out, b.as_slice()),\n" <>
   "        IntItemsRef::Ints32(ints) => {\n" <>
   "            let slice = ints.as_slice();\n" <>
   "            if slice.is_empty() { return; }\n" <>
@@ -255,9 +257,7 @@ stringCodePointsRuntimeSource =
   "    let bytes = s.as_bytes();\n" <>
   "    if bytes.is_empty() { return Value::EmptyArray; }\n" <>
   "    if is_ascii {\n" <>
-  "        let mut out: Vec<i32> = Vec::with_capacity(bytes.len());\n" <>
-  "        out.extend(bytes.iter().map(|&b| b as i32));\n" <>
-  "        return mk_int32_array(out);\n" <>
+  "        return mk_byte_array(bytes.to_vec());\n" <>
   "    }\n" <>
   "    purust_str_to_code_point_array_slow(bytes)\n" <>
   "}\n\n" <>

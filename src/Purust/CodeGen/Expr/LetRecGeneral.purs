@@ -254,6 +254,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    viewFnCode =
                      (case boxedView32BodyMb of
                        Just (Tuple boxedViewBody boxedViewBodyI32) ->
+                         "fn " <> fnName <> "_view8(__purust_view: &[u8], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> wrapBridgeLoop boxedViewBodyI32 boxedViewBody <> "\n    }\n        " <>
                          "fn " <> fnName <> "_view32(__purust_view: &[i32], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> wrapBridgeLoop boxedViewBodyI32 boxedViewBody <> "\n    }\n        "
                        Nothing -> "")
                      <> (case boxedViewBodyMb of
@@ -271,7 +272,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    innerCallGeneric = fnName <> "(" <> innerArgs <> ")"
                    innerCall = case viewCandidate of
                      Just vc | vc.emitIntView ->
-                       "if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".int32_array_now() { " <> fnName <> "_view32(__purust_items.as_slice(), " <> innerArgs <> ") } else if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".int_array_now() { " <> fnName <> "_view(__purust_items.as_slice(), " <> innerArgs <> ") } else if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".boxed_array_now() { " <> fnName <> "_bview(__purust_items.as_slice(), " <> innerArgs <> ") } else { " <> innerCallGeneric <> " }"
+                       "if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".byte_array_now() { " <> fnName <> "_view8(__purust_items.as_slice(), " <> innerArgs <> ") } else if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".int32_array_now() { " <> fnName <> "_view32(__purust_items.as_slice(), " <> innerArgs <> ") } else if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".int_array_now() { " <> fnName <> "_view(__purust_items.as_slice(), " <> innerArgs <> ") } else if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".boxed_array_now() { " <> fnName <> "_bview(__purust_items.as_slice(), " <> innerArgs <> ") } else { " <> innerCallGeneric <> " }"
                      Just vc ->
                        "if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".boxed_array_now() { " <> fnName <> "_bview(__purust_items.as_slice(), " <> innerArgs <> ") } else { " <> innerCallGeneric <> " }"
                      Nothing -> innerCallGeneric

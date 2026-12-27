@@ -95,6 +95,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "#[derive(Copy, Clone)]\n" <>
   "pub enum IntItemsRef<'a> {\n" <>
   "    Boxed(&'a [UnknownType]),\n" <>
+  "    Bytes(&'a Vec<u8>),\n" <>
   "    Ints32(&'a Vec<i32>),\n" <>
   "    Ints(&'a Vec<i64>),\n" <>
   "    Numbers(&'a Vec<f64>),\n" <>
@@ -106,6 +107,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    pub fn from(xs: &'a Value) -> IntItemsRef<'a> {\n" <>
   "        match xs {\n" <>
   "            Value::EmptyArray => IntItemsRef::Boxed(&[]),\n" <>
+  "            Value::ByteArray(v) => IntItemsRef::Bytes(v.as_ref()),\n" <>
   "            Value::Int32Array(v) => IntItemsRef::Ints32(v.as_ref()),\n" <>
   "            Value::IntArray(v) => IntItemsRef::Ints(v.as_ref()),\n" <>
   "            Value::NumberArray(v) => IntItemsRef::Numbers(v.as_ref()),\n" <>
@@ -120,6 +122,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    fn from_slow(xs: &'a Value) -> IntItemsRef<'a> {\n" <>
   "        match xs.resolve() {\n" <>
   "            Value::EmptyArray => IntItemsRef::Boxed(&[]),\n" <>
+  "            Value::ByteArray(v) => IntItemsRef::Bytes(v.as_ref()),\n" <>
   "            Value::Int32Array(v) => IntItemsRef::Ints32(v.as_ref()),\n" <>
   "            Value::IntArray(v) => IntItemsRef::Ints(v.as_ref()),\n" <>
   "            Value::NumberArray(v) => IntItemsRef::Numbers(v.as_ref()),\n" <>
@@ -131,19 +134,19 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn len(&self) -> usize {\n" <>
-  "        match self { IntItemsRef::Boxed(v) => v.len(), IntItemsRef::Ints32(v) => v.len(), IntItemsRef::Ints(v) => v.len(), IntItemsRef::Numbers(v) => v.len(), IntItemsRef::Float32s(v) => v.len(), IntItemsRef::Native(v) => v.len() }\n" <>
+  "        match self { IntItemsRef::Boxed(v) => v.len(), IntItemsRef::Bytes(v) => v.len(), IntItemsRef::Ints32(v) => v.len(), IntItemsRef::Ints(v) => v.len(), IntItemsRef::Numbers(v) => v.len(), IntItemsRef::Float32s(v) => v.len(), IntItemsRef::Native(v) => v.len() }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn raw(&self, index: usize) -> UnknownType {\n" <>
-  "        match self { IntItemsRef::Boxed(v) => v[index].clone(), IntItemsRef::Ints32(v) => Value::Int(v[index] as i64), IntItemsRef::Ints(v) => Value::Int(v[index]), IntItemsRef::Numbers(v) => Value::Number(v[index]), IntItemsRef::Float32s(v) => Value::Float32(v[index]), IntItemsRef::Native(v) => native_array_item(v, index) }\n" <>
+  "        match self { IntItemsRef::Boxed(v) => v[index].clone(), IntItemsRef::Bytes(v) => Value::Int(v[index] as i64), IntItemsRef::Ints32(v) => Value::Int(v[index] as i64), IntItemsRef::Ints(v) => Value::Int(v[index]), IntItemsRef::Numbers(v) => Value::Number(v[index]), IntItemsRef::Float32s(v) => Value::Float32(v[index]), IntItemsRef::Native(v) => native_array_item(v, index) }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn item<A: Repr>(&self, index: usize) -> A {\n" <>
-  "        match self { IntItemsRef::Boxed(v) => A::from_value(&v[index]), IntItemsRef::Ints32(v) => A::from_int(v[index] as i64), IntItemsRef::Ints(v) => A::from_int(v[index]), IntItemsRef::Numbers(v) => A::from_number(v[index]), IntItemsRef::Float32s(v) => A::from_float32(v[index]), IntItemsRef::Native(v) => A::from_owned(native_array_item(v, index)) }\n" <>
+  "        match self { IntItemsRef::Boxed(v) => A::from_value(&v[index]), IntItemsRef::Bytes(v) => A::from_int(v[index] as i64), IntItemsRef::Ints32(v) => A::from_int(v[index] as i64), IntItemsRef::Ints(v) => A::from_int(v[index]), IntItemsRef::Numbers(v) => A::from_number(v[index]), IntItemsRef::Float32s(v) => A::from_float32(v[index]), IntItemsRef::Native(v) => A::from_owned(native_array_item(v, index)) }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn int_at(&self, index: usize) -> i64 {\n" <>
-  "        match self { IntItemsRef::Boxed(v) => v[index].unwrap_int(), IntItemsRef::Ints32(v) => v[index] as i64, IntItemsRef::Ints(v) => v[index], IntItemsRef::Numbers(v) => v[index] as i64, IntItemsRef::Float32s(v) => v[index] as i64, IntItemsRef::Native(v) => native_array_item(v, index).unwrap_int() }\n" <>
+  "        match self { IntItemsRef::Boxed(v) => v[index].unwrap_int(), IntItemsRef::Bytes(v) => v[index] as i64, IntItemsRef::Ints32(v) => v[index] as i64, IntItemsRef::Ints(v) => v[index], IntItemsRef::Numbers(v) => v[index] as i64, IntItemsRef::Float32s(v) => v[index] as i64, IntItemsRef::Native(v) => native_array_item(v, index).unwrap_int() }\n" <>
   "    }\n" <>
   "}\n" <>
   "impl IntItems {\n" <>
@@ -161,6 +164,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "        match xs.resolve() {\n" <>
   "            Value::EmptyArray => IntItems::Empty,\n" <>
   "            Value::Array(v) => IntItems::Boxed(v.clone()),\n" <>
+  "            Value::ByteArray(v) => IntItems::Ints32(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| x as i32).collect())),\n" <>
   "            Value::Int32Array(v) => IntItems::Ints32(v.clone()),\n" <>
   "            Value::IntArray(v) => IntItems::Ints(v.clone()),\n" <>
   "            Value::NumberArray(v) => IntItems::Numbers(v.clone()),\n" <>

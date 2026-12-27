@@ -169,7 +169,7 @@ function compileZip({ autoGpu = true, threaded = false, explainRouting = false }
     uncurriedFns: emptySet,
     externalStrBorrowFns: emptyMap,
   };
-  const crossRouting = { externalPureFns: emptyMap, externalGpuMods: emptyMap, explainRouting };
+  const crossRouting = { externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, explainRouting };
   return codegenModuleWithCrossRouting(crossRouting)(false)(true)(autoGpu)(emptySet)(emptyMap)(emptyMap)(emptyMap)(cfg)(emptySet)(arities)(emptyMap)(coreFnMod)(backendMod);
 }
 

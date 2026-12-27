@@ -697,6 +697,26 @@ primitivesRuntimeSource =
   "    if bytes[..n].is_ascii() { return &s[n..]; }\n" <>
   "    match s.char_indices().nth(n) { Some((offset, _)) => &s[offset..], None => \"\" }\n" <>
   "}\n\n" <>
+  "#[inline]\npub fn purust_str_cu_slice_into(out: &mut String, begin: i64, end: i64, s: &str, is_ascii: bool) {\n" <>
+  "    if is_ascii || s.is_ascii() {\n" <>
+  "        let n = s.len() as i64;\n" <>
+  "        let b = if begin < 0 { (n + begin).max(0) } else { begin.min(n) } as usize;\n" <>
+  "        let e = if end < 0 { (n + end).max(0) } else { end.min(n) } as usize;\n" <>
+  "        if e > b { out.push_str(&s[b..e]); }\n" <>
+  "        return;\n" <>
+  "    }\n" <>
+  "    let cu_len = s.chars().count() as i64;\n" <>
+  "    let b = if begin < 0 { (cu_len + begin).max(0) } else { begin.min(cu_len) } as usize;\n" <>
+  "    let e = if end < 0 { (cu_len + end).max(0) } else { end.min(cu_len) } as usize;\n" <>
+  "    if e <= b { return; }\n" <>
+  "    let mut b_off = s.len();\n" <>
+  "    let mut e_off = s.len();\n" <>
+  "    for (idx, (byte_i, _)) in s.char_indices().enumerate() {\n" <>
+  "        if idx == b { b_off = byte_i; }\n" <>
+  "        if idx == e { e_off = byte_i; break; }\n" <>
+  "    }\n" <>
+  "    if e_off > b_off { out.push_str(&s[b_off..e_off]); }\n" <>
+  "}\n\n" <>
   "#[inline]\npub fn purust_int_from_string_opt(radix: i64, s: &str) -> Option<i64> {\n" <>
   "    assert!((2..=36).contains(&radix), \"Data.Int: invalid Radix\");\n" <>
   "    i32::from_str_radix(s, radix as u32).ok().map(i64::from)\n" <>

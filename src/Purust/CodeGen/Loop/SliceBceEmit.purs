@@ -195,7 +195,7 @@ tryWrapTcoSliceBce inp = do
       g <- matchLimitGuard candIdxVars invVars cond
       if g.inv then do
         guard (isNothing g.restCond && not (containsSelf cond) && not (containsSelf arm0))
-        pure { idxVar: g.idxVar, limit: g.limit, maxGuardK: g.maxGuardK
+        pure { idxVar: g.idxVar, limit: g.limit, fbLimit: Nothing, maxGuardK: g.maxGuardK
              , arms: [ { cond, guardOnly: cond, restCond: Nothing, arm: arm0, guarded: false, adj: 0 } ]
              , fbGuarded: true, fbAdj: g.adj }
       else do
@@ -203,9 +203,40 @@ tryWrapTcoSliceBce inp = do
         let guardOnly = case g.restCond, stripCodegenWrappers cond of
               Just _, NeutralExpr (PrimOp (Op2 OpBooleanAnd a _)) -> a
               _, _ -> cond
-        pure { idxVar: g.idxVar, limit: g.limit, maxGuardK: g.maxGuardK
+        pure { idxVar: g.idxVar, limit: g.limit, fbLimit: Nothing, maxGuardK: g.maxGuardK
              , arms: [ { cond, guardOnly, restCond: g.restCond, arm: arm0, guarded: true, adj: g.adj } ]
              , fbGuarded: false, fbAdj: 0 }
+    [ Pair c0 a0, Pair c1 a1 ] ->
+      let trySameLimit = do
+            guard (not (containsSelf fallback) && not (containsSelf c0) && not (containsSelf c1))
+            g0 <- matchLimitGuard candIdxVars invVars c0
+            g1 <- matchLimitGuard candIdxVars invVars c1
+            guard (not g0.inv && not g1.inv && g1.idxVar == g0.idxVar && sameLimitExpr g1.limit g0.limit)
+            let go0 = case g0.restCond, stripCodegenWrappers c0 of
+                  Just _, NeutralExpr (PrimOp (Op2 OpBooleanAnd lhs _)) -> lhs
+                  _, _ -> c0
+                go1 = case g1.restCond, stripCodegenWrappers c1 of
+                  Just _, NeutralExpr (PrimOp (Op2 OpBooleanAnd lhs _)) -> lhs
+                  _, _ -> c1
+            pure { idxVar: g0.idxVar, limit: g0.limit, fbLimit: Nothing, maxGuardK: max g0.maxGuardK g1.maxGuardK
+                 , arms: [ { cond: c0, guardOnly: go0, restCond: g0.restCond, arm: a0, guarded: true, adj: g0.adj }
+                         , { cond: c1, guardOnly: go1, restCond: g1.restCond, arm: a1, guarded: true, adj: g1.adj } ]
+                 , fbGuarded: false, fbAdj: 0 }
+          tryTwoTier = do
+            guard (not (containsSelf c0) && not (containsSelf c1) && not (containsSelf a1))
+            g0 <- matchLimitGuard candIdxVars invVars c0
+            g1 <- matchLimitGuard candIdxVars invVars c1
+            guard (not g0.inv && g1.inv && isNothing g1.restCond && g1.idxVar == g0.idxVar)
+            let go0 = case g0.restCond, stripCodegenWrappers c0 of
+                  Just _, NeutralExpr (PrimOp (Op2 OpBooleanAnd lhs _)) -> lhs
+                  _, _ -> c0
+            pure { idxVar: g0.idxVar, limit: g0.limit, fbLimit: Just g1.limit, maxGuardK: max g0.maxGuardK g1.maxGuardK
+                 , arms: [ { cond: c0, guardOnly: go0, restCond: g0.restCond, arm: a0, guarded: true, adj: g0.adj }
+                         , { cond: c1, guardOnly: c1, restCond: Nothing, arm: a1, guarded: false, adj: 0 } ]
+                 , fbGuarded: true, fbAdj: g1.adj }
+      in case trySameLimit of
+        Just p -> Just p
+        Nothing -> tryTwoTier
     _ -> do
       guard (not (containsSelf fallback))
       firstPair <- Array.head branches
@@ -222,11 +253,14 @@ tryWrapTcoSliceBce inp = do
         pure (Array.snoc acc { cond: c, guardOnly, restCond: g.restCond, arm: a, guarded: true, adj: g.adj, maxGuardK: g.maxGuardK })
       ) [] branches
       let maxGK = Array.foldl (\acc x -> max acc x.maxGuardK) 0 parsedArms
-      pure { idxVar: g0.idxVar, limit: g0.limit, maxGuardK: maxGK
+      pure { idxVar: g0.idxVar, limit: g0.limit, fbLimit: Nothing, maxGuardK: maxGK
            , arms: map (\x -> { cond: x.cond, guardOnly: x.guardOnly, restCond: x.restCond, arm: x.arm, guarded: x.guarded, adj: x.adj }) parsedArms
            , fbGuarded: false, fbAdj: 0 }
   idxParamIdx <- Array.findIndex (_ == plan.idxVar) sanParams
   limCode <- limitExprCode asI64 plan.limit
+  fbLimCodeMb <- case plan.fbLimit of
+    Nothing -> Just Nothing
+    Just fl -> map Just (limitExprCode asI64 fl)
   let coCands = Array.mapMaybe (\(Tuple i p) ->
         if i /= idxParamIdx && Set.member p candIdxVars then Just (Tuple i p) else Nothing
       ) (Array.mapWithIndex Tuple sanParams)
@@ -285,6 +319,7 @@ tryWrapTcoSliceBce inp = do
   let coVars = stepRes.coSet
       ivVars = Set.insert plan.idxVar coVars
       outerG = Just { idxVar: plan.idxVar, limit: plan.limit }
+      fbOuterG = Just { idxVar: plan.idxVar, limit: fromMaybe plan.limit plan.fbLimit }
       armScans = map (\a ->
         if not a.guarded then emptySliceReadScan
         else
@@ -293,11 +328,29 @@ tryWrapTcoSliceBce inp = do
             Just rc -> mergeSliceReadScan (scanArmSliceReads inp.currentMod sliceMap ivVars invVars outerG a.adj rc) s1
             Nothing -> s1
       ) plan.arms
-      fbScan = if plan.fbGuarded then scanArmSliceReads inp.currentMod sliceMap ivVars invVars outerG plan.fbAdj fallback else emptySliceReadScan
+      fbScan = if plan.fbGuarded then scanArmSliceReads inp.currentMod sliceMap ivVars invVars fbOuterG plan.fbAdj fallback else emptySliceReadScan
       totalScan = Array.foldl mergeSliceReadScan fbScan armScans
   guard (isNonEmptyScan totalScan)
-  let built = buildBceGuard asI64 plan.idxVar (asI64 plan.idxVar) limCode false sliceMap totalScan
-      usedCo = Set.fromFoldable $ Array.mapMaybe (\(Tuple (Tuple _ (Tuple (Tuple iv _) _)) _) -> if iv == plan.idxVar then Nothing else Just iv)
+  let built = case fbLimCodeMb of
+        Nothing -> buildBceGuard asI64 plan.idxVar (asI64 plan.idxVar) limCode false sliceMap totalScan
+        Just fbLimCode ->
+          let startE = asI64 plan.idxVar
+              arm0Scan = fromMaybe emptySliceReadScan (Array.head armScans)
+              arm0Adj = fromMaybe (-1) (map _.adj (Array.head plan.arms))
+              b0 = buildBceGuard asI64 plan.idxVar startE limCode false sliceMap arm0Scan
+              b1 = buildBceGuard asI64 plan.idxVar startE fbLimCode false sliceMap fbScan
+              -- Only allow 2-tier empty-skip guard when no distinct invariant base decls conflict
+              hasBases = not (Map.isEmpty b0.baseVarMap) || not (Map.isEmpty b1.baseVarMap)
+              skip0 = if arm0Adj < 0 then " <= " else " < "
+              skip1 = if plan.fbAdj < 0 then " <= " else " < "
+              g0Str = "((" <> limCode <> ")" <> skip0 <> "(" <> startE <> ") || (" <> b0.guardExpr <> "))"
+              g1Str = "((" <> fbLimCode <> ")" <> skip1 <> "(" <> startE <> ") || (" <> b1.guardExpr <> "))"
+          in if hasBases then
+               { guardExpr: "false", baseDecls: "", baseVarMap: Map.empty }
+             else
+               { guardExpr: "(" <> startE <> ") >= 0_i64 && " <> g0Str <> " && " <> g1Str, baseDecls: "", baseVarMap: Map.empty }
+  guard (built.guardExpr /= "false")
+  let usedCo = Set.fromFoldable $ Array.mapMaybe (\(Tuple (Tuple _ (Tuple (Tuple iv _) _)) _) -> if iv == plan.idxVar then Nothing else Just iv)
         (Map.toUnfoldable totalScan.affine :: Array (Tuple (Tuple String (Tuple (Tuple String Int) (Maybe SliceBceInvBase))) { minOff :: Int, maxOff :: Int, maxAdjOff :: Int }))
       nonOv = Set.insert plan.idxVar usedCo
       maxSafe = max stepRes.maxStep (max plan.maxGuardK totalScan.maxGuardK)

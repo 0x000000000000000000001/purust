@@ -80,7 +80,7 @@ emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext m
           in if isST then
             emitResult (arrStPrefix <> "Data_Array_ST_sort_ints_asc_now(" <> arrCode <> ")")
           else
-            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => " <> arm32 <> ",\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_asc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_l.unwrap_int().cmp(&__sa_r.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
+            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    if let std::option::Option::Some(__sa_bytes) = __sa_xs.byte_array() { purust_core::sort_byte_array_asc(__sa_bytes, __sa_xs) } else { match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => " <> arm32 <> ",\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_asc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_l.unwrap_int().cmp(&__sa_r.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    } }\n}")
         Just SortIntDesc ->
           let arrCode = boxToWithAlive Any bound alive arr
               arm32 =
@@ -90,7 +90,7 @@ emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext m
           in if isST then
             emitResult (arrStPrefix <> "Data_Array_ST_sort_ints_desc_now(" <> arrCode <> ")")
           else
-            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => " <> arm32 <> ",\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_desc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_r.unwrap_int().cmp(&__sa_l.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
+            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    if let std::option::Option::Some(__sa_bytes) = __sa_xs.byte_array() { purust_core::sort_byte_array_desc(__sa_bytes, __sa_xs) } else { match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => " <> arm32 <> ",\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_desc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_r.unwrap_int().cmp(&__sa_l.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    } }\n}")
         Just SortStrAsc ->
           let arrCode = boxToWithAlive Any bound alive arr
           in if isST then
@@ -515,6 +515,10 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
     directFnBody = case directCallName currentMod fExpr of
       Just "Data_Show_showIntImpl" ->
         Just ("{\n" <> sepDecl <> bindArr (Set.union alive sepFree) <> "    match purust_core::IntItemsRef::from(__fm_arr) {\n" <>
+           "        purust_core::IntItemsRef::Bytes(__fm_ints) => {\n" <>
+           initOut "__fm_ints.len().saturating_mul(4)" <>
+           "            " <> loopIterHdr "&__fm_el" "__fm_ints.iter()" <> " { " <> sepPush <> "purust_core::purust_show_int_into(" <> outMut <> ", __fm_el as i64); }\n" <>
+           "            " <> retOut <> "\n        }\n" <>
            "        purust_core::IntItemsRef::Ints32(__fm_ints) => {\n" <>
            initOut "__fm_ints.len().saturating_mul(8)" <>
            "            " <> loopIterHdr "&__fm_el" "__fm_ints.iter()" <> " { " <> sepPush <> "purust_core::purust_show_int_into(" <> outMut <> ", __fm_el as i64); }\n" <>
@@ -621,6 +625,10 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
               in if unwrapType elTy == Int then
                    let bindI = if elParam /= "_" then "            let mut " <> elParam <> ": i64 = __fm_el;\n" else ""
                    in "{\n" <> sepDecl <> bindArr (Set.union alive (Set.union outerFree sepFree)) <> "    match purust_core::IntItemsRef::from(__fm_arr) {\n" <>
+                      "        purust_core::IntItemsRef::Bytes(__fm_ints) => {\n" <>
+                      initOut "__fm_ints.len().saturating_mul(4)" <>
+                      "            " <> loopIterHdr "&__fm_el8" "__fm_ints.iter()" <> " {\n            " <> sepPush <> "let __fm_el: i64 = __fm_el8 as i64;\n" <> bindI <> pushCode <> "            }\n" <>
+                      "            " <> retOut <> "\n        }\n" <>
                       "        purust_core::IntItemsRef::Ints32(__fm_ints) => {\n" <>
                       initOut "__fm_ints.len().saturating_mul(8)" <>
                       "            " <> loopIterHdr "&__fm_el32" "__fm_ints.iter()" <> " {\n            " <> sepPush <> "let __fm_el: i64 = __fm_el32 as i64;\n" <> bindI <> pushCode <> "            }\n" <>

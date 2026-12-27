@@ -28,6 +28,7 @@ import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect, emitLocalValRefRe
 import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowedFieldCall, emitSTArrayPeekCall, emitScalarRefReadExpr, stArrayElemType, stArrayPeekTypedSuffix)
 import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup, matchBorrowedFrozenSTArr)
 import Purust.Opt.STArrayOpt (matchSTArrSwapBind, matchSameIdxScalarPokeGroup, resolveUnboxedMaybeEff)
+import Purust.Opt.STStringBuilder (tryEmitSTStringBuilderBind)
 
 emitPrimEffectArm :: ExprCtx -> BackendEffect NeutralExpr -> String
 emitPrimEffectArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound, alive } operation =
@@ -515,10 +516,10 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               let newValTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
               elemKind <- analyzeLocalSTArrayGroup valueEnums currentMod reuseContext aritiesMap globalClassFields bound name newValTy initKind body
               pure { elemKind, initKind }
-          mbBorrowedFrozenSTArr =
-            if isJust mbLocalRef || isJust mbLocalSTArr || not inEffectBlock then Nothing
-            else matchBorrowedFrozenSTArr currentMod stripEffectDefer reuseContext name realVal body
-        in case mbLocalRef, mbLocalSTArr, mbBorrowedFrozenSTArr of
+          mbBorrowedFrozenSTArr = if isJust mbLocalRef || isJust mbLocalSTArr || not inEffectBlock then Nothing else matchBorrowedFrozenSTArr currentMod stripEffectDefer reuseContext name realVal body
+        in case tryEmitSTStringBuilderBind emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock name realVal body of
+         Just sbCode -> sbCode
+         Nothing -> case mbLocalRef, mbLocalSTArr, mbBorrowedFrozenSTArr of
           Just lref, _, _ ->
             let lrefVar = "__purust_lref_" <> name
                 initRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables body)) false lref.initE

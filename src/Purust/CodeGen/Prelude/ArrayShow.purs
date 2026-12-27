@@ -29,6 +29,17 @@ arrayAndShowRuntimeSource =
   "            }\n" <>
   "            purust_array_snoc_slow(arr, item)\n" <>
   "        }\n" <>
+  "        Value::ByteArray(v) => {\n" <>
+  "            if let Value::Int(n) = item {\n" <>
+  "                if (0..=255).contains(&n) {\n" <>
+  "                    if let Some(vec) = perceus_ptr::PerceusPtr::get_mut(v) {\n" <>
+  "                        vec.push(n as u8);\n" <>
+  "                        return arr;\n" <>
+  "                    }\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            purust_array_snoc_slow(arr, item)\n" <>
+  "        }\n" <>
   "        Value::Int32Array(v) => {\n" <>
   "            if let Value::Int(n) = item {\n" <>
   "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
@@ -45,6 +56,30 @@ arrayAndShowRuntimeSource =
   "}\n\n" <>
   "#[cold]\n#[inline(never)]\nfn purust_array_snoc_slow(mut arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
   "    match &mut arr {\n" <>
+  "        Value::ByteArray(v) => match item {\n" <>
+  "            Value::Int(n) => {\n" <>
+  "                if (0..=255).contains(&n) {\n" <>
+  "                    perceus_ptr::PerceusPtr::make_mut(v).push(n as u8);\n" <>
+  "                    arr\n" <>
+  "                } else if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
+  "                    let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                    out.extend(v.iter().map(|&x| x as i32));\n" <>
+  "                    out.push(n as i32);\n" <>
+  "                    Value::Int32Array(perceus_ptr::PerceusPtr::new(out))\n" <>
+  "                } else {\n" <>
+  "                    let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                    out.extend(v.iter().map(|&x| x as i64));\n" <>
+  "                    out.push(n);\n" <>
+  "                    Value::IntArray(perceus_ptr::PerceusPtr::new(out))\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Int(x as i64)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
+  "            }\n" <>
+  "        }\n" <>
   "        Value::Int32Array(v) => match item {\n" <>
   "            Value::Int(n) => {\n" <>
   "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
@@ -119,6 +154,7 @@ arrayAndShowRuntimeSource =
   "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
   "    match &mut *this {\n" <>
   "        Value::EmptyArray => Vec::new(),\n" <>
+  "        Value::ByteArray(rc) => { let out = rc.iter().map(|&x| x as i32).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::Int32Array(rc) => perceus_ptr::PerceusPtr::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
   "        Value::IntArray(rc) => { let out = rc.iter().map(|&x| x as i32).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::NativeArray(rc) => {\n" <>
@@ -164,6 +200,7 @@ arrayAndShowRuntimeSource =
   "    match &mut *this {\n" <>
   "        Value::EmptyArray => Vec::new(),\n" <>
   "        Value::Array(rc) => perceus_ptr::PerceusPtr::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::ByteArray(rc) => { let out = rc.iter().map(|&x| Value::Int(x as i64)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::Int32Array(rc) => { let out = rc.iter().map(|&x| Value::Int(x as i64)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::IntArray(rc) => { let out = rc.iter().map(|&x| Value::Int(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::NumberArray(rc) => { let out = rc.iter().map(|&x| Value::Number(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
@@ -400,6 +437,23 @@ arrayAndShowRuntimeSource =
   "                if idx >= rc.len() { return Err(self); }\n" <>
   "                if let Some(v) = perceus_ptr::PerceusPtr::get_mut(rc) { v[idx] = val; } else { let mut c = (**rc).clone(); c[idx] = val; *rc = perceus_ptr::PerceusPtr::new(c); }\n" <>
   "                Ok(self)\n" <>
+  "            }\n" <>
+  "            Value::ByteArray(rc) => {\n" <>
+  "                if idx >= rc.len() { return Err(self); }\n" <>
+  "                if let Value::Int(n) = val {\n" <>
+  "                    if (0..=255).contains(&n) {\n" <>
+  "                        if let Some(v) = perceus_ptr::PerceusPtr::get_mut(rc) { v[idx] = n as u8; } else { let mut c = (**rc).clone(); c[idx] = n as u8; *rc = perceus_ptr::PerceusPtr::new(c); }\n" <>
+  "                        return Ok(self);\n" <>
+  "                    }\n" <>
+  "                    if ((n as i32) as i64) == n {\n" <>
+  "                        let mut c: Vec<i32> = rc.iter().map(|&x| x as i32).collect(); c[idx] = n as i32;\n" <>
+  "                        return Ok(Value::Int32Array(perceus_ptr::PerceusPtr::new(c)));\n" <>
+  "                    }\n" <>
+  "                    let mut c: Vec<i64> = rc.iter().map(|&x| x as i64).collect(); c[idx] = n;\n" <>
+  "                    return Ok(Value::IntArray(perceus_ptr::PerceusPtr::new(c)));\n" <>
+  "                }\n" <>
+  "                let mut c: Vec<UnknownType> = rc.iter().map(|&x| Value::Int(x as i64)).collect(); c[idx] = val;\n" <>
+  "                Ok(Value::Array(perceus_ptr::PerceusPtr::new(c)))\n" <>
   "            }\n" <>
   "            Value::Int32Array(rc) => {\n" <>
   "                if idx >= rc.len() { return Err(self); }\n" <>

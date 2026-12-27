@@ -36,7 +36,6 @@ import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLook
 import PureScript.Backend.Optimizer.Cache as PboCache
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Ident, Module(..), Qualified)
-import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
 import PureScript.Backend.Optimizer.Observation as Observation
 import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..), OptimizationProfile(..))
 import PureScript.Backend.Optimizer.Semantics as Semantics
@@ -52,7 +51,7 @@ import Purust.Cache.Store as Store
 import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, GlobalCacheState, hashImplementations, hashInterface)
 import Purust.CodeGen (fieldRenames, recordStructName)
 import Purust.Emission (withEffectEmitter)
-import Purust.EmitModule (CrossModState, EmittedModuleResult, ModuleInput, cachedToDirectEffMap, computeModuleCross, directEffMapToCached, emptyCrossModState, generateModuleRust, hashDirectives, loadStandardDirectives, mergeCrossModState, readModuleInput)
+import Purust.EmitModule (CrossModState, EmittedModuleResult, ModuleInput, cachedToDirectEffMap, computeModuleCross, directEffMapToCached, emptyCrossModState, findFfiWithOverride, generateModuleRust, hashDirectives, loadStandardDirectives, mergeCrossModState, readModuleInput)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Frontend.Compile (LazyFrontendResult, runMuFrontendLazy)
 import Purust.IdiomaticFfi (collectFfiDirectInfo)
@@ -184,7 +183,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
   -- can validate downstream candidates as soon as PBO finishes a fresh module.
   when (opts.devMode && hasCandidates) $ liftEffect do
     for_ (Map.toUnfoldable prep.freshSummaries :: Array (Tuple String ModuleSummary)) \(Tuple nm sum) -> do
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] [] Map.empty Map.empty Map.empty Map.empty Nothing Map.empty
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] [] Map.empty Map.empty Map.empty Map.empty Nothing Map.empty Map.empty
       Store.publishOwnerIfaceHash preloaded.live nm ih
 
   let entryCross e =
@@ -195,7 +194,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , directEffs: cachedToDirectEffMap e.meta.pureDirectEffs
         , pureFns: e.meta.pureFns
         , gpuMods: insertMaybeGpuExport e.meta.gpuExport Map.empty
-        , gpuExport: e.meta.gpuExport, stWorkers: e.meta.stWorkers
+        , gpuExport: e.meta.gpuExport, stWorkers: e.meta.stWorkers, stringInto: e.meta.stringIntoFns
         }
   crossRef <- liftEffect $ Ref.new (foldl (\acc e -> mergeCrossModState (entryCross e) acc) emptyCrossModState provenEntries)
   readsRef <- liftEffect $ Ref.new (Map.empty :: Map String Observation.Reads)
@@ -294,7 +293,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
                         ffiD = fromMaybe { effs: [], pborrows: Map.empty } (Map.lookup name prep.ffiDirectByMod)
                     inp <- lookupOrReadInput done.coreFnModule
                     sum <- lookupOrComputeSummary done.coreFnModule inp
-                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modCross.strBorrow modCross.phantom ffiD.effs (directEffMapToCached modCross.directEffs) ffiD.pborrows modCross.rcPborrow modCross.unboxedRet modCross.pureFns modCross.gpuExport modCross.stWorkers
+                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modCross.strBorrow modCross.phantom ffiD.effs (directEffMapToCached modCross.directEffs) ffiD.pborrows modCross.rcPborrow modCross.unboxedRet modCross.pureFns modCross.gpuExport modCross.stWorkers modCross.stringInto
                     Store.publishOwnerIfaceHash preloaded.live name ih
                 Parallel.completeJob pboPool done
           )
@@ -446,7 +445,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
               _, _ -> acc
           ) item.backend.directives (Set.toUnfoldable (untypedPrivateGlobals item.coreFn) :: Array (Qualified Ident))
       let pureEffsCached = directEffMapToCached item.modCross.directEffs
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modCross.strBorrow item.modCross.phantom ffiD.effs pureEffsCached ffiD.pborrows item.modCross.rcPborrow item.modCross.unboxedRet item.modCross.pureFns item.modCross.gpuExport item.modCross.stWorkers
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modCross.strBorrow item.modCross.phantom ffiD.effs pureEffsCached ffiD.pborrows item.modCross.rcPborrow item.modCross.unboxedRet item.modCross.pureFns item.modCross.gpuExport item.modCross.stWorkers item.modCross.stringInto
       let meta :: CachedMeta
           meta =
             { moduleName: name
@@ -470,7 +469,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , ffiPborrowFns: ffiD.pborrows
             , rcPborrowFns: item.modCross.rcPborrow
             , unboxedRetFns: item.modCross.unboxedRet
-            , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers
+            , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers, stringIntoFns: item.modCross.stringInto
             , monoSigHash: sum.monoSigHash
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
@@ -750,17 +749,9 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
 
 scanCacheInput :: Maybe String -> Mu.ModuleManifestEntry -> Effect ModuleCacheInput
 scanCacheInput ffiDir entry = do
-  let adjRs = case String.stripSuffix (Pattern ".purs") entry.path of
-        Just base -> base <> ".rs"
-        Nothing -> ""
-  adjStamp <- if adjRs == "" then pure "" else Bin.fileStamp adjRs
-  Tuple ffiPath ffiStamp <-
-    if adjStamp /= "" then pure (Tuple (Just adjRs) adjStamp)
-    else case ffiDir of
-      Nothing -> pure (Tuple Nothing "")
-      Just _ -> findFfiFile ".rs" [] ffiDir entry.name (Just entry.path) >>= case _ of
-        Nothing -> pure (Tuple Nothing "")
-        Just p -> Tuple (Just p) <$> Bin.fileStamp p
+  Tuple ffiPath ffiStamp <- findFfiWithOverride ffiDir entry.name (Just entry.path) >>= case _ of
+    Nothing -> pure (Tuple Nothing "")
+    Just p -> Tuple (Just p) <$> Bin.fileStamp p
   case ffiPath of
     Just p -> checkLegacyCargoSidecar p >>= case _ of
       Left err -> Exception.throw err

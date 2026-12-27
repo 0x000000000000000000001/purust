@@ -7,6 +7,8 @@ module Purust.Cache.RoutingWire
   , readGpuExportMod
   , writeSTWorkers
   , readSTWorkers
+  , writeStringIntoFns
+  , readStringIntoFns
   , insertMaybeGpuExport
   , transitiveDepOwners
   ) where
@@ -27,7 +29,7 @@ import Purust.Cache.Bin (BinReader, BinWriter, failReader, readStr, readU8, read
 import Purust.Cache.Wire.ExprType (WireReader, readExprType, writeExprType)
 import Purust.Cache.Wire.Primitives (readArray, readBool, readMap, readMaybe, readSet, writeArray, writeBool, writeMap, writeMaybe, writeSet)
 import Purust.Cache.Wire.Syntax (readNeutralExpr, writeNeutralExpr)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec, StringIntoSpec)
 
 writePureFnInfo :: BinWriter -> PureFnInfo -> Effect Unit
 writePureFnInfo w info = do
@@ -169,6 +171,29 @@ writeSTWorkers w = writeMap w writeStr writeSTWorkerSpec
 
 readSTWorkers :: WireReader -> Effect (Map String STWorkerSpec)
 readSTWorkers wr = readMap wr.r readStr (\_ -> readSTWorkerSpec wr)
+
+writeStringIntoSpec :: BinWriter -> StringIntoSpec -> Effect Unit
+writeStringIntoSpec w s = do
+  writeVarInt w s.arity
+  writeStr w s.fnPath
+  writeBool w s.isPublic
+  writeMaybe w (\w' st -> writeSet w' writeVarInt st) s.strBorrow
+  writeArray w writeVarInt s.asciiIdxs
+
+readStringIntoSpec :: BinReader -> Effect StringIntoSpec
+readStringIntoSpec r = do
+  arity <- readVarInt r
+  fnPath <- readStr r
+  isPublic <- readBool r
+  strBorrow <- readMaybe r (\r' -> readSet r' readVarInt)
+  asciiIdxs <- readArray r readVarInt
+  pure { arity, fnPath, isPublic, adtBorrow: Nothing, strBorrow, asciiIdxs }
+
+writeStringIntoFns :: BinWriter -> Map String StringIntoSpec -> Effect Unit
+writeStringIntoFns w = writeMap w writeStr writeStringIntoSpec
+
+readStringIntoFns :: BinReader -> Effect (Map String StringIntoSpec)
+readStringIntoFns r = readMap r readStr readStringIntoSpec
 
 insertMaybeGpuExport :: Maybe GpuExportMod -> Map String GpuExportMod -> Map String GpuExportMod
 insertMaybeGpuExport mb m = case mb of

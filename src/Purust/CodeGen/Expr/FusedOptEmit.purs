@@ -22,7 +22,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, intSliceGetExpr, intSliceGetOptExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
@@ -365,7 +365,7 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
           in Tuple "" ("{ let __fz_i: i64 = " <> idxCode <> "; " <> optVal <> " }")
         Tuple Nothing (Just (Tuple nm sliceVar)) ->
           let idxCode = emitBoxed Int alive idxExpr
-              elExpr = if Set.member nm reuseContext.int32SliceVars then sliceVar <> "[__ia_i as usize] as i64" else sliceVar <> "[__ia_i as usize]"
+              elExpr = intSliceGetExpr reuseContext nm sliceVar "__ia_i as usize"
           in Tuple "" ("{ let __ia_i: i64 = " <> idxCode <> "; if __ia_i >= 0 && (__ia_i as usize) < " <> sliceVar <> ".len() { std::option::Option::Some(crate::mk_int(" <> elExpr <> ")) } else { std::option::Option::None } }")
         Tuple Nothing Nothing -> case localVarName arrExpr >>= \nm -> Map.lookup nm reuseContext.numArraySliceVars of
           Just sliceVar ->
@@ -474,6 +474,7 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
               loopCode =
                 "{\n" <> setupStmts <> "    let mut __fi_res: std::option::Option<i64> = std::option::Option::None;\n    match purust_core::IntItemsRef::from(" <> aRef <> ") {\n" <>
                 (if unwrapType elTy == Int || unwrapType elTy == Any then
+                  "        purust_core::IntItemsRef::Bytes(__fi_ints) => {\n            for (__fi_i, &__fi_el8) in __fi_ints.iter().enumerate() {\n                let __fi_el: i64 = __fi_el8 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n" <>
                   "        purust_core::IntItemsRef::Ints32(__fi_ints) => {\n            for (__fi_i, &__fi_el32) in __fi_ints.iter().enumerate() {\n                let __fi_el: i64 = __fi_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n" <>
                   "        purust_core::IntItemsRef::Ints(__fi_ints) => {\n            for (__fi_i, &__fi_el) in __fi_ints.iter().enumerate() {\n" <> bindElInt <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n"
                 else "") <>
@@ -629,8 +630,7 @@ emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxC
     UnboxedMaybe Int, OptArrayIndex arrExpr idxExpr
       | Just arrNm <- localVarName arrExpr
       , Just sv <- Map.lookup arrNm boxCtx.intArraySliceVars ->
-          let isI32 = Set.member arrNm boxCtx.int32SliceVars
-          in Just ("{ let __ia_i: i64 = " <> emitIdx idxExpr <> "; if __ia_i >= 0 { " <> sv <> ".get(__ia_i as usize)" <> (if isI32 then ".copied().map(|__x| __x as i64)" else ".copied()") <> " } else { std::option::Option::None } }")
+          Just ("{ let __ia_i: i64 = " <> emitIdx idxExpr <> "; if __ia_i >= 0 { " <> intSliceGetOptExpr boxCtx arrNm sv "__ia_i as usize" <> " } else { std::option::Option::None } }")
     UnboxedMaybe Number, OptArrayIndex arrExpr idxExpr
       | Just nm <- directCallName currentMod arrExpr
       , Just cs <- Map.lookup nm boxCtx.constStaticSliceCafs

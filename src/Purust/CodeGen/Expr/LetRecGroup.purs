@@ -298,7 +298,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                    ltParts = (if hasBorrowedStr then [ "'__ps" ] else []) <> (if hasIntSliceCap then [ "'__sl" ] else [])
                    ltDecl = if Array.null ltParts then "" else "<" <> String.joinWith ", " ltParts <> ">"
                    strTyRef = if hasBorrowedStr then "&'__ps str" else "&str"
-                   intSliceTyOf c = if Set.member c reuseContext.int32SliceVars then "&'__sl [i32]" else "&'__sl [i64]"
+                   intSliceTyOf c = if Set.member c reuseContext.polyIntSliceVars then "purust_core::IntSlice<'__sl>" else if Set.member c reuseContext.byteSliceVars then "&'__sl [u8]" else if Set.member c reuseContext.int32SliceVars then "&'__sl [i32]" else "&'__sl [i64]"
                    intSliceArgName c = "__purust_isl_" <> sanitizeIdent c
                    numSliceArgName c = "__purust_nsl_" <> sanitizeIdent c
                    f32SliceArgName c = "__purust_fsl_" <> sanitizeIdent c
@@ -439,6 +439,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                      if Set.member c boxedSliceCapSet then Just (Tuple c (boxedSliceArgName c)) else Nothing
                    ) groupCaptures)
                    sliceCapI32 = Set.intersection intSliceCapSet reuseContext.int32SliceVars
+                   sliceCapU8 = Set.intersection intSliceCapSet reuseContext.byteSliceVars
+                   sliceCapPoly = Set.intersection intSliceCapSet reuseContext.polyIntSliceVars
                    loopBodyAlive = Set.fromFoldable groupCaptures
                    emitFn it =
                      let isEff = Set.member it.nSan effNamesSet
@@ -468,6 +470,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                            { knownAsciiStrVars = Map.empty
                            , intArraySliceVars = sliceCapMap
                            , int32SliceVars = sliceCapI32
+                           , byteSliceVars = sliceCapU8
+                           , polyIntSliceVars = sliceCapPoly
                            , numArraySliceVars = numSliceCapMap
                            , f32ArraySliceVars = f32SliceCapMap
                            , sliceOnlyIntVars = allSliceCapSet

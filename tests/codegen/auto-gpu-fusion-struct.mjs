@@ -127,7 +127,7 @@ function compileMod({ autoPar = true, autoGpu = true, threaded = false }) {
     uncurriedFns: emptySet,
     externalStrBorrowFns: emptyMap,
   };
-  const crossRouting = { externalPureFns: emptyMap, externalGpuMods: emptyMap, explainRouting: false };
+  const crossRouting = { externalPureFns: emptyMap, externalGpuMods: emptyMap, externalStringInto: emptyMap, explainRouting: false };
   return codegenModuleWithCrossRouting(crossRouting)(false)(autoPar)(autoGpu)(emptySet)(emptyMap)(emptyMap)(emptyMap)(cfg)(emptySet)(arities)(emptyMap)(coreFnMod)(backendMod);
 }
 
@@ -160,11 +160,15 @@ test('Phase 9.5 fuses map>>>map>>>map, map(range)>>>map, filter<<<map and emits 
   assert.match(fm, /__fuse_fm_0/);
   assert.doesNotMatch(fm, /__map_out/);
 
-  // sliceRevCat uses purust_core::try_native_* and NEVER references purust_gpu::
+  // sliceRevCat delegates to purust_core::purust_array_* (which invoke try_native_*) and NEVER references purust_gpu::
   const src = fnSlice(code, 'FusionStructMod_sliceRevCat');
-  assert.match(src, /purust_core::try_native_slice/);
-  assert.match(src, /purust_core::try_native_reverse/);
-  assert.match(src, /purust_core::try_native_concat_pair/);
+  assert.match(src, /purust_core::purust_array_slice/);
+  assert.match(src, /purust_core::purust_array_reverse/);
+  assert.match(src, /purust_core::purust_array_concat_pair/);
+  const prelude = codegenPreludeWithRenamesAndLayouts(emptyMap)(emptyMap)([]);
+  assert.match(prelude, /try_native_slice/);
+  assert.match(prelude, /try_native_reverse/);
+  assert.match(prelude, /try_native_concat_pair/);
   assert.ok(!code.includes('purust_gpu::'), 'cheap module with structural ops must NOT emit any purust_gpu:: ref');
 });
 

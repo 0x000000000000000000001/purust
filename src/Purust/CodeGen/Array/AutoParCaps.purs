@@ -77,8 +77,10 @@ analyzeParBodyWithCaps valueEnums currentMod reuseContext bound localParams opKi
               Int | onlyUsedAsIntArraySlice currentMod v body ->
                 case Map.lookup v reuseContext.intArraySliceVars of
                   Just existingSv ->
-                    let k = if Set.member v reuseContext.int32SliceVars then ParCapInt32 else ParCapInt64
-                    in Just (Array.snoc caps { varName: v, sliceVar: existingSv, kind: k, needsExtract: false, isBorrowedRef: false })
+                    if Set.member v reuseContext.byteSliceVars || Set.member v reuseContext.polyIntSliceVars then Nothing
+                    else
+                      let k = if Set.member v reuseContext.int32SliceVars then ParCapInt32 else ParCapInt64
+                      in Just (Array.snoc caps { varName: v, sliceVar: existingSv, kind: k, needsExtract: false, isBorrowedRef: false })
                   Nothing ->
                     let sv = "__purust_pcap_" <> show (Array.length caps)
                     in Just (Array.snoc caps { varName: v, sliceVar: sv, kind: ParCapInt32, needsExtract: true, isBorrowedRef: Set.member v reuseContext.borrowedRefValVars })
@@ -127,12 +129,16 @@ applyParSliceCaps caps ctx0 =
     ParCapInt32 ->
       r { intArraySliceVars = Map.insert c.varName c.sliceVar r.intArraySliceVars
         , int32SliceVars = Set.insert c.varName r.int32SliceVars
+        , byteSliceVars = Set.delete c.varName r.byteSliceVars
+        , polyIntSliceVars = Set.delete c.varName r.polyIntSliceVars
         , sliceOnlyIntVars = Set.insert c.varName r.sliceOnlyIntVars
         , borrowedRefValVars = Set.delete c.varName r.borrowedRefValVars
         }
     ParCapInt64 ->
       r { intArraySliceVars = Map.insert c.varName c.sliceVar r.intArraySliceVars
         , int32SliceVars = Set.delete c.varName r.int32SliceVars
+        , byteSliceVars = Set.delete c.varName r.byteSliceVars
+        , polyIntSliceVars = Set.delete c.varName r.polyIntSliceVars
         , sliceOnlyIntVars = Set.insert c.varName r.sliceOnlyIntVars
         , borrowedRefValVars = Set.delete c.varName r.borrowedRefValVars
         }

@@ -1,14 +1,17 @@
 -- | Destination-passing string companions (`__into(&mut String)`) for zero-intermediate-allocation builders.
 module Purust.Opt.StringInto
-  ( computeStringIntoFns
+  ( hasStringBuildExpr
+  , isSimpleCrossStringIntoRepr
+  , computeStringIntoFns
   , emitStringIntoCompanion
+  , emitExprIntoStringBuilder
   ) where
 
 import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
@@ -22,47 +25,58 @@ import Purust.CodeGen.Array.EmitSort (emitArraySort)
 import Purust.CodeGen.Expr.AppBorrowArgs (tryEmitStringIntoCall)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr)
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal, shadowReuseVars)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal, shadowReuseVars, substLocalVar)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, FusedOptCall(..), ReuseContext, StringIntoSpec)
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
 
+isSimpleCrossStringIntoRepr :: String -> Boolean
+isSimpleCrossStringIntoRepr r =
+  r == "i64" || r == "f64" || r == "bool" || r == "char" || r == "()" || r == "purust_core::PursString" || r == "crate::UnknownType"
+
+hasStringBuildExpr :: String -> NeutralExpr -> Boolean
+hasStringBuildExpr modNameStr = go
+  where
+  go e = case stripCodegenWrappers e of
+    NeutralExpr (PrimOp (Op2 OpStringAppend _ _)) -> true
+    NeutralExpr (App fn as) ->
+      let argsArr = NonEmptyArray.toArray as
+      in case arrayIntrinsicCall modNameStr false fn argsArr of
+        Just (FoldMapStringArray _) -> true
+        Just (JoinWithMapArray _) -> true
+        _ -> case directCallName modNameStr fn of
+          Just "Data_String_Common_joinWith" -> true
+          Just "Data_String_CodePoints_fromCodePointArray" -> true
+          Just "Data_Show_showIntImpl" -> true
+          Just "Data_Show_showNumberImpl" -> true
+          Just "Data_Show_showCharImpl" -> true
+          Just "Data_Show_showStringImpl" -> true
+          Just "Data_String_CodeUnits_singleton" -> true
+          Just "Data_Semigroup_concatString" -> true
+          _ -> Array.any go (exprChildren e)
+    NeutralExpr (Branch _ _) -> true
+    NeutralExpr (LetRec _ _ _) -> true
+    _ -> Array.any go (exprChildren e)
+
 -- | Compute the set of top-level String-returning functions in the current
--- | module that benefit from a private `__into(..., __purust_out: &mut String)`
--- | destination-passing companion.
+-- | module that benefit from an `__into(..., __purust_out: &mut String)`
+-- | destination-passing companion (private or `pub` when cross-module safe).
 computeStringIntoFns
-  :: String
+  :: ValueEnums
+  -> String
   -> Map.Map String ExprType
   -> Map.Map String (Set.Set Int)
   -> Map.Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
   -> Map.Map String (Array Int)
+  -> Set.Set Ident
   -> Set.Set String
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map.Map String StringIntoSpec
-computeStringIntoFns modNameStr aritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns blockedNames groups =
+computeStringIntoFns valueEnums modNameStr aritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns exportedIdents blockedNames groups =
   let
-    hasStringBuild :: NeutralExpr -> Boolean
-    hasStringBuild e = case stripCodegenWrappers e of
-      NeutralExpr (PrimOp (Op2 OpStringAppend _ _)) -> true
-      NeutralExpr (App fn as) ->
-        let argsArr = NonEmptyArray.toArray as
-        in case arrayIntrinsicCall modNameStr false fn argsArr of
-          Just (FoldMapStringArray _) -> true
-          Just (JoinWithMapArray _) -> true
-          _ -> case directCallName modNameStr fn of
-            Just "Data_String_Common_joinWith" -> true
-            Just "Data_String_CodePoints_fromCodePointArray" -> true
-            Just "Data_Show_showIntImpl" -> true
-            Just "Data_Show_showNumberImpl" -> true
-            Just "Data_Show_showCharImpl" -> true
-            Just "Data_Show_showStringImpl" -> true
-            Just "Data_String_CodeUnits_singleton" -> true
-            Just "Data_Semigroup_concatString" -> true
-            _ -> Array.any hasStringBuild (exprChildren e)
-      NeutralExpr (Branch _ _) -> true
-      NeutralExpr (LetRec _ _ _) -> true
-      _ -> Array.any hasStringBuild (exprChildren e)
+    hasStringBuild = hasStringBuildExpr modNameStr
+    exportedNames = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
 
     candidates = Array.concatMap (\g ->
       let isRec = g.recursive && Array.length g.bindings == 1
@@ -91,9 +105,14 @@ computeStringIntoFns modNameStr aritiesMap strBorrowFns adtBorrowFns sborrowAsci
                    asciiIdxs = case mbStr of
                      Just _ -> fromMaybe [] (Map.lookup identName sborrowAsciiFns)
                      Nothing -> []
+                   crossSafe = Set.member identName exportedNames
+                     && isNothing mbAdt
+                     && isNothing mbStr
+                     && Array.null asciiIdxs
+                     && Array.all (\ty -> isSimpleCrossStringIntoRepr (codegenExprTypeWithValueEnums valueEnums modNameStr true ty)) argTypes
                    spec :: StringIntoSpec
-                   spec = { arity: Array.length argTypes, adtBorrow: mbAdt, strBorrow: mbStr, asciiIdxs }
-               in Just { identName, isRec, spec, body }
+                   spec = { arity: Array.length argTypes, fnPath: identName <> "__into", isPublic: crossSafe, adtBorrow: mbAdt, strBorrow: mbStr, asciiIdxs }
+               in Just { identName, isRec, crossSafe, spec, body }
              _ -> Nothing
       ) g.bindings
     ) groups
@@ -147,7 +166,7 @@ computeStringIntoFns modNameStr aritiesMap strBorrowFns adtBorrowFns sborrowAsci
       ) acc g.bindings
     ) Set.empty groups
 
-    kept = Array.filter (\c -> c.isRec || Set.member c.identName usedInSinks) candidates
+    kept = Array.filter (\c -> c.isRec || c.crossSafe || Set.member c.identName usedInSinks) candidates
   in Map.fromFoldable (map (\c -> Tuple c.identName c.spec) kept)
 
 type LocalIntoRec =
@@ -211,11 +230,29 @@ emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reus
               _ -> reuseContext
           Nothing, Nothing -> reuseContext
         fnReuse = fnReuse0 { targetStrOut = Nothing, targetArrayPush = Nothing, targetUnboxedRet = Nothing }
-        bodyCode = emitIntoExpr emitExpr renames valueEnums modNameStr allZeroArity aritiesMap globalClassFields Map.empty fnReuse bound Set.empty body
+        bodyCode = emitIntoExprWithOut emitExpr renames valueEnums modNameStr allZeroArity aritiesMap globalClassFields Map.empty "__purust_out" fnReuse bound Set.empty body
         inlineAttr = if not isSelfRecursive && exprSizeWithin 60 body then "#[inline]\n" else ""
-      in inlineAttr <> "fn " <> identName <> "__into" <> lt <> "(" <> allParams <> ") {\n" <> bodyCode <> "\n}\n\n"
+        pubKw = if spec.isPublic then "pub " else ""
+      in inlineAttr <> pubKw <> "fn " <> identName <> "__into" <> lt <> "(" <> allParams <> ") {\n" <> bodyCode <> "\n}\n\n"
 
-emitIntoExpr
+emitExprIntoStringBuilder
+  :: EmitExprFn
+  -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> NeutralExpr
+  -> String
+emitExprIntoStringBuilder emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields outExpr =
+  emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields Map.empty outExpr
+
+emitIntoExprWithOut
   :: EmitExprFn
   -> Map.Map String String
   -> ValueEnums
@@ -224,19 +261,91 @@ emitIntoExpr
   -> Map.Map String ExprType
   -> Map.Map String (Array (Tuple String ExprType))
   -> Map.Map String LocalIntoRec
+  -> String
   -> ReuseContext
   -> Map.Map String ExprType
   -> Set.Set String
   -> NeutralExpr
   -> String
-emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields localIntoRecs = go
+emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields localIntoRecs outExpr = go
   where
+  outMut = "&mut *" <> outExpr
   emitPlain curReuse curBound curAlive e =
     emitExpr renames valueEnums currentMod allZeroArity (curReuse { targetStrOut = Nothing, targetArrayPush = Nothing, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields curBound curAlive false e
 
   boxTo targetTy curReuse curBound curAlive e =
     let raw = emitPlain curReuse curBound curAlive e
     in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound e) raw
+
+  emitBorrowedStrRef curReuse curBound curAlive e = case stripCodegenWrappers e of
+    NeutralExpr (Lit (LitString s)) ->
+      let lit = rustStrLiteral s
+      in { bind: "", ref: lit, ascii: lit <> ".is_ascii()", pursLocal: Nothing }
+    _ -> case localVarName e of
+      Just nm | Set.member nm curReuse.borrowedStrVars ->
+        { bind: "", ref: nm, ascii: fromMaybe (nm <> ".is_ascii()") (Map.lookup nm curReuse.knownAsciiStrVars), pursLocal: Nothing }
+      Just nm | Set.member nm curReuse.stackStrVars ->
+        { bind: "", ref: nm <> ".as_str()", ascii: nm <> ".is_ascii()", pursLocal: Nothing }
+      Just nm | not (Map.member nm curReuse.unboxedVars) && not (Map.member nm curReuse.packedStr7Vars) && not (Set.member nm curReuse.stackStrAccParams) && map unwrapType (Map.lookup nm curBound) == Just String ->
+        { bind: "", ref: nm <> ".as_str()", ascii: fromMaybe ("(" <> nm <> ").is_ascii_fast()") (Map.lookup nm curReuse.knownAsciiStrVars), pursLocal: Just nm }
+      _ ->
+        { bind: "let __si_str: purust_core::PursString = " <> boxTo String curReuse curBound curAlive e <> "; ", ref: "__si_str.as_str()", ascii: "__si_str.is_ascii_fast()", pursLocal: Just "__si_str" }
+
+  isStreamingStrExpr curReuse e = case stripCodegenWrappers e of
+    NeutralExpr (PrimOp (Op2 OpStringAppend _ _)) -> true
+    NeutralExpr (Branch _ _) -> true
+    NeutralExpr (Let _ _ _ b) -> isStreamingStrExpr curReuse b
+    NeutralExpr (App fn _) -> case directCallName currentMod fn of
+      Just n ->
+        n == "Data_Show_showNumberImpl" || n == "Data_Show_showIntImpl"
+          || n == "Data_Show_showCharImpl" || n == "Data_Show_showStringImpl"
+          || n == "Data_String_CodePoints_fromCodePointArray" || n == "Data_String_Common_joinWith"
+          || n == "Data_String_CodeUnits_slice" || n == "Data_String_CodeUnits_take"
+          || n == "Data_String_CodeUnits_drop" || n == "Data_Semigroup_concatString"
+          || Map.member n curReuse.stringIntoFns
+      Nothing -> false
+    _ -> false
+
+  isTotalStrExpr e = case stripCodegenWrappers e of
+    NeutralExpr (Lit _) -> true
+    NeutralExpr (Local _ _) -> true
+    NeutralExpr (PrimOp (Op2 OpStringAppend l r)) -> isTotalStrExpr l && isTotalStrExpr r
+    NeutralExpr (App fn as) -> case directCallName currentMod fn, NonEmptyArray.toArray as of
+      Just "Data_Show_showNumberImpl", [ a ] -> isTotalStrExpr a
+      Just "Data_Show_showIntImpl", [ a ] -> isTotalStrExpr a
+      Just "Data_Show_showCharImpl", [ a ] -> isTotalStrExpr a
+      Just "Data_Show_showStringImpl", [ a ] -> isTotalStrExpr a
+      Just "Data_String_CodeUnits_singleton", [ a ] -> isTotalStrExpr a
+      Just "Data_String_CodeUnits_take", [ a, b ] -> isTotalStrExpr a && isTotalStrExpr b
+      Just "Data_String_CodeUnits_drop", [ a, b ] -> isTotalStrExpr a && isTotalStrExpr b
+      Just "Data_String_CodeUnits_slice", [ a, b, c ] -> isTotalStrExpr a && isTotalStrExpr b && isTotalStrExpr c
+      Just "Data_Semigroup_concatString", [ a, b ] -> isTotalStrExpr a && isTotalStrExpr b
+      _, _ -> false
+    _ -> false
+
+  analyzePathUses target = goU
+    where
+    addU a b = { minU: a.minU + b.minU, maxU: a.maxU + b.maxU, inLam: a.inLam || b.inLam }
+    altU a b = { minU: min a.minU b.minU, maxU: max a.maxU b.maxU, inLam: a.inLam || b.inLam }
+    zeroU = { minU: 0, maxU: 0, inLam: false }
+    goU e@(NeutralExpr syn) =
+      if not (Set.member target (freeVariables e)) then zeroU
+      else case syn of
+        Local mbId lvl -> if localIdentOf mbId lvl == target then { minU: 1, maxU: 1, inLam: false } else zeroU
+        Abs _ _ -> { minU: 0, maxU: 2, inLam: true }
+        UncurriedAbs _ _ -> { minU: 0, maxU: 2, inLam: true }
+        UncurriedEffectAbs _ _ -> { minU: 0, maxU: 2, inLam: true }
+        EffectDefer _ -> { minU: 0, maxU: 2, inLam: true }
+        LetRec _ _ _ -> { minU: 0, maxU: 2, inLam: true }
+        Let mbId lvl v b ->
+          let nm = localIdentOf mbId lvl
+          in if nm == target then goU v else addU (goU v) (goU b)
+        Branch pairs def ->
+          let pArr = NonEmptyArray.toArray pairs
+              condSum = Array.foldl (\acc (Pair c _) -> addU acc (goU c)) zeroU pArr
+              armsAlt = Array.foldl (\acc (Pair _ a) -> altU acc (goU a)) (goU def) pArr
+          in addU condSum armsAlt
+        _ -> Array.foldl (\acc ch -> addU acc (goU ch)) zeroU (exprChildren e)
 
   emitCtorStrBorrow curReuse _curBound e = case stripCodegenWrappers e of
     NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNm) (Ident ctorNm) _ fIdx))
@@ -255,15 +364,15 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
               mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __f" else "_") (Array.range 0 fIdx)) <> ", .."
           in if bMod == "Data_Map_Internal" && tyNm == "Map" then Nothing
              else if fRepr == "purust_core::PursString" || fRepr == "String" then
-               Just ("__purust_out.push_str({ match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => (&**__f), _ => unreachable!() } });")
+               Just (outExpr <> ".push_str({ match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => (&**__f), _ => unreachable!() } });")
              else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
-               Just ("__purust_out.push_str({ match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => __f.unwrap_string_ref(), _ => unreachable!() } });")
+               Just (outExpr <> ".push_str({ match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => __f.unwrap_string_ref(), _ => unreachable!() } });")
              else Nothing
     _ -> Nothing
 
   go curReuse curBound curAlive expr = case stripCodegenWrappers expr of
     NeutralExpr (Lit (LitString "")) -> "{}"
-    NeutralExpr (Lit (LitString s)) -> "__purust_out.push_str(" <> rustStrLiteral s <> ");"
+    NeutralExpr (Lit (LitString s)) -> outExpr <> ".push_str(" <> rustStrLiteral s <> ");"
     NeutralExpr (Fail _) -> "unimplemented!()"
     NeutralExpr (PrimOp (Op2 OpStringAppend l r)) ->
       let lCode = go curReuse curBound (Set.union curAlive (freeVariables r)) l
@@ -284,18 +393,33 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
             Just (Ident n) -> sanitizeIdent n
             Nothing -> "lvl_" <> show (unwrap lvl)
           valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-          bFree = freeVariables b
-          valAlive = Set.union curAlive (Set.delete lNm bFree)
-          valCode = boxTo valTy curReuse curBound valAlive val
-          bReuse = shadowReuseVars [ lNm ] curReuse
-          bBound = Map.insert lNm valTy curBound
-      in "{\n    let mut " <> lNm <> " = " <> valCode <> ";\n" <> go bReuse bBound curAlive b <> "\n}"
+          valFvs = freeVariables val
+          mutVars = Set.unions [ Map.keys curReuse.intRefVars, Map.keys curReuse.valRefVars, Map.keys curReuse.intSTArrVars, Map.keys curReuse.strBuilderVars ]
+          canDefer =
+            lNm /= "_"
+              && unwrapType valTy == String
+              && exprSizeWithin 45 val
+              && not (isEffectNode val)
+              && Set.isEmpty (Set.intersection valFvs (boundNames b))
+              && Set.isEmpty (Set.intersection valFvs mutVars)
+              && isStreamingStrExpr curReuse val
+              && (let pu = analyzePathUses lNm b
+                  in not pu.inLam && pu.maxU <= 1 && (pu.minU == 1 || isTotalStrExpr val))
+      in if canDefer then
+           go curReuse curBound curAlive (substLocalVar lNm val b)
+         else
+           let bFree = freeVariables b
+               valAlive = Set.union curAlive (Set.delete lNm bFree)
+               valCode = boxTo valTy curReuse curBound valAlive val
+               bReuse = shadowReuseVars [ lNm ] curReuse
+               bBound = Map.insert lNm valTy curBound
+           in "{\n    let mut " <> lNm <> " = " <> valCode <> ";\n" <> go bReuse bBound curAlive b <> "\n}"
     NeutralExpr (LetRec _ bs body) ->
-      case tryEmitRightAppendLetRec curReuse curBound curAlive bs body of
+      case (if outExpr == "__purust_out" then tryEmitRightAppendLetRec curReuse curBound curAlive bs body else Nothing) of
         Just code -> code
         Nothing ->
           let sCode = boxTo String curReuse curBound curAlive expr
-          in "{ let __si_s: purust_core::PursString = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
+          in "{ let __si_s: purust_core::PursString = " <> sCode <> "; " <> outExpr <> ".push_str(__si_s.as_str()); }"
     NeutralExpr (App fn as) ->
       let asArr = NonEmptyArray.toArray as
           fNmMb = directCallName currentMod fn
@@ -323,13 +447,13 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                     "(" <> c <> ").str_is_ascii_fast()"
                   else c <> ".is_ascii()"
               capAsciiArgs = map fastCapAsc lr.capAsciiVars
-              callStmt = lr.fnName <> "(" <> String.joinWith ", " (capArgs <> nonAccArgs <> capAsciiArgs <> [ "&mut *__purust_out" ]) <> ");"
+              callStmt = lr.fnName <> "(" <> String.joinWith ", " (capArgs <> nonAccArgs <> capAsciiArgs <> [ outMut ]) <> ");"
           in "{\n" <> initCode <> "\n" <> callStmt <> "\n}"
         _ -> case arrayIntrinsicCall currentMod false fn asArr of
           Just intr@(FoldMapStringArray _) ->
-            emitArraySort emitExpr renames valueEnums currentMod allZeroArity (curReuse { targetStrOut = Just "&mut *__purust_out" }) Nothing aritiesMap globalClassFields curBound curAlive String intr <> ";"
+            emitArraySort emitExpr renames valueEnums currentMod allZeroArity (curReuse { targetStrOut = Just outMut }) Nothing aritiesMap globalClassFields curBound curAlive String intr <> ";"
           Just intr@(JoinWithMapArray _) ->
-            emitArraySort emitExpr renames valueEnums currentMod allZeroArity (curReuse { targetStrOut = Just "&mut *__purust_out" }) Nothing aritiesMap globalClassFields curBound curAlive String intr <> ";"
+            emitArraySort emitExpr renames valueEnums currentMod allZeroArity (curReuse { targetStrOut = Just outMut }) Nothing aritiesMap globalClassFields curBound curAlive String intr <> ";"
           _ ->
             let calleeDefArgs = case fNmMb >>= \n -> Map.lookup n aritiesMap of
                   Just fTy -> extractAllArgTypes fTy
@@ -340,7 +464,7 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                   , mbLoop: Nothing, aritiesMap, globalClassFields, bound: curBound, alive: curAlive
                   , calleeDefArgs, argsArray: asArr, argsFree: map freeVariables asArr, isTco: false
                   }
-            in case fNmMb >>= \n -> tryEmitStringIntoCall bEnv "&mut *__purust_out" n of
+            in case fNmMb >>= \n -> tryEmitStringIntoCall bEnv outMut n of
               Just intoStmt -> intoStmt
               Nothing -> case fNmMb, asArr of
                 Just "Data_Semigroup_concatString", [ l, r ] ->
@@ -348,53 +472,94 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                       rCode = go curReuse curBound curAlive r
                   in "{\n" <> lCode <> "\n" <> rCode <> "\n}"
                 Just "Data_Show_showIntImpl", [ a ] ->
-                  "purust_core::purust_show_int_into(&mut *__purust_out, " <> boxTo Int curReuse curBound curAlive a <> ");"
+                  "purust_core::purust_show_int_into(" <> outMut <> ", " <> boxTo Int curReuse curBound curAlive a <> ");"
                 Just "Data_Show_showNumberImpl", [ a ] ->
-                  "purust_core::purust_show_number_into(&mut *__purust_out, " <> boxTo Number curReuse curBound curAlive a <> ");"
+                  "purust_core::purust_show_number_into(" <> outMut <> ", " <> boxTo Number curReuse curBound curAlive a <> ");"
                 Just "Data_Show_showCharImpl", [ a ] ->
-                  "purust_core::purust_show_char_into(&mut *__purust_out, " <> boxTo Char curReuse curBound curAlive a <> ");"
+                  "purust_core::purust_show_char_into(" <> outMut <> ", " <> boxTo Char curReuse curBound curAlive a <> ");"
                 Just "Data_String_CodeUnits_singleton", [ a ] ->
-                  "__purust_out.push(" <> boxTo Char curReuse curBound curAlive a <> ");"
+                  outExpr <> ".push(" <> boxTo Char curReuse curBound curAlive a <> ");"
                 Just "Data_Show_showStringImpl", [ a ] -> case localVarName a of
                   Just nm | Set.member nm curReuse.borrowedStrVars ->
-                    "purust_core::purust_show_string_into(&mut *__purust_out, " <> nm <> ");"
+                    "purust_core::purust_show_string_into(" <> outMut <> ", " <> nm <> ");"
                   Just nm | map unwrapType (Map.lookup nm curBound) == Just String ->
-                    "purust_core::purust_show_string_into(&mut *__purust_out, " <> nm <> ".as_str());"
+                    "purust_core::purust_show_string_into(" <> outMut <> ", " <> nm <> ".as_str());"
                   _ ->
-                    "{ let __si_ps: purust_core::PursString = " <> boxTo String curReuse curBound curAlive a <> "; purust_core::purust_show_string_into(&mut *__purust_out, __si_ps.as_str()); }"
+                    "{ let __si_ps: purust_core::PursString = " <> boxTo String curReuse curBound curAlive a <> "; purust_core::purust_show_string_into(" <> outMut <> ", __si_ps.as_str()); }"
+                Just "Data_String_CodeUnits_slice", [ bE, eE, sE ] ->
+                  let bCode = boxTo Int curReuse curBound (Set.unions [ curAlive, freeVariables eE, freeVariables sE ]) bE
+                      eCode = boxTo Int curReuse curBound (Set.union curAlive (freeVariables sE)) eE
+                      sInfo = emitBorrowedStrRef curReuse curBound curAlive sE
+                  in case sInfo.pursLocal of
+                    Just pNm -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sInfo.bind <> "(" <> pNm <> ").slice_cu_into(__sl_b, __sl_e, " <> outMut <> "); }"
+                    Nothing -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sInfo.bind <> "purust_core::purust_str_cu_slice_into(" <> outMut <> ", __sl_b, __sl_e, " <> sInfo.ref <> ", " <> sInfo.ascii <> "); }"
+                Just "Data_String_CodeUnits_take", [ nE, sE ] ->
+                  let nCode = boxTo Int curReuse curBound (Set.union curAlive (freeVariables sE)) nE
+                      sInfo = emitBorrowedStrRef curReuse curBound curAlive sE
+                  in "{ let __tk_n: i64 = " <> nCode <> "; " <> sInfo.bind <> outExpr <> ".push_str(purust_core::str_cu_take_slice(__tk_n, " <> sInfo.ref <> ")); }"
+                Just "Data_String_CodeUnits_drop", [ nE, sE ] ->
+                  let nCode = boxTo Int curReuse curBound (Set.union curAlive (freeVariables sE)) nE
+                      sInfo = emitBorrowedStrRef curReuse curBound curAlive sE
+                  in "{ let __dr_n: i64 = " <> nCode <> "; " <> sInfo.bind <> outExpr <> ".push_str(purust_core::purust_str_cu_drop_ref(__dr_n, " <> sInfo.ref <> ")); }"
                 Just "Data_String_Common_joinWith", [ sepE, arrE ] ->
-                  let sepAlive = Set.union curAlive (freeVariables arrE)
-                      Tuple sepBind sepRef = case stripCodegenWrappers sepE of
-                        NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
-                        _ -> case localVarName sepE of
-                          Just nm | Set.member nm curReuse.borrowedStrVars -> Tuple "" nm
-                          Just nm | Set.member nm curReuse.stackStrVars -> Tuple "" (nm <> ".as_str()")
-                          Just nm | not (Map.member nm curReuse.unboxedVars) && not (Map.member nm curReuse.packedStr7Vars) && not (Set.member nm curReuse.stackStrAccParams) && map unwrapType (Map.lookup nm curBound) == Just String -> Tuple "" (nm <> ".as_str()")
-                          _ -> Tuple ("let __si_sep: purust_core::PursString = " <> boxTo String curReuse curBound sepAlive sepE <> "; ") "__si_sep.as_str()"
-                      arrAlive = if String.null sepBind then Set.union curAlive (freeVariables sepE) else curAlive
-                      Tuple arrBind arrRef = case localVarName arrE of
-                        Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
-                          Tuple "" (borrowValueLocalExpr curReuse nm)
-                        _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound arrAlive arrE <> "; ") "&__si_arr"
-                  in "{ " <> sepBind <> arrBind <> "purust_core::purust_str_join_with_into(&mut *__purust_out, " <> sepRef <> ", " <> arrRef <> "); }"
+                  case localVarName arrE >>= \fnm -> Map.lookup fnm curReuse.strBuilderFrozenVars of
+                    Just fb ->
+                      if fb.isDirectOut then "{}" else outExpr <> ".push_str(" <> fb.sbVar <> ".as_str());"
+                    Nothing ->
+                      let sepAlive = Set.union curAlive (freeVariables arrE)
+                          Tuple sepBind sepRef = case stripCodegenWrappers sepE of
+                            NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+                            _ -> case localVarName sepE of
+                              Just nm | Set.member nm curReuse.borrowedStrVars -> Tuple "" nm
+                              Just nm | Set.member nm curReuse.stackStrVars -> Tuple "" (nm <> ".as_str()")
+                              Just nm | not (Map.member nm curReuse.unboxedVars) && not (Map.member nm curReuse.packedStr7Vars) && not (Set.member nm curReuse.stackStrAccParams) && map unwrapType (Map.lookup nm curBound) == Just String -> Tuple "" (nm <> ".as_str()")
+                              _ -> Tuple ("let __si_sep: purust_core::PursString = " <> boxTo String curReuse curBound sepAlive sepE <> "; ") "__si_sep.as_str()"
+                          arrAlive = if String.null sepBind then Set.union curAlive (freeVariables sepE) else curAlive
+                          Tuple arrBind arrRef = case localVarName arrE of
+                            Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
+                              Tuple "" (borrowValueLocalExpr curReuse nm)
+                            _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound arrAlive arrE <> "; ") "&__si_arr"
+                      in "{ " <> sepBind <> arrBind <> "purust_core::purust_str_join_with_into(" <> outMut <> ", " <> sepRef <> ", " <> arrRef <> "); }"
                 Just "Data_String_CodePoints_fromCodePointArray", [ arrE ] ->
-                  let Tuple arrBind arrRef = case localVarName arrE of
-                        Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
-                          Tuple "" (borrowValueLocalExpr curReuse nm)
-                        _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive arrE <> "; ") "&__si_arr"
-                  in "{ " <> arrBind <> "purust_core::purust_from_code_point_array_into(&mut *__purust_out, " <> arrRef <> "); }"
+                  let matchSlice e = case stripCodegenWrappers e of
+                        NeutralExpr (App sf sArgs)
+                          | fnm <- directCallName currentMod sf
+                          , fnm == Just "Data_Array_slice" || fnm == Just "Data_Array_sliceImpl"
+                          , [ s0, s1, src ] <- NonEmptyArray.toArray sArgs -> Just { s0, s1, src }
+                        NeutralExpr (UncurriedApp sf [ s0, s1, src ])
+                          | directCallName currentMod sf == Just "Data_Array_sliceImpl" -> Just { s0, s1, src }
+                        _ -> Nothing
+                  in case matchSlice arrE of
+                    Just sl ->
+                      let s0Code = boxTo Int curReuse curBound (Set.unions [ curAlive, freeVariables sl.s1, freeVariables sl.src ]) sl.s0
+                          s1Code = boxTo Int curReuse curBound (Set.union curAlive (freeVariables sl.src)) sl.s1
+                          Tuple srcBind srcRef = case localVarName sl.src of
+                            Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
+                              Tuple "" (borrowValueLocalExpr curReuse nm)
+                            _ -> Tuple ("let __si_src: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive sl.src <> "; ") "&__si_src"
+                      in "{ let __fcp_s: i64 = " <> s0Code <> "; let __fcp_e: i64 = " <> s1Code <> "; " <> srcBind <> "purust_core::purust_from_code_point_slice_into(" <> outMut <> ", " <> srcRef <> ", __fcp_s, __fcp_e); }"
+                    Nothing ->
+                      let Tuple arrBind arrRef = case localVarName arrE of
+                            Just nm | isDirectValueLocal curReuse nm && map (codegenExprTypeWithValueEnums valueEnums currentMod false) (Map.lookup nm curBound) == Just "crate::UnknownType" ->
+                              Tuple "" (borrowValueLocalExpr curReuse nm)
+                            _ -> Tuple ("let __si_arr: crate::UnknownType = " <> boxTo Any curReuse curBound curAlive arrE <> "; ") "&__si_arr"
+                      in "{ " <> arrBind <> "purust_core::purust_from_code_point_array_into(" <> outMut <> ", " <> arrRef <> "); }"
+                Just "Control_Monad_ST_Internal_run", [ _ ] ->
+                  let raw = emitExpr renames valueEnums currentMod allZeroArity (curReuse { targetStrOut = Just outExpr, targetArrayPush = Nothing, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields curBound curAlive false expr
+                      sCode = boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
+                  in "{ let __si_s: purust_core::PursString = " <> sCode <> "; if !__si_s.is_empty() { " <> outExpr <> ".push_str(__si_s.as_str()); } }"
                 _, _ ->
                   let sCode = boxTo String curReuse curBound curAlive expr
-                  in "{ let __si_s: purust_core::PursString = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
+                  in "{ let __si_s: purust_core::PursString = " <> sCode <> "; " <> outExpr <> ".push_str(__si_s.as_str()); }"
     _ -> case emitCtorStrBorrow curReuse curBound expr of
       Just stmt -> stmt
       Nothing -> case localVarName expr of
-        Just nm | Set.member nm curReuse.borrowedStrVars -> "__purust_out.push_str(" <> nm <> ");"
-        Just nm | Set.member nm curReuse.stackStrVars -> "__purust_out.push_str(" <> nm <> ".as_str());"
-        Just nm | map unwrapType (Map.lookup nm curBound) == Just String -> "__purust_out.push_str(" <> nm <> ".as_str());"
+        Just nm | Set.member nm curReuse.borrowedStrVars -> outExpr <> ".push_str(" <> nm <> ");"
+        Just nm | Set.member nm curReuse.stackStrVars -> outExpr <> ".push_str(" <> nm <> ".as_str());"
+        Just nm | not (Map.member nm curReuse.unboxedVars) && not (Map.member nm curReuse.packedStr7Vars) && not (Set.member nm curReuse.stackStrAccParams) && map unwrapType (Map.lookup nm curBound) == Just String -> outExpr <> ".push_str(" <> nm <> ".as_str());"
         _ ->
           let sCode = boxTo String curReuse curBound curAlive expr
-          in "{ let __si_s: purust_core::PursString = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
+          in "{ let __si_s: purust_core::PursString = " <> sCode <> "; " <> outExpr <> ".push_str(__si_s.as_str()); }"
 
   -- | Recognize a single self-recursive TCO worker `w(p0..acc..pn)` whose
   -- | `String` accumulator `acc` is only appended to on the right and returned
@@ -468,7 +633,7 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                           lr :: LocalIntoRec
                           lr = { fnName: wFnName, accIdx, capNames, capAsciiVars, paramTypes: wArgTys }
                           nextRecs = Map.insert wSan lr localIntoRecs
-                          bodyCode = emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields nextRecs curReuse curBound curAlive body
+                          bodyCode = emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields nextRecs outExpr curReuse curBound curAlive body
                       in Just ("{\n" <> fnDef <> bodyCode <> "\n}")
     _ -> Nothing
 

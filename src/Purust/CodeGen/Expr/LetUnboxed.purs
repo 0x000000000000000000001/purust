@@ -121,7 +121,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , valRefVars = Map.delete name reuseContext.valRefVars
       , intSTArrVars = Map.delete name reuseContext.intSTArrVars
       , intArraySliceVars = Map.delete name reuseContext.intArraySliceVars
-      , int32SliceVars = Set.delete name reuseContext.int32SliceVars
+      , int32SliceVars = Set.delete name reuseContext.int32SliceVars, byteSliceVars = Set.delete name reuseContext.byteSliceVars, polyIntSliceVars = Set.delete name reuseContext.polyIntSliceVars
       , sliceOnlyIntVars = Set.delete name reuseContext.sliceOnlyIntVars
       , numArraySliceVars = Map.delete name reuseContext.numArraySliceVars
       , f32ArraySliceVars = Map.delete name reuseContext.f32ArraySliceVars
@@ -428,7 +428,7 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           UnboxedMaybe Int, Just (OptArrayIndex arrExpr idxExpr)
             | Just arrNm <- localVarName arrExpr
             , Just sv <- Map.lookup arrNm reuseContext.intArraySliceVars ->
-                let isI32 = Set.member arrNm reuseContext.int32SliceVars
+                let isI32 = Set.member arrNm reuseContext.int32SliceVars || Set.member arrNm reuseContext.byteSliceVars
                     proven = reuseContext.countedLoopBounds >>= \clb ->
                       let direct1d = do
                             ps <- Map.lookup arrNm clb.provenIntSlices
@@ -446,7 +446,7 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                         Nothing -> directInv
                 in case proven of
                   Just (Tuple isSmall direct) -> Tuple isSmall (Tuple "" direct)
-                  Nothing -> Tuple false (Tuple "" ("{ let __ia_i: i64 = " <> emitIdx idxExpr <> "; if __ia_i >= 0 { " <> sv <> ".get(__ia_i as usize)" <> (if isI32 then ".copied().map(|__x| __x as i64)" else ".copied()") <> " } else { std::option::Option::None } }"))
+                  Nothing -> Tuple false (Tuple "" ("{ let __ia_i: i64 = " <> emitIdx idxExpr <> "; if __ia_i >= 0 { " <> (if Set.member arrNm reuseContext.polyIntSliceVars then sv <> ".get_opt_i64(__ia_i as usize)" else sv <> ".get(__ia_i as usize)" <> (if isI32 then ".copied().map(|__x| __x as i64)" else ".copied()")) <> " } else { std::option::Option::None } }"))
           UnboxedMaybe Number, Just (OptArrayIndex arrExpr idxExpr)
             | Just arrNm <- localVarName arrExpr
             , Just sv <- Map.lookup arrNm reuseContext.numArraySliceVars ->
