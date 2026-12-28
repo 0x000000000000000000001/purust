@@ -63,7 +63,15 @@ emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
           | Just bNm <- localVarName recBase
           , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
           , Set.member k dr.fieldSet
-          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+          , lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k == Just FieldBoxedArray ->
+              unboxValElem ("&" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_deref().expect(\"Array index out of bounds\")[" <> idxStr <> "]")
+        NeutralExpr (Accessor recBase (GetProp k))
+          | Just bNm <- localVarName recBase
+          , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+          , Set.member k dr.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+          , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
               "(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(" <> idxStr <> "))"
         NeutralExpr (Accessor recBase (GetProp k))
           | Just bNm <- localVarName recBase
@@ -72,7 +80,19 @@ emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
           , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
           , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
           , Set.member k rec.fieldSet
-          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+          , lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k == Just FieldBoxedArray ->
+              let refE = borrowValueLocalExpr reuseContext bNm
+              in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> unboxValElem ("&__rr." <> recordFieldIdent renames k <> ".as_deref().expect(\"Array index out of bounds\")[" <> idxStr <> "]") <> " } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> getMethod <> "(" <> idxStr <> ") } })"
+        NeutralExpr (Accessor recBase (GetProp k))
+          | Just bNm <- localVarName recBase
+          , isDirectValueLocal reuseContext bNm
+          , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+          , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
+          , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
+          , Set.member k rec.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+          , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
               let refE = borrowValueLocalExpr reuseContext bNm
               in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(" <> idxStr <> ") } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> getMethod <> "(" <> idxStr <> ") } })"
         _ -> case localVarName base of

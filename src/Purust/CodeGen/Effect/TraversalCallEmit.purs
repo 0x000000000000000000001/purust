@@ -6,7 +6,7 @@ module Purust.CodeGen.Effect.TraversalCallEmit
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Qualified(..))
 import Data.String as String
@@ -401,7 +401,15 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
                     | Just bNm <- localVarName recBase
                     , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
                     , Set.member k dr.fieldSet
-                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+                    , lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k == Just FieldBoxedArray ->
+                        pure (unboxValElem ("&" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_deref().expect(\"Array index out of bounds\")[(" <> emitIdx (Set.insert bNm alive) <> ") as usize]"))
+                  NeutralExpr (Accessor recBase (GetProp k))
+                    | Just bNm <- localVarName recBase
+                    , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                    , Set.member k dr.fieldSet
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+                    , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
                         pure (Tuple outInfo.ty ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> outInfo.method <> "((" <> emitIdx (Set.insert bNm alive) <> ") as usize))"))
                   NeutralExpr (Accessor recBase (GetProp k))
                     | Just bNm <- localVarName recBase
@@ -410,7 +418,20 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
                     , rustTy recBaseTy == "crate::UnknownType"
                     , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
                     , Set.member k rec.fieldSet
-                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+                    , lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k == Just FieldBoxedArray ->
+                        let refE = borrowValueLocalExpr reuseContext bNm
+                            Tuple _ boxedRead = unboxValElem ("&__rr." <> recordFieldIdent renames k <> ".as_deref().expect(\"Array index out of bounds\")[__arr_idx]")
+                        in pure (Tuple outInfo.ty ("({ let __arr_idx = (" <> emitIdx (Set.insert bNm alive) <> ") as usize; let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> boxedRead <> " } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> outInfo.method <> "(__arr_idx) } })"))
+                  NeutralExpr (Accessor recBase (GetProp k))
+                    | Just bNm <- localVarName recBase
+                    , isDirectValueLocal reuseContext bNm
+                    , recBaseTy <- infer recBase
+                    , rustTy recBaseTy == "crate::UnknownType"
+                    , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
+                    , Set.member k rec.fieldSet
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+                    , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                         let refE = borrowValueLocalExpr reuseContext bNm
                         in pure (Tuple outInfo.ty ("({ let __arr_idx = (" <> emitIdx (Set.insert bNm alive) <> ") as usize; let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> outInfo.method <> "(__arr_idx) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> outInfo.method <> "(__arr_idx) } })"))
                   _ -> case localVarName xsArg of
