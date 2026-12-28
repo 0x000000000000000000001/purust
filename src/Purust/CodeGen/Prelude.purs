@@ -284,6 +284,9 @@ codegenPreludeWithTypedLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
 
   in
   "#![allow(warnings)]\n\n" <>
+  "extern crate alloc as __purust_alloc;\n" <>
+  "/// Strictly thread-local reference-counted pointer (never rewritten to `Arc` in `--threaded` builds).\n" <>
+  "pub type LocalRc<T> = __purust_alloc::rc::Rc<T>;\n\n" <>
   "pub use perceus_ptr::PerceusPtr;\n" <>
   "pub use perceus_ptr::{LazyCell, LazyThunk, pause_phase_arena, resume_phase_arena};\n\n" <>
   "#[derive(Clone)]\npub enum Void {}\n\n" <>
@@ -415,6 +418,11 @@ codegenPreludeWithTypedLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "                    perceus_ptr::inc_non_immortal_raw_u32(ptr, h);\n" <>
   "                }\n" <>
   "                return std::ptr::read(self);\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        if let Value::SharedString(v) = self {\n" <>
+  "            if !v.needs_drop() {\n" <>
+  "                return unsafe { std::ptr::read(self) };\n" <>
   "            }\n" <>
   "        }\n" <>
   "        self.clone_heap()\n" <>

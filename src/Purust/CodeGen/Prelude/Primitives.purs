@@ -793,7 +793,5 @@ primitivesRuntimeSource =
   "        buf.set_len(dst.offset_from(buf.as_ptr()) as usize);\n" <>
   "    }\n" <>
   "}\n\n" <>
-  "#[inline(never)]\n" <>
-  "pub fn __purust_outline<R, F: FnOnce() -> R>(f: F) -> R {\n" <>
-  "    f()\n" <>
-  "}\n\n"
+  "#[inline(never)]\npub fn __purust_outline<R, F: FnOnce() -> R>(f: F) -> R { f() }\n\n" <>
+  "pub fn __purust_outline_branch<R, F: FnOnce() -> R>(f: F) -> R { f() }\n\n"

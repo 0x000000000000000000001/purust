@@ -103,13 +103,30 @@ pursStringTraitsSource =
   "        if al == 8 && bl == 8 {\n" <>
   "            return std::cmp::Ordering::Equal;\n" <>
   "        }\n" <>
-  "        if al == bl && al <= 16 {\n" <>
-  "            let off = al - 8;\n" <>
+  "        let min_len = if al < bl { al } else { bl };\n" <>
+  "        if min_len <= 16 {\n" <>
+  "            if min_len > 8 {\n" <>
+  "                let off = min_len - 8;\n" <>
+  "                let ta = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "                let tb = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "                if ta != tb { return if ta < tb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "            }\n" <>
+  "            return al.cmp(&bl);\n" <>
+  "        }\n" <>
+  "        let wa1 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr().add(8) as *const [u8; 8]) });\n" <>
+  "        let wb1 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr().add(8) as *const [u8; 8]) });\n" <>
+  "        if wa1 != wb1 { return if wa1 < wb1 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "        if min_len <= 24 {\n" <>
+  "            let off = min_len - 8;\n" <>
   "            let ta = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr().add(off) as *const [u8; 8]) });\n" <>
   "            let tb = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
-  "            return ta.cmp(&tb);\n" <>
+  "            if ta != tb { return if ta < tb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "            return al.cmp(&bl);\n" <>
   "        }\n" <>
-  "        return cmp_str_slow_from(ab, bb, 8);\n" <>
+  "        let wa2 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr().add(16) as *const [u8; 8]) });\n" <>
+  "        let wb2 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(bb.as_ptr().add(16) as *const [u8; 8]) });\n" <>
+  "        if wa2 != wb2 { return if wa2 < wb2 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "        return cmp_str_slow_from(ab, bb, 24);\n" <>
   "    }\n" <>
   "    if al >= 4 && bl >= 4 {\n" <>
   "        let wa = u32::from_be_bytes(unsafe { std::ptr::read_unaligned(ab.as_ptr() as *const [u8; 4]) });\n" <>
@@ -299,13 +316,30 @@ pursStringTraitsSource =
   "        if slen == klen && sb.as_ptr() == kb.as_ptr() {\n" <>
   "            return std::cmp::Ordering::Equal;\n" <>
   "        }\n" <>
-  "        if slen == klen && slen <= 16 {\n" <>
-  "            let off = slen - 8;\n" <>
+  "        let min_len = if slen < klen { slen } else { klen };\n" <>
+  "        if min_len <= 16 {\n" <>
+  "            if min_len > 8 {\n" <>
+  "                let off = min_len - 8;\n" <>
+  "                let ta = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(sb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "                let tb = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(kb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "                if ta != tb { return if ta < tb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "            }\n" <>
+  "            return slen.cmp(&klen);\n" <>
+  "        }\n" <>
+  "        let wa1 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(sb.as_ptr().add(8) as *const [u8; 8]) });\n" <>
+  "        let wb1 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(kb.as_ptr().add(8) as *const [u8; 8]) });\n" <>
+  "        if wa1 != wb1 { return if wa1 < wb1 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "        if min_len <= 24 {\n" <>
+  "            let off = min_len - 8;\n" <>
   "            let ta = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(sb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
   "            let tb = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(kb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
-  "            return ta.cmp(&tb);\n" <>
+  "            if ta != tb { return if ta < tb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "            return slen.cmp(&klen);\n" <>
   "        }\n" <>
-  "        cmp_str_slow_from(sb, kb, 8)\n" <>
+  "        let wa2 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(sb.as_ptr().add(16) as *const [u8; 8]) });\n" <>
+  "        let wb2 = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(kb.as_ptr().add(16) as *const [u8; 8]) });\n" <>
+  "        if wa2 != wb2 { return if wa2 < wb2 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
+  "        cmp_str_slow_from(sb, kb, 24)\n" <>
   "    }\n" <>
   "}\n" <>
   "impl std::hash::Hash for PursString {\n" <>

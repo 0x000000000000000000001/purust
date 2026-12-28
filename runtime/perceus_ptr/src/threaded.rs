@@ -425,6 +425,13 @@ const CROSS_STICKY_HITS: u32 = 1;
 #[cfg(not(loom))]
 static PROCESS_STICKY: AtomicBool = AtomicBool::new(false);
 
+/// Returns `true` while a process-lifetime `PhaseArena::enter_process()` scope is active
+/// (batch CLI execution, disabled in daemon mode and when `PURUST_PHASE_ARENA=0`).
+#[inline(always)]
+pub fn is_process_sticky() -> bool {
+    PROCESS_STICKY.load(Ordering::Relaxed)
+}
+
 #[inline(always)]
 fn stack_tid_bits() -> u32 {
     #[cfg(any(miri, loom))]
@@ -506,20 +513,28 @@ const ARENA_DROP_CHUNK_CAP: usize = 2048;
 #[cfg(not(loom))]
 const ARENA_DEFAULT_MAX_MB: usize = 8;
 #[cfg(not(loom))]
+const ARENA_PROCESS_DEFAULT_MAX_MB: usize = 128;
+#[cfg(not(loom))]
 const ARENA_HARD_CEILING_MB: usize = 1024;
 
 #[cfg(not(loom))]
 #[inline]
-fn arena_max_total_bytes() -> usize {
-    static MAX_BYTES: OnceLock<usize> = OnceLock::new();
-    *MAX_BYTES.get_or_init(|| {
-        let mb = std::env::var("PURUST_PHASE_ARENA_MAX_MB")
+fn arena_max_total_bytes(no_drop: bool) -> usize {
+    static ENV_OVERRIDE_BYTES: OnceLock<Option<usize>> = OnceLock::new();
+    if let Some(bytes) = *ENV_OVERRIDE_BYTES.get_or_init(|| {
+        std::env::var("PURUST_PHASE_ARENA_MAX_MB")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(ARENA_DEFAULT_MAX_MB)
-            .clamp(1, ARENA_HARD_CEILING_MB);
-        mb * 1024 * 1024
-    })
+            .map(|mb| mb.clamp(1, ARENA_HARD_CEILING_MB) * 1024 * 1024)
+    }) {
+        return bytes;
+    }
+    let default_mb = if no_drop {
+        ARENA_PROCESS_DEFAULT_MAX_MB
+    } else {
+        ARENA_DEFAULT_MAX_MB
+    };
+    default_mb * 1024 * 1024
 }
 
 #[cfg(not(loom))]
@@ -1088,8 +1103,8 @@ unsafe fn drop_arena_payload<T>(ptr: *mut u8) {
 #[cfg(not(loom))]
 #[cold]
 #[inline(never)]
-fn arena_refill_slab(active: u64) -> Option<(*mut u8, *mut u8)> {
-    let max_bytes = arena_max_total_bytes();
+fn arena_refill_slab(active: u64, no_drop: bool) -> Option<(*mut u8, *mut u8)> {
+    let max_bytes = arena_max_total_bytes(no_drop);
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
         clear_global_arena_state_if_epoch(active);
         return None;
@@ -1135,7 +1150,7 @@ fn arena_refill_slab(active: u64) -> Option<(*mut u8, *mut u8)> {
 fn arena_refill_drop_chunk(active: u64) -> Option<(*mut ArenaDropEntry, usize, *const AtomicUsize)> {
     let layout = Layout::array::<ArenaDropEntry>(ARENA_DROP_CHUNK_CAP).ok()?;
     let bytes = layout.size();
-    let max_bytes = arena_max_total_bytes();
+    let max_bytes = arena_max_total_bytes(false);
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
         clear_global_arena_state_if_epoch(active);
         return None;
@@ -1172,7 +1187,7 @@ fn arena_refill_drop_chunk(active: u64) -> Option<(*mut ArenaDropEntry, usize, *
 #[cfg(not(loom))]
 #[cold]
 #[inline(never)]
-fn arena_alloc_slow(active: u64, size: usize, align: usize, needs_drop: bool) -> Option<(*mut u8, Option<(*mut ArenaDropEntry, usize, *const AtomicUsize)>)> {
+fn arena_alloc_slow(active: u64, size: usize, align: usize, no_drop: bool, needs_drop: bool) -> Option<(*mut u8, Option<(*mut ArenaDropEntry, usize, *const AtomicUsize)>)> {
     let paused = TLS_ARENA
         .try_with(|cell| unsafe { (*cell.get()).paused })
         .unwrap_or(1);
@@ -1192,7 +1207,7 @@ fn arena_alloc_slow(active: u64, size: usize, align: usize, needs_drop: bool) ->
         .ok()?;
 
     let new_slab = if need_slab {
-        Some(arena_refill_slab(active)?)
+        Some(arena_refill_slab(active, no_drop)?)
     } else {
         None
     };
@@ -1584,7 +1599,7 @@ unsafe fn arena_alloc_box(
             });
             let alloc_res = match fast {
                 Ok(Ok(Some(hit))) => Some(hit),
-                Ok(Ok(None)) => arena_alloc_slow(active, size, align, needs_drop),
+                Ok(Ok(None)) => arena_alloc_slow(active, size, align, no_drop, needs_drop),
                 _ => None,
             };
             if let Some((raw, drop_slot)) = alloc_res {
@@ -2462,7 +2477,7 @@ mod tests {
             let _arena = PhaseArena::enter();
             // Simulate reaching the hard cap so new_arena must fall back cleanly to
             // standard freeable heap PerceusPtr allocations without leaking slabs.
-            ARENA_TOTAL_BYTES.store(arena_max_total_bytes(), Ordering::SeqCst);
+            ARENA_TOTAL_BYTES.store(arena_max_total_bytes(false), Ordering::SeqCst);
             let p = PerceusPtr::new_arena((vec![1_i64, 2, 3], DropTracker(drops.clone())));
             assert!(p.is_unique());
             assert!(!p.is_immortal());
