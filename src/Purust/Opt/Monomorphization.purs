@@ -24,7 +24,7 @@ import Data.List (List)
 import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
@@ -105,7 +105,7 @@ monomorphizeLocalConstrained :: Map String ExprType -> List (Module Ann) -> List
 monomorphizeLocalConstrained globalTypes inputModules =
   (monomorphizeLocalConstrainedWithInfo globalTypes inputModules).modules
 
-monomorphizeLocalConstrainedWithInfo :: Map String ExprType -> List (Module Ann) -> { modules :: List (Module Ann), modifiedMods :: Set String }
+monomorphizeLocalConstrainedWithInfo :: Map String ExprType -> List (Module Ann) -> { modules :: List (Module Ann), modifiedMods :: Set String, crossMonoSpecsByMod :: Map String (Array String) }
 monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
   let
     foreignGlobals = collectForeignGlobals inputModules
@@ -136,7 +136,7 @@ monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
     globalAstMap = buildGlobalAstMap inputModules
     eligibleAstMap = Map.filter (not <<< isCtorBinding) (Map.filterKeys isEligible globalAstMap)
   in
-    if Map.isEmpty eligibleAstMap then { modules: inputModules, modifiedMods: Set.empty }
+    if Map.isEmpty eligibleAstMap then { modules: inputModules, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
     else
       let
         modulesArr = List.toUnfoldable inputModules :: Array (Module Ann)
@@ -188,13 +188,24 @@ monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
               hasCross = Array.any (\info -> Array.any (_ /= defMod) (Set.toUnfoldable info.callers :: Array String)) (Array.fromFoldable (Map.values typeMap))
           in if hasCross then Just defMod else Nothing
         ) (Map.toUnfoldable instantiations :: Array (Tuple String (Map String Instantiation)))
+        addSpecTag modName tag = Map.alter (Just <<< maybe [ tag ] (\xs -> Array.snoc xs tag)) modName
+        crossMonoSpecsByMod = foldl (\acc (Tuple qualName typeMap) ->
+          let defMod = definingModule qualName
+          in foldl (\a (Tuple specKey info) ->
+               let crossCallers = Array.filter (_ /= defMod) (Set.toUnfoldable info.callers :: Array String)
+               in if Array.null crossCallers then a
+                  else
+                    let a1 = addSpecTag defMod ("def:" <> qualName <> ":" <> specKey) a
+                    in Array.foldl (\a2 cm -> addSpecTag cm ("call:" <> qualName <> ":" <> specKey) a2) a1 crossCallers
+             ) acc (Map.toUnfoldable typeMap :: Array (Tuple String Instantiation))
+        ) Map.empty (Map.toUnfoldable instantiations :: Array (Tuple String (Map String Instantiation)))
         callerMods = Array.foldl (\acc typeMap ->
           Array.foldl (\a info -> Set.union a info.callers) acc (Array.fromFoldable (Map.values typeMap))
         ) Set.empty (Array.fromFoldable (Map.values instantiations))
         affectedMods = Set.union instantiatedMods callerMods
         constrainedOrigs = Set.fromFoldable (Array.filter isConstrainedName (Array.fromFoldable (Map.keys instantiations)))
       in
-        if Map.isEmpty instantiations then { modules: inputModules, modifiedMods: Set.empty }
+        if Map.isEmpty instantiations then { modules: inputModules, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
         else
           let
             rewritten = List.fromFoldable $ MuHost.parMap (\mod@(Module m) ->
@@ -211,7 +222,7 @@ monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
                       in Module (m' { exports = finalExports, comments = m'.comments <> extraComments })
                 else mod
             ) modulesArr
-          in { modules: rewritten, modifiedMods: affectedMods }
+          in { modules: rewritten, modifiedMods: affectedMods, crossMonoSpecsByMod }
 
 singleUseConstrainedInlineComments
   :: ModuleName

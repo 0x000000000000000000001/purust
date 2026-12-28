@@ -17,7 +17,7 @@
 //    indexed string equality across Rc and --threaded modes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -888,7 +888,7 @@ pub fn Main_posZeroVal() -> f64 { 0.0_f64 }
 pub fn Main_posInfVal() -> f64 { f64::INFINITY }
 pub fn Main_negInfVal() -> f64 { f64::NEG_INFINITY }
 pub fn Main_printLine(s: crate::PursString) -> crate::UnknownType {
-    crate::Value::Func1(purust_core::Func1::Shared(Rc::new(move |_| { println!("{}", s.as_str()); crate::Value::Unit })))
+    crate::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| { println!("{}", s.as_str()); crate::Value::Unit })))
 }
 pub fn Main_seqEff(a: crate::UnknownType, b: crate::UnknownType) -> crate::UnknownType {
     crate::Value::Func1(purust_core::Func1::Shared(Rc::new(move |_| {
@@ -967,6 +967,128 @@ pub fn Main_seqEff(a: crate::UnknownType, b: crate::UnknownType) -> crate::Unkno
       const classDefRs = readFileSync(join(outDir, 'Purs_ClassDef/src/lib.rs'), 'utf8');
       assert.ok(/pub fn ClassDef_triCombine__[A-Za-z0-9_]+/.test(classDefRs), `${mode}: expected cross-module monomorphized ClassDef_triCombine__* in Purs_ClassDef:\n${classDefRs}`);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cross-module monomorphization invalidates cached defining modules across incremental edits (add, type-change, no-op, remove)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'purust-cross-mono-cache-'));
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/ClassDef.purs'), `module ClassDef where
+
+foreign import addInt :: Int -> Int -> Int
+foreign import addNum :: Number -> Number -> Number
+foreign import appendStr :: String -> String -> String
+
+class Comb a where
+  comb :: a -> a -> a
+
+instance combInt :: Comb Int where
+  comb = addInt
+
+instance combNum :: Comb Number where
+  comb = addNum
+
+instance combStr :: Comb String where
+  comb = appendStr
+
+combineTwice :: forall a. Comb a => a -> a -> a
+combineTwice x y = comb (comb x y) y
+`);
+    writeFileSync(join(dir, 'src/ClassDef.rs'), `
+pub fn ClassDef_addInt(a: i64, b: i64) -> i64 { a.wrapping_add(b) }
+pub fn ClassDef_addNum(a: f64, b: f64) -> f64 { a + b }
+pub fn ClassDef_appendStr(a: crate::PursString, b: crate::PursString) -> crate::PursString {
+    crate::PursString::from(format!("{}{}", a.as_str(), b.as_str()))
+}
+`);
+    writeFileSync(join(dir, 'src/Main.rs'), `
+pub fn Main_showInt(a: i64) -> crate::PursString { crate::PursString::from(a.to_string()) }
+pub fn Main_showNumBits(a: f64) -> crate::PursString {
+    if a.is_nan() { crate::PursString::from("NaN") }
+    else if a == 0.0 && a.is_sign_negative() { crate::PursString::from("-0.0") }
+    else { crate::PursString::from(format!("{}", a)) }
+}
+pub fn Main_negZero() -> f64 { -0.0_f64 }
+pub fn Main_printLine(s: crate::PursString) -> crate::UnknownType {
+    crate::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| { println!("{}", s.as_str()); crate::Value::Unit })))
+}
+`);
+
+    const outDir = join(dir, 'output/purust_output');
+    const binPath = join(dir, 'app');
+    const runBuild = () => {
+      const res = spawnSync(launcher, [
+        '--sources', join(dir, 'src/**/*.purs'),
+        '--output', join(dir, 'output'),
+        '--main', 'Main',
+        '--bin', binPath,
+      ], { encoding: 'utf8', env: { ...process.env, PURUST_JS: '1' } });
+      assert.equal(res.status, 0, `build failed:\n${res.stdout}\n${res.stderr}`);
+      const run = spawnSync(binPath, [], { encoding: 'utf8' });
+      assert.equal(run.status, 0, `run failed:\n${run.stdout}\n${run.stderr}`);
+      return run.stdout.trim();
+    };
+    const classDefPath = join(outDir, 'Purs_ClassDef/src/lib.rs');
+
+    // Step 1: Warm cache without any cross-module specialization of ClassDef.combineTwice.
+    writeFileSync(join(dir, 'src/Main.purs'), `module Main where
+import ClassDef (addInt)
+foreign import data Effect :: Type -> Type
+foreign import showInt :: Int -> String
+foreign import printLine :: String -> Effect Unit
+main :: Effect Unit
+main = printLine (showInt (addInt 1 2))
+`);
+    assert.equal(runBuild(), '3');
+    assert.doesNotMatch(readFileSync(classDefPath, 'utf8'), /ClassDef_combineTwice__/);
+
+    // Step 2: Edit Main to add an Int cross-module specialization; ClassDef must invalidate and emit it.
+    writeFileSync(join(dir, 'src/Main.purs'), `module Main where
+import ClassDef (combineTwice)
+foreign import data Effect :: Type -> Type
+foreign import showInt :: Int -> String
+foreign import printLine :: String -> Effect Unit
+main :: Effect Unit
+main = printLine (showInt (combineTwice 10 5))
+`);
+    assert.equal(runBuild(), '20');
+    const rsStep2 = readFileSync(classDefPath, 'utf8');
+    assert.match(rsStep2, /pub fn ClassDef_combineTwice__[A-Za-z0-9_]+/);
+
+    // Step 3: Edit Main to switch instantiation types (String + Number -0.0); ClassDef must update.
+    writeFileSync(join(dir, 'src/Main.purs'), `module Main where
+import ClassDef (appendStr, combineTwice)
+foreign import data Effect :: Type -> Type
+foreign import showNumBits :: Number -> String
+foreign import negZero :: Number
+foreign import printLine :: String -> Effect Unit
+main :: Effect Unit
+main = printLine (appendStr (combineTwice "a" "b") (appendStr "|" (showNumBits (combineTwice negZero negZero))))
+`);
+    assert.equal(runBuild(), 'abb|-0.0');
+    const rsStep3 = readFileSync(classDefPath, 'utf8');
+    assert.match(rsStep3, /pub fn ClassDef_combineTwice__[A-Za-z0-9_]+/);
+    assert.notEqual(rsStep3, rsStep2, 'ClassDef must re-emit when cross-module instantiation types change');
+
+    // Step 4: No-op rebuild must hit cache and preserve Purs_ClassDef/src/lib.rs mtime.
+    const mtimeBefore = statSync(classDefPath).mtimeMs;
+    assert.equal(runBuild(), 'abb|-0.0');
+    assert.equal(statSync(classDefPath).mtimeMs, mtimeBefore, 'no-op rebuild must preserve ClassDef mtime');
+
+    // Step 5: Edit Main to remove cross-module specialization; ClassDef must drop stale specialized fn.
+    writeFileSync(join(dir, 'src/Main.purs'), `module Main where
+import ClassDef (addInt)
+foreign import data Effect :: Type -> Type
+foreign import showInt :: Int -> String
+foreign import printLine :: String -> Effect Unit
+main :: Effect Unit
+main = printLine (showInt (addInt 4 5))
+`);
+    assert.equal(runBuild(), '9');
+    assert.doesNotMatch(readFileSync(classDefPath, 'utf8'), /ClassDef_combineTwice__/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

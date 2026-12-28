@@ -81,6 +81,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     ADT payloads via `borrowedAdtVars` (`&InnerAdt` via `unwrap_class`) instead
     of misclassifying them as `&Value` in `borrowedRefValVars` (`E0599`), and
     guarded `EmitTailRecStep` `mbBorrowedRefJust` on `crate::UnknownType`.
+  - Fixed `Purust.Cache.Driver`, `Purust.Cache.ModuleSummary`, and
+    `Purust.Opt.Monomorphization` so incremental Release builds invalidate and
+    re-emit cached defining modules whenever cross-module typeclass
+    specializations are added, changed, or removed, while preserving cache hits
+    and file mtimes on no-op rebuilds.
+  - Fixed `perceus_ptr` `stack_tid_bits()` to Fibonacci-hash hardware thread
+    pointers (`tpidrro_el0` on `darwin-arm64`, `tpidr_el0` on `linux-arm64`,
+    `fs:[0]` on `linux-amd64`) so power-of-two thread stack strides never alias
+    onto the same 5-bit owner tag.
 - **`impl Drop for Value` compatibility and `Stream.pipe` slow-sender coverage (`purust-arrays`, `purust-node-fs`, `purust-node-http`)**:
   - Updated `purust-arrays` (`Data_Array_ST_unsafeFreeze_now`) and `purust-node-fs`
     (`wants_string`) to avoid `E0509` moves out of `Value` when `Value`

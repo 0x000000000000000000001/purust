@@ -68,6 +68,7 @@ type PreparedData =
   , freshInputs :: Map String ModuleInput
   , freshSummaries :: Map String ModuleSummary
   , monoSigByMod :: Map String String
+  , effectiveMonoSigByMod :: Map String String
   , recordTypesByMod :: Map String String
   , typedRecordLayouts :: TypedRecordLayouts
   , allShapes :: Array String
@@ -170,7 +171,12 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
     Nothing -> pure unit
   let directives = if opts.devMode then baseDirectives0 else decoderSchemaDirectives opts.jsonSchemas prep.globalArities baseDirectives0
       session' = session { baseDirectives = directives }
-  preloaded <- liftEffect $ Store.promotePrefix session' prep.globalLayoutHash rawLoaded
+      validLoaded =
+        if opts.devMode || prep.usedFastPath then rawLoaded
+        else Map.filterWithKey (\name entry ->
+          Map.lookup name prep.effectiveMonoSigByMod == Just entry.meta.monoSigHash
+        ) rawLoaded
+  preloaded <- liftEffect $ Store.promotePrefix session' prep.globalLayoutHash validLoaded
   let hasCandidates = not (Map.isEmpty preloaded.candidates)
 
   tPrepEnd <- liftEffect Metrics.now
@@ -468,7 +474,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , rcPborrowFns: item.modCross.rcPborrow
             , unboxedRetFns: item.modCross.unboxedRet
             , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport
-            , monoSigHash: sum.monoSigHash
+            , monoSigHash: fromMaybe sum.monoSigHash (Map.lookup name prep.effectiveMonoSigByMod)
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
             , crateImports: item.res.generated.imports
@@ -521,7 +527,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
       topSlow = Array.take 10 (Array.sortBy (\a b -> compare b.ms a.ms) timings)
       slowJson = "[" <> String.joinWith "," (map (\r -> "{\"name\":" <> show r.name <> ",\"ms\":" <> show r.ms <> "}") topSlow) <> "]"
       modeStr = if opts.devMode then "dev" else "release"
-      firstMiss = if cacheMisses == 0 then "" else fromMaybe "" (Store.firstPromoteMissReason session' prep.globalLayoutHash rawLoaded preloaded)
+      firstMiss = if cacheMisses == 0 then "" else fromMaybe "" (Store.firstPromoteMissReason session' prep.globalLayoutHash validLoaded preloaded)
       profJson =
         "{\"status\":\"completed\""
           <> ",\"mode\":" <> show modeStr
@@ -562,14 +568,15 @@ prepareBuildData opts jobs lazy session rawLoaded warmGlobalState = do
       else liftEffect $ Store.loadGlobalStateWithWarm session warmGlobalState >>= case _ of
         Nothing -> pure Nothing
         Just gst ->
-          let ok = Array.all (\(Tuple nm sum) ->
-                Map.lookup nm gst.monoSigByMod == Just sum.monoSigHash
-                  && Map.lookup nm gst.recordTypesByMod == Just sum.recordTypesHash
-              ) dirtySumsArr
+          let ok = Map.size gst.monoSigByMod == Array.length session.orderedNames
+                && Array.all (\(Tuple nm sum) ->
+                  Map.lookup nm gst.monoSigByMod == Just sum.monoSigHash
+                    && Map.lookup nm gst.recordTypesByMod == Just sum.recordTypesHash
+                ) dirtySumsArr
           in pure (if ok then Just gst.typedRecordLayouts else Nothing)
     case fastLayouts of
       Just layouts ->
-        liftEffect $ pure $ finalizePrepared opts true lazy.compiledMap dirtyInputs dirtySummaries rawLoaded Map.empty Map.empty layouts session.orderedNames
+        liftEffect $ pure $ finalizePrepared opts true lazy.compiledMap dirtyInputs dirtySummaries rawLoaded Map.empty Map.empty Map.empty layouts session.orderedNames
       Nothing ->
         prepareFull opts jobs lazy rawLoaded session.orderedNames
   else
@@ -594,7 +601,7 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
           Tuple (unwrap m.name) { declCount: Array.length m.decls, dataCount: Array.length m.dataDecls }
         ) preMonoArr
       monoResult =
-        if opts.devMode then { modules: rawList, modifiedMods: Set.empty }
+        if opts.devMode then { modules: rawList, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
         else
           let
             gt0 = buildGlobalTypes preMonoArr
@@ -604,7 +611,7 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
                 Just p | Array.length m.decls == p.declCount -> acc
                 _ -> addModuleTypes acc mod
             ) gt0 (Array.fromFoldable mono1Res.modules)
-          in { modules: monomorphizeAdts gt1 mono1Res.modules, modifiedMods: mono1Res.modifiedMods }
+          in { modules: monomorphizeAdts gt1 mono1Res.modules, modifiedMods: mono1Res.modifiedMods, crossMonoSpecsByMod: mono1Res.crossMonoSpecsByMod }
       finalArr = List.toUnfoldable monoResult.modules :: Array (Module Ann)
   inputsArr <- liftEffect $ Parallel.parMapEffect jobs (readModuleInput opts.ffiDir) finalArr
   let inputsMap = Map.fromFoldable inputsArr
@@ -625,6 +632,13 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
               Nothing -> true
         in Tuple dotted (if changed then "MODIFIED" else fromMaybe "" (map _.monoSigHash cur))
       ) finalArr
+      effectiveMonoSigByMod = Map.fromFoldable $ map (\(Tuple dotted s) ->
+        let cmTag = case Map.lookup dotted monoResult.crossMonoSpecsByMod of
+              Just specs | not (Array.null specs) ->
+                ":cm:" <> Bin.sha256Utf8 (String.joinWith "\x00" (Array.sort specs))
+              _ -> ""
+        in Tuple dotted (s.monoSigHash <> cmTag)
+      ) sumsArr
       recordTypesByMod = Map.fromFoldable $ map (\(Tuple k s) -> Tuple k s.recordTypesHash) sumsArr
       allFfiContent = String.joinWith "\n" (map (\(Tuple _ inp) -> inp.ffiContent) inputsArr)
       shapeOccs = Array.concatMap (\(Tuple _ s) -> s.shapes) sumsArr
@@ -651,7 +665,7 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
           map (\(Tuple name s) -> { name, imports: s.imports, ffiReason: s.ffiThreadingReason }) sumsArr
       earlyThreaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust earlyAutoThreadedReason)
       typedRecordLayouts = if opts.devMode then emptyTypedRecordLayouts else computeTypedRecordLayoutsWith earlyThreaded ffiByMod knownStructNames (recordStructName fieldRenameMap) (Set.union classStructs collidingStructs) allFfiContent finalArr
-  liftEffect $ pure $ finalizePrepared opts false freshModMap inputsMap sumsMap rawLoaded monoSigByMod recordTypesByMod typedRecordLayouts orderedNames
+  liftEffect $ pure $ finalizePrepared opts false freshModMap inputsMap sumsMap rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames
 
 finalizePrepared
   :: CliOptions
@@ -662,10 +676,11 @@ finalizePrepared
   -> Map String LoadedEntry
   -> Map String String
   -> Map String String
+  -> Map String String
   -> TypedRecordLayouts
   -> Array String
   -> PreparedData
-finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLoaded monoSigByMod recordTypesByMod typedRecordLayouts orderedNames =
+finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames =
   let
     metaFor name = case Map.lookup name freshSummaries of
       Just s -> Just
@@ -740,6 +755,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     , freshInputs
     , freshSummaries
     , monoSigByMod
+    , effectiveMonoSigByMod
     , recordTypesByMod
     , typedRecordLayouts
     , allShapes

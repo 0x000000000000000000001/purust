@@ -56,7 +56,7 @@ import Purust.Cargo.Deps (checkLegacyCargoSidecar)
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, copyLayoutsOf, refLayoutsOf)
 import Purust.Cache.Bin as Bin
 import Purust.Cache.Wire.ExprType (writeExprType)
-import Purust.Cache.Wire.Primitives (writeArray, writeMap, writeSet)
+import Purust.Cache.Wire.Primitives (writeArray, writeMap)
 import Purust.DataLayout (ValueEnums, foreignHandleKey, opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, valueEnumsForModules)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Threading (ffiRequiresThreaded, scanPurustCoreUsageRaw)
@@ -142,8 +142,7 @@ computeMonoSigHash (Module m) arities = do
   ) m.classDecls
   let polyArities = Map.filter isPolyOrConstrained arities
   writeMap w Bin.writeStr writeExprType polyArities
-  let extRefs = collectExtRefs (unwrap m.name) m.decls
-  writeSet w Bin.writeStr extRefs
+  emitExtCallSites (unwrap m.name) w m.decls
   Bin.sha256BinBytes <$> Bin.finishWriter w
 
 isPolyOrConstrained :: ExprType -> Boolean
@@ -162,30 +161,33 @@ isPolyOrConstrained = go
     TypeLam _ t -> go t
     _ -> false
 
-collectExtRefs :: String -> Array (Bind Ann) -> Set String
-collectExtRefs selfMod decls = foldl onBind Set.empty decls
+emitExtCallSites :: String -> Bin.BinWriter -> Array (Bind Ann) -> Effect Unit
+emitExtCallSites selfMod w decls = Array.foldM (\_ bn -> onBind bn) unit decls
   where
-  onBind acc = case _ of
-    NonRec (Binding _ _ e) -> onExpr acc e
-    Rec bs -> foldl (\a (Binding _ _ e) -> onExpr a e) acc bs
-  onExpr acc = case _ of
-    ExprVar _ (Qualified (Just (ModuleName mn)) (Ident id_))
-      | mn /= selfMod -> Set.insert (mn <> "." <> id_) acc
-    ExprVar _ _ -> acc
-    ExprLit _ lit -> foldl onExpr acc lit
-    ExprApp _ f x -> onExpr (onExpr acc f) x
-    ExprAbs _ _ b -> onExpr acc b
-    ExprTypeApp _ i _ -> onExpr acc i
-    ExprAccessor _ i _ -> onExpr acc i
-    ExprUpdate _ b ps -> foldl (\a (Prop _ v) -> onExpr a v) (onExpr acc b) ps
-    ExprConstructor _ _ _ _ -> acc
-    ExprLet _ bs b -> onExpr (foldl onBind acc bs) b
+  onBind = case _ of
+    NonRec (Binding _ _ e) -> onExpr e
+    Rec bs -> Array.foldM (\_ (Binding _ _ e) -> onExpr e) unit bs
+  onAnn (Ann a) = case a.type of
+    Just ty -> writeExprType w ty
+    Nothing -> Bin.writeStr w ""
+  onExpr = case _ of
+    ExprVar ann (Qualified (Just (ModuleName mn)) (Ident id_))
+      | mn /= selfMod -> Bin.writeStr w (mn <> "." <> id_) *> onAnn ann
+    ExprVar _ _ -> pure unit
+    ExprLit _ lit -> Array.foldM (\_ e -> onExpr e) unit (Array.fromFoldable lit)
+    ExprApp _ f x -> onExpr f *> onExpr x
+    ExprAbs _ _ b -> onExpr b
+    ExprTypeApp _ i ty -> onExpr i *> Bin.writeStr w "@" *> writeExprType w ty
+    ExprAccessor _ i _ -> onExpr i
+    ExprUpdate _ b ps -> onExpr b *> Array.foldM (\_ (Prop _ v) -> onExpr v) unit ps
+    ExprConstructor _ _ _ _ -> pure unit
+    ExprLet _ bs b -> Array.foldM (\_ bn -> onBind bn) unit bs *> onExpr b
     ExprCase _ ss alts ->
-      let acc1 = foldl onExpr acc ss
-      in foldl (\a (CaseAlternative _ g) -> case g of
-           Unconditional e -> onExpr a e
-           Guarded gs -> foldl (\a2 (Guard c e) -> onExpr (onExpr a2 c) e) a gs
-         ) acc1 alts
+      Array.foldM (\_ s -> onExpr s) unit ss *>
+      Array.foldM (\_ (CaseAlternative _ g) -> case g of
+        Unconditional e -> onExpr e
+        Guarded gs -> Array.foldM (\_ (Guard c e) -> onExpr c *> onExpr e) unit gs
+      ) unit alts
 
 computeRecordTypesHash :: Module Ann -> Effect String
 computeRecordTypesHash (Module m) = do
