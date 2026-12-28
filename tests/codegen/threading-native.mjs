@@ -42,10 +42,11 @@ try {
   writeFileSync(join(directory, 'src/main.rs'), `
 #![allow(non_snake_case)]
 #[derive(Debug)]
-enum Value { String(String), Array(Vec<Value>) }
+enum Value { String(String), Array(Vec<Value>), Bool(bool), Record(Vec<(&'static str, Value)>) }
 impl Value {
     fn unwrap_array(&self) -> &[Value] { match self { Value::Array(v) => v, _ => panic!("array expected") } }
     fn unwrap_string_ref(&self) -> &str { match self { Value::String(s) => s, _ => panic!("string expected") } }
+    fn record_raw<const N: usize>(fields: [(&'static str, Value); N]) -> Value { Value::Record(fields.into_iter().collect()) }
 }
 fn mk_array(values: Vec<Value>) -> Value { Value::Array(values) }
 ${readFileSync(new URL('../../src/Purust/Threading.rs', import.meta.url), 'utf8')}

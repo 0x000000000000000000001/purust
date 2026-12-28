@@ -247,7 +247,8 @@ function compileMod({ autoPar = true, autoGpu = true, threaded = false }) {
 }
 
 function fnSlice(code, name) {
-  const idx = code.indexOf(`pub fn ${name}(`);
+  const vb = code.indexOf(`pub fn ${name}__vborrow(`);
+  const idx = vb >= 0 ? vb : code.indexOf(`pub fn ${name}(`);
   assert.ok(idx >= 0, `expected ${name}`);
   const next = code.indexOf('\npub fn ', idx + 10);
   return next >= 0 ? code.slice(idx, next) : code.slice(idx);

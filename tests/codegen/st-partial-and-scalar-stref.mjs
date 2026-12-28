@@ -470,22 +470,22 @@ test('structural codegen assertions for ST.Partial direct indexing, BCE, STWorke
   assert.match(whileApp, /while \{[\s\S]*?else \{\s*__purust_lref_purs_local_2\s*\}/, 'ST.while App STRef.read leaf must emit raw bool local');
 
   const bindPrim = sliceFn('bindScalarLeavesPrim', 'bindScalarLeavesApp');
-  assert.match(bindPrim, /let mut purs_local_8: i64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'EffectBind Int STRef.read leaf (PrimEffect) must emit raw i64');
-  assert.match(bindPrim, /let mut purs_local_10: f64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_5\s*\}/, 'EffectBind Number STRef.read leaf (PrimEffect) must emit raw f64');
-  assert.match(bindPrim, /let _ = \{[\s\S]*?'Z'[\s\S]*?else \{\s*__purust_lref_purs_local_6\s*\}/, 'EffectBind Char STRef.read leaf (PrimEffect) must emit raw char');
-  assert.match(bindPrim, /let mut purs_local_14: bool = \{[\s\S]*?else \{\s*__purust_lref_purs_local_7\s*\}/, 'EffectBind Bool STRef.read leaf (PrimEffect) must emit raw bool');
+  assert.match(bindPrim, /let mut purs_local_8: i64 = (?:\{|if )[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'EffectBind Int STRef.read leaf (PrimEffect) must emit raw i64');
+  assert.match(bindPrim, /let mut purs_local_10: f64 = (?:\{|if )[\s\S]*?else \{\s*__purust_lref_purs_local_5\s*\}/, 'EffectBind Number STRef.read leaf (PrimEffect) must emit raw f64');
+  assert.match(bindPrim, /let _ = (?:\{|if )[\s\S]*?'Z'[\s\S]*?else \{\s*__purust_lref_purs_local_6\s*\}/, 'EffectBind Char STRef.read leaf (PrimEffect) must emit raw char');
+  assert.match(bindPrim, /let mut purs_local_14: bool = (?:\{|if )[\s\S]*?else \{\s*__purust_lref_purs_local_7\s*\}/, 'EffectBind Bool STRef.read leaf (PrimEffect) must emit raw bool');
 
   const bindApp = sliceFn('bindScalarLeavesApp', 'effRefScalarLeaves');
-  assert.match(bindApp, /let mut purs_local_8: i64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'EffectBind Int STRef.read leaf (App) must emit raw i64');
-  assert.match(bindApp, /let _ = \{[\s\S]*?2\.5[\s\S]*?else \{\s*__purust_lref_purs_local_5\s*\}/, 'EffectBind Number STRef.read leaf (App) must emit raw f64');
-  assert.match(bindApp, /let mut purs_local_12: char = \{[\s\S]*?else \{\s*__purust_lref_purs_local_6\s*\}/, 'EffectBind Char STRef.read leaf (App) must emit raw char');
-  assert.match(bindApp, /let _ = \{[\s\S]*?false[\s\S]*?else \{\s*__purust_lref_purs_local_7\s*\}/, 'EffectBind Bool STRef.read leaf (App) must emit raw bool');
+  assert.match(bindApp, /let mut purs_local_8: i64 = (?:\{|if )[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'EffectBind Int STRef.read leaf (App) must emit raw i64');
+  assert.match(bindApp, /let _ = (?:\{|if )[\s\S]*?2\.5[\s\S]*?else \{\s*__purust_lref_purs_local_5\s*\}/, 'EffectBind Number STRef.read leaf (App) must emit raw f64');
+  assert.match(bindApp, /let mut purs_local_12: char = (?:\{|if )[\s\S]*?else \{\s*__purust_lref_purs_local_6\s*\}/, 'EffectBind Char STRef.read leaf (App) must emit raw char');
+  assert.match(bindApp, /let _ = (?:\{|if )[\s\S]*?false[\s\S]*?else \{\s*__purust_lref_purs_local_7\s*\}/, 'EffectBind Bool STRef.read leaf (App) must emit raw bool');
 
   const workerSt = sliceFn('workerWithRefLeaf__st', 'workerWithRefLeaf__eff');
   assert.match(workerSt, /&'__st \[i32\]/, 'workerWithRefLeaf__st must specialize &[i32]');
   assert.doesNotMatch(workerSt, /\.unwrap_bool\(\)/, 'STWorker with ST.while must not box/unbox bool');
   assert.match(workerSt, /while \{[\s\S]*?else \{\s*__purust_lref_purs_local_3\s*\}/, 'STWorker while condition STRef.read leaf must emit raw bool');
-  assert.match(workerSt, /let mut purs_local_12: i64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'STWorker EffectBind Int STRef.read leaf must emit raw i64');
+  assert.match(workerSt, /let mut purs_local_12: i64 = (?:\{|if )[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'STWorker EffectBind Int STRef.read leaf must emit raw i64');
 });
 
 const root = fileURLToPath(new URL('../../', import.meta.url));

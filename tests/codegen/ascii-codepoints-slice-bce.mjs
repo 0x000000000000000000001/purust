@@ -439,16 +439,16 @@ test('structural codegen assertions for is_ascii_fast, CodePoints/joinWith intri
 
   // Pass 3: Stride-K, co-moving 2-ptr, multi-slice + static range, Number/Record, base-diff, ST.for, ST.while BCE
   const s16Fn = fnSlice(`fn ${M}_stride16Sum`, `fn ${M}_matchLen2Ptr`);
-  assert.match(s16Fn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'stride16Sum must elide slice bounds checks');
+  assert.match(s16Fn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'stride16Sum must elide slice bounds checks');
   assert.match(s16Fn, /\+ 15_usize/, 'stride16Sum must fold let-aliased and direct constant offsets into usize unchecked reads');
 
   const m2Fn = fnSlice(`fn ${M}_matchLen2Ptr`, `fn ${M}_tableLookupLoop`);
-  assert.match(m2Fn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'matchLen2Ptr must elide bounds checks for both co-moving pointers');
+  assert.match(m2Fn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'matchLen2Ptr must elide bounds checks for both co-moving pointers');
 
   const tblFn = fnSlice(`fn ${M}_tableLookupLoop`, `fn ${M}_numStride2`);
-  assert.match(tblFn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'tableLookupLoop must elide src slice bounds checks');
-  assert.match(tblFn, /__purust_isl_purs_local_1\.get_unchecked\(/, 'tableLookupLoop must elide static-range table bounds checks');
-  assert.match(tblFn, /511_usize < __purust_isl_purs_local_1\.len\(\)/, 'tableLookupLoop must guard static-range max index 511');
+  assert.match(tblFn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'tableLookupLoop must elide src slice bounds checks');
+  assert.match(tblFn, /(?:__purust_isl_purs_local_1\.get_unchecked|__purust_sl_1\.get_unchecked_i64)\(/, 'tableLookupLoop must elide static-range table bounds checks');
+  assert.match(tblFn, /511_usize < (?:__purust_isl_purs_local_1|__purust_sl_1)\.len\(\)/, 'tableLookupLoop must guard static-range max index 511');
 
   const numFn = fnSlice(`fn ${M}_numStride2`, `fn ${M}_recStride2`);
   assert.match(numFn, /__purust_nsl_purs_local_0\.get_unchecked\(/, 'numStride2 must elide f64 slice bounds checks');
@@ -458,29 +458,29 @@ test('structural codegen assertions for is_ascii_fast, CodePoints/joinWith intri
 
   const bdFn = fnSlice(`fn ${M}_baseDiffLoop`, `pub fn ${M}_forBaseSum`);
   assert.match(bdFn, /__bce_base_/, 'baseDiffLoop must hoist invariant base/difference');
-  assert.match(bdFn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'baseDiffLoop must elide bounds checks on b+p and b+p-d');
+  assert.match(bdFn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'baseDiffLoop must elide bounds checks on b+p and b+p-d');
 
   const forFn = fnSlice(`pub fn ${M}_forBaseSum`, `pub fn ${M}_whileScanStop`);
-  assert.match(forFn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'ST.for with invariant base must elide slice bounds checks');
+  assert.match(forFn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'ST.for with invariant base must elide slice bounds checks');
 
   const w1Fn = fnSlice(`pub fn ${M}_whileScanStop`, `pub fn ${M}_whileStdSum`);
-  assert.match(w1Fn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'ST.while Pattern 1 must elide slice bounds checks');
+  assert.match(w1Fn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'ST.while Pattern 1 must elide slice bounds checks');
 
   const w2Fn = fnSlice(`pub fn ${M}_whileStdSum`, `pub fn ${M}_forScaled4Sum`);
-  assert.match(w2Fn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'ST.while Pattern 2 must elide slice bounds checks');
+  assert.match(w2Fn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'ST.while Pattern 2 must elide slice bounds checks');
 
   const fs4Fn = fnSlice(`pub fn ${M}_forScaled4Sum`, `pub fn ${M}_whileLutScan4`);
-  assert.match(fs4Fn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'ST.for scaled affine (i << 2 and i * 3) must elide slice bounds checks');
+  assert.match(fs4Fn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'ST.for scaled affine (i << 2 and i * 3) must elide slice bounds checks');
   assert.match(fs4Fn, /\* 4_i64/, 'ST.for scaled affine must multiply limit by scale 4 in pre-loop guard');
 
   const wl4Fn = fnSlice(`pub fn ${M}_whileLutScan4`, `fn ${M}_innerLookaheadSum`);
-  assert.match(wl4Fn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'ST.while Let-guard stride-4 must elide buf bounds checks');
-  assert.match(wl4Fn, /__purust_isl_purs_local_1\.get_unchecked\(/, 'ST.while Let-guard stride-4 must elide static LUT bounds checks');
-  assert.match(wl4Fn, /255_usize < __purust_isl_purs_local_1\.len\(\)/, 'ST.while static LUT must guard max index 255');
+  assert.match(wl4Fn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'ST.while Let-guard stride-4 must elide buf bounds checks');
+  assert.match(wl4Fn, /(?:__purust_isl_purs_local_1\.get_unchecked|__purust_sl_1\.get_unchecked_i64)\(/, 'ST.while Let-guard stride-4 must elide static LUT bounds checks');
+  assert.match(wl4Fn, /255_usize < (?:__purust_isl_purs_local_1|__purust_sl_1)\.len\(\)/, 'ST.while static LUT must guard max index 255');
 
   const ilFn = fnSlice(`fn ${M}_innerLookaheadSum`, null);
-  assert.match(ilFn, /__purust_isl_purs_local_0\.get_unchecked\(/, 'innerLookaheadSum must elide both buf[p] and inner-guarded buf[p+1]');
-  assert.match(ilFn, /purs_local_1(?: as i64)? - 1_i64\)\) as usize\) < __purust_isl_purs_local_0\.len\(\)/, 'innerLookaheadSum pre-loop guard must use len - 1 (not len < len!)');
+  assert.match(ilFn, /(?:__purust_isl_purs_local_0\.get_unchecked|__purust_sl_0\.get_unchecked_i64)\(/, 'innerLookaheadSum must elide both buf[p] and inner-guarded buf[p+1]');
+  assert.match(ilFn, /purs_local_1(?: as i64)? - 1_i64\)\) as usize\) < (?:__purust_isl_purs_local_0|__purust_sl_0)\.len\(\)/, 'innerLookaheadSum pre-loop guard must use len - 1 (not len < len!)');
 });
 
 function buildAndRun(threaded) {

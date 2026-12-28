@@ -429,7 +429,7 @@ computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap knownBorrowsSeed
           innerExpr = case expr of
             NeutralExpr (Typed _ inner) -> inner
             _ -> expr
-      in if rawNm == "main" || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
+      in if rawNm == "main" || (not (Set.member identName calledFns) && not (Set.member identName exportedNames)) || Array.null argTypes || isEffectNode innerExpr then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
            Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin (if containsInlineSTRun body then 900 else 120000) body ->
              let deduped = dedupArgs params

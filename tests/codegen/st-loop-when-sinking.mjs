@@ -378,6 +378,9 @@ fn Control_Monad_ST_Internal_write_ref_now(v: Value, r: &Value) -> Value {
     *r.unwrap_class::<StCell>().0.lock() = v;
     Value::Unit
 }
+fn Control_Monad_ST_Internal_write_int_ref_unit(v: i64, r: &Value) {
+    Control_Monad_ST_Internal_write_ref_now(mk_int(v), r).drop_fast();
+}
 fn Control_Monad_ST_Internal_unwrap_cell(r: &Value) -> &perceus_ptr::CellLock<Value> {
     &r.unwrap_class::<StCell>().0
 }

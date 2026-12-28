@@ -192,7 +192,8 @@ function compileZip({ autoGpu = true, threaded = false, explainRouting = false }
 }
 
 function fnSlice(code, fnName) {
-  const idx = code.indexOf(`pub fn ${fnName}(`);
+  const vb = code.indexOf(`pub fn ${fnName}__vborrow(`);
+  const idx = vb >= 0 ? vb : code.indexOf(`pub fn ${fnName}(`);
   assert.ok(idx >= 0, `expected function ${fnName}`);
   const next = code.indexOf('\npub fn ', idx + 10);
   return next >= 0 ? code.slice(idx, next) : code.slice(idx);

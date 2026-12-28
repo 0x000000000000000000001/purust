@@ -317,7 +317,7 @@ test('structural codegen assertions for char_at_cu, is_ascii_fast, typed STArray
 
   const sliceFn = modCode.slice(modCode.indexOf(`pub fn ${M}_sliceLoopCallingVborrow`), modCode.indexOf(`pub fn ${M}_siblingScalarRefs`));
   assert.match(sliceFn, /int32_array_slice_now/, 'loop must hoist int32_array_slice_now');
-  assert.match(sliceFn, /peekPairSum__vborrow\(&purs_local_0,/, '__vborrow inside int32_array_slice_now loop must borrow &purs_local_0 directly');
+  assert.match(sliceFn, /peekPairSum__vborrow\(&?purs_local_0,/, '__vborrow inside int32_array_slice_now loop must borrow purs_local_0 directly');
   assert.doesNotMatch(sliceFn, /peekPairSum__vborrow\(&\(purs_local_0\.clone\(\)\)/, '__vborrow inside slice loop must not emit &(purs_local_0.clone())');
 
   const sibFn = modCode.slice(modCode.indexOf(`pub fn ${M}_siblingScalarRefs`), modCode.indexOf(`pub fn ${M}_showNumDirect`));
