@@ -522,7 +522,7 @@ mod Purs_Data_Map_Internal {
         Node(i64, i64, crate::UnknownType, crate::UnknownType, ${rc}<Map>, ${rc}<Map>),
         IntWin(Box<__PurustDenseIntWin>),
         IntTree(__PurustCowBTree<i64>),
-        PairTree(__PurustPairMap),
+        PairTree(Box<__PurustPairMap>),
         StrTree(__PurustStrBTree),
         FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>),
         FlatStr7(Vec<(u64, crate::UnknownType)>),

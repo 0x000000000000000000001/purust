@@ -7,6 +7,7 @@ module Purust.CodeGen.Expr.AppBorrowArgs
   , emitBorrowedAdtArg
   , emitBorrowedAdtArgWith
   , emitBorrowedRefValArg
+  , emitDirectRecArg
   , useAdtBorrowAtCall
   , directPborrowArg
   , tryEmitStringIntoCall
@@ -23,11 +24,12 @@ import Data.Set as Set
 import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Tuple (Tuple)
+import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
-import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
+import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
@@ -520,6 +522,108 @@ emitBorrowedRefValArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
         , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
           dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()"
       _ -> fallback
+
+emitDirectRecArg
+  :: BorrowArgEnv
+  -> Int
+  -> String
+  -> NeutralExpr
+  -> Set.Set String
+  -> { preamble :: String, expr :: String }
+emitDirectRecArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, mbLoop, aritiesMap, globalClassFields, bound } idx structName arg argAlive =
+  case localVarName arg >>= flip Map.lookup reuseContext.directRecPtrVars of
+    Just dr | dr.structName == structName -> { preamble: "", expr: dr.ptrVar }
+    _ -> case stripCodegenWrappers arg of
+      NeutralExpr (Accessor rec (GetProp field))
+        | Just rNm <- localVarName rec
+        , Just dr <- Map.lookup rNm reuseContext.directRecPtrVars
+        , Set.member field dr.fieldSet ->
+            case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field, lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field of
+              Just (FieldRecord childSn _ _), _ | childSn == structName ->
+                { preamble: "", expr: "&(" <> dr.ptrVar <> "." <> recordFieldIdent renames field <> ")" }
+              Nothing, Just (FieldBoxedRecord childSn) | childSn == structName ->
+                { preamble: "", expr: dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_deref().unwrap()" }
+              _, _ -> fallbackDirect
+      _ -> fallbackDirect
+  where
+  isDirectProducer (NeutralExpr syn) = case syn of
+    Typed _ inner -> isDirectProducer inner
+    Syn.TypeApp inner _ -> isDirectProducer inner
+    Lit (LitRecord _) -> true
+    Update base _ -> case localVarName base >>= flip Map.lookup reuseContext.directRecPtrVars of
+      Just dr -> dr.structName == structName
+      Nothing -> false
+    Let _ _ _ b -> isDirectProducer b
+    Branch bs fb -> isDirectProducer fb && Array.all (\(Pair _ arm) -> isDirectProducer arm) (NonEmptyArray.toArray bs)
+    App fn args -> isDirectCall fn (NonEmptyArray.toArray args)
+    UncurriedApp fn args -> isDirectCall fn args
+    _ -> false
+  isDirectCall fn args = case directCallName modNameStr fn >>= flip Map.lookup reuseContext.flatRecFns of
+    Just spec ->
+      spec.retStruct == Just structName
+        && Array.length args == spec.arity
+        && Array.all (\p ->
+             if p.kind /= "slice" then true
+             else case Array.index args p.idx >>= localVarName >>= flip Map.lookup reuseContext.flatRecSliceVars of
+               Just fr -> fr.structName == p.structName
+               Nothing -> false
+           ) spec.params
+    Nothing -> case localVarName fn >>= flip Map.lookup reuseContext.localDirectFns of
+      Just lf -> lf.unboxedRet == Just (UnboxedClosedRecord structName) && Array.length args == Array.length lf.paramTypes
+      Nothing -> case localVarName fn >>= flip Map.lookup reuseContext.unboxedLocalRecs of
+        Just (UnboxedClosedRecord sn) -> sn == structName
+        _ -> false
+  fallbackDirect =
+    if isDirectProducer arg then
+      { preamble: ""
+      , expr: "&(" <> emitExpr renames valueEnums modNameStr allZeroArity (argBaseCtx { targetUnboxedRet = Just (UnboxedClosedRecord structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg <> ")"
+      }
+    else
+      let tag = "__dr_" <> show idx
+          mbDirectValRef = case localVarName arg of
+            Just nm | Set.member nm reuseContext.borrowedRefValVars -> Just nm
+            Just nm
+              | safeToBorrowLocalRoot env argAlive nm
+              , not (Set.member nm reuseContext.borrowedAdtVars)
+              , not (Set.member nm reuseContext.borrowedRcAdtVars)
+              , not (Set.member nm reuseContext.borrowedStrVars)
+              , not (Set.member nm reuseContext.stackStrVars)
+              , not (Set.member nm reuseContext.borrowedFuncVars)
+              , not (Map.member nm reuseContext.unboxedVars)
+              , not (Map.member nm reuseContext.unboxedRecStateVars)
+              , not (Map.member nm reuseContext.directRecPtrVars)
+              , not (Map.member nm reuseContext.scalarizedRecExitVars)
+              , not (Map.member nm reuseContext.deferredDirectEffVars)
+              , not (Map.member nm reuseContext.hoParamVars)
+              , not (Map.member nm reuseContext.snocVecParams)
+              , not (Map.member nm reuseContext.snocStrParams)
+              , not (Map.member nm reuseContext.worklistTupleParams)
+              , not (Map.member nm reuseContext.linearLoopMaps)
+              , not (Map.member nm reuseContext.stackListParams)
+              , not (Map.member nm reuseContext.borrowedTupleVars)
+              , not (Map.member nm reuseContext.downcastAdtVars)
+              , codegenExprTypeWithValueEnums valueEnums modNameStr false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
+                Just ("&" <> nm)
+            _ -> case stripCodegenWrappers arg of
+              NeutralExpr (Accessor rec (GetProp field))
+                | Just rNm <- localVarName rec
+                , Just dr <- Map.lookup rNm reuseContext.directRecPtrVars
+                , Set.member field dr.fieldSet
+                , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field)
+                , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
+                  Just (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()")
+              _ -> Nothing
+          Tuple valBind srcRef = case mbDirectValRef of
+            Just r -> Tuple "" r
+            Nothing ->
+              let valAlive = Set.union env.alive (Set.union argAlive (Array.foldl Set.union Set.empty (Array.take idx env.argsFree)))
+                  raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound valAlive false arg
+                  argTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound arg
+              in Tuple ("let " <> tag <> "_v: crate::UnknownType = " <> boxUnbox renames valueEnums globalClassFields modNameStr Any argTy raw <> "; ") ("&" <> tag <> "_v")
+          fbBind =
+            "let " <> tag <> "_fb: std::option::Option<std::boxed::Box<purust_core::" <> structName <> ">>; "
+              <> "let " <> tag <> "_r: &purust_core::" <> structName <> " = if let std::option::Option::Some(__rr) = purust_core::" <> structName <> "::borrow_from_value(" <> srcRef <> ") { __rr } else { " <> tag <> "_fb = std::option::Option::Some((*(" <> srcRef <> ")).clone().__purust_materialize_" <> structName <> "()); " <> tag <> "_fb.as_deref().unwrap() }; "
+      in { preamble: valBind <> fbBind, expr: tag <> "_r" }
 
 useAdtBorrowAtCall :: BorrowArgEnv -> Boolean -> { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean } -> Int -> Boolean
 useAdtBorrowAtCall { reuseContext, alive, argsArray, argsFree } isTreeRewriter ab idx =

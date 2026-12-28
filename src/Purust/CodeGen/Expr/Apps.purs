@@ -41,7 +41,7 @@ import Purust.CodeGen.Array.AutoGpuHist (tryEmitSTHistogram)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic, emitPartialArrayIntrinsic)
 import Purust.CodeGen.Array.EmitConstTraverse (emitConstArrayTraverse)
 import Purust.CodeGen.Effect.Emit (emitInlineRefModify, emitTailRecPure, emitTailRecEffect, emitDirectStateIdTraverse, emitSTArrPokeExpr, emitValRefApp, tryEmitSTWorkerCall)
-import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedAdtArgWith, emitBorrowedRefValArg)
+import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedAdtArgWith, emitBorrowedRefValArg, emitDirectRecArg)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 import Purust.CodeGen.Expr.AppSpecial (emitInlineLoopApp, emitLazyAppOpt)
 
@@ -603,22 +603,23 @@ emitAppArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                           Nothing ->
                             let lInfoCaps = Set.fromFoldable lInfo.captures
                                 lBorrowEnv = { emitExpr, renames, valueEnums, modNameStr: currentMod, allZeroArity, reuseContext, argBaseCtx: boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive: Set.union alive lInfoCaps, calleeDefArgs: lInfo.paramTypes, argsArray: argsArr, argsFree, isTco: false }
-                                argCodes = Array.mapWithIndex (\i arg ->
+                                argParts = Array.mapWithIndex (\i arg ->
                                   let aliveForArg = Set.union (Set.union alive lInfoCaps) (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
                                   in case Map.lookup i lInfo.directRecParams of
-                                    Just rp -> case localVarName arg >>= flip Map.lookup reuseContext.directRecPtrVars of
-                                      Just dr | dr.structName == rp.structName -> dr.ptrVar
-                                      _ -> "&(" <> emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rp.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg <> ")"
+                                    Just rp -> emitDirectRecArg lBorrowEnv i rp.structName arg aliveForArg
                                     Nothing -> case Map.lookup i lInfo.borrowedRcParams of
                                       Just rcRepr ->
-                                        emitBorrowedAdtArgWith lBorrowEnv true { paramIdx: i, adtRepr: rcRepr, innerAdt: SCU.dropRight 1 (SCU.drop 12 rcRepr), rcBorrow: true } arg aliveForArg
+                                        { preamble: "", expr: emitBorrowedAdtArgWith lBorrowEnv true { paramIdx: i, adtRepr: rcRepr, innerAdt: SCU.dropRight 1 (SCU.drop 12 rcRepr), rcBorrow: true } arg aliveForArg }
                                       Nothing ->
                                         if Set.member i lInfo.borrowedRefParams then
-                                          emitBorrowedRefValArg lBorrowEnv arg aliveForArg
+                                          { preamble: "", expr: emitBorrowedRefValArg lBorrowEnv arg aliveForArg }
                                         else
-                                          boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Array.index lInfo.paramTypes i)) (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) (emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg)
+                                          { preamble: "", expr: boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Array.index lInfo.paramTypes i)) (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) (emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg) }
                                 ) argsArr
-                                directCall = lInfo.fnName <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
+                                argPreambles = String.joinWith "" (map _.preamble argParts)
+                                argCodes = map _.expr argParts
+                                directCallRaw = lInfo.fnName <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
+                                directCall = if argPreambles == "" then directCallRaw else "{ " <> argPreambles <> directCallRaw <> " }"
                             in if not lInfo.isEffect then
                                  case lInfo.unboxedRet, reuseContext.targetUnboxedRet of
                                    Just lk, Just tk ->

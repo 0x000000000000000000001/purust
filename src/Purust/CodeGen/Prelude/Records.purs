@@ -228,6 +228,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
           ) structFields
           useDesc = not inlineRec && not hasEmbeddedRec
           descStaticName = "__PURUST_FIELDS_" <> structName
+          fidsStaticName = "__PURUST_FIDS_" <> structName
           fieldTagExpr f = case fieldKindOfStruct structName f of
             Nothing -> case refKindOfStruct structName f of
               Nothing -> "RecordFieldTag::Value"
@@ -242,18 +243,31 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             Just FieldChar -> "RecordFieldTag::Char"
             Just (FieldValueEnum _ _ enumId) -> "RecordFieldTag::ValueEnum(" <> show enumId <> "u16)"
             Just (FieldRecord _ _ _) -> "RecordFieldTag::Value"
+          fidValOf f = if useFieldIds then case fieldIdOf f of
+            Just fid -> fid
+            Nothing -> 65535
+          else 0
+          sortedDescFields =
+            if useFieldIds then Array.sortBy (\a b -> compare (fidValOf a) (fidValOf b)) structFields
+            else structFields
+          allDistinctFids = useFieldIds && Array.all (\f -> isJust (fieldIdOf f)) structFields
           descDecl =
             if not useDesc then ""
             else
-              "static " <> descStaticName <> ": [RecordFieldDesc; " <> show (Array.length structFields) <> "] = [\n" <>
+              "static " <> descStaticName <> ": [RecordFieldDesc; " <> show (Array.length sortedDescFields) <> "] = [\n" <>
               Array.foldMap (\f ->
                 let fidNum = if useFieldIds then case fieldIdOf f of
                       Just fid -> show fid <> "u16"
                       Nothing -> "0u16"
                     else "0u16"
                 in "    RecordFieldDesc { name: " <> show f <> ", fid: " <> fidNum <> ", offset: std::mem::offset_of!(" <> structName <> ", " <> recordNames.field f <> ") as u32, tag: " <> fieldTagExpr f <> " },\n"
-              ) structFields <>
-              "];\n"
+              ) sortedDescFields <>
+              "];\n" <>
+              (if allDistinctFids then
+                "static " <> fidsStaticName <> ": [u16; " <> show (Array.length sortedDescFields) <> "] = [" <>
+                String.joinWith ", " (map (\f -> show (fidValOf f) <> "u16") sortedDescFields) <>
+                "];\n"
+              else "")
           deriveAttr = if allCopy then "#[derive(Clone, Copy, Default)]" else "#[derive(Clone, Default)]"
           sizeAssert = if inlineRec then "const _: () = assert!(std::mem::size_of::<" <> structName <> ">() <= 16);\n" else ""
           slotTy = if inlineRec then "InlineRec<Self>" else "PurustRecord"
@@ -309,6 +323,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    ensure_unique_raw: perceus_ptr::PerceusPtr::<" <> structName <> ">::ensure_unique_raw,\n" <>
               "    data_offset: perceus_ptr::PerceusPtr::<" <> structName <> ">::data_offset(),\n" <>
               "    fields_desc: &" <> descStaticName <> ",\n" <>
+              "    fids: " <> (if allDistinctFids then "&" <> fidsStaticName else "&[]") <> ",\n" <>
               "    freeze_raw: __purust_v_freeze_desc,\n" <>
               "    borrow: __purust_v_borrow_desc,\n" <>
               "    borrow_id: __purust_v_borrow_id,\n" <>
@@ -322,6 +337,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    ensure_unique_raw: perceus_ptr::PerceusPtr::<" <> structName <> ">::ensure_unique_raw,\n" <>
               "    data_offset: perceus_ptr::PerceusPtr::<" <> structName <> ">::data_offset(),\n" <>
               "    fields_desc: &[],\n" <>
+              "    fids: &[],\n" <>
               "    freeze_raw: |r: &PurustRecord| unsafe { if perceus_ptr::mark_immortal_raw_u32(r.ptr.0) { perceus_ptr::PerceusPtr::<" <> structName <> ">::ref_from_raw(r.ptr.0).freeze_immortal(); } },\n" <>
               "    borrow: " <> structName <> "::__purust_v_borrow,\n" <>
               "    borrow_id: " <> structName <> "::__purust_v_borrow_id,\n" <>

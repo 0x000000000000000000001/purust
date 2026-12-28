@@ -177,6 +177,47 @@ pursStringTraitsSource =
   "        cmp_str_fast(self.as_str(), other.as_str())\n" <>
   "    }\n" <>
   "}\n" <>
+  "impl PursString {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn cmp_tail_from8(&self, k: &str) -> std::cmp::Ordering {\n" <>
+  "        let kb = k.as_bytes();\n" <>
+  "        let klen = kb.len();\n" <>
+  "        if self.is_inline() {\n" <>
+  "            let sr = unsafe { self.repr.inline };\n" <>
+  "            let slen = (sr[15] & 0x3F) as usize;\n" <>
+  "            if slen < 8 || klen < 8 {\n" <>
+  "                return slen.cmp(&klen);\n" <>
+  "            }\n" <>
+  "            let a1 = u64::from_be_bytes([sr[8], sr[9], sr[10], sr[11], sr[12], sr[13], sr[14], 0]);\n" <>
+  "            let b1 = if klen >= 15 {\n" <>
+  "                u64::from_be_bytes(unsafe { [*kb.get_unchecked(8), *kb.get_unchecked(9), *kb.get_unchecked(10), *kb.get_unchecked(11), *kb.get_unchecked(12), *kb.get_unchecked(13), *kb.get_unchecked(14), 0] })\n" <>
+  "            } else {\n" <>
+  "                let mut tb = [0u8; 8];\n" <>
+  "                unsafe { std::ptr::copy_nonoverlapping(kb.as_ptr().add(8), tb.as_mut_ptr(), klen - 8); }\n" <>
+  "                u64::from_be_bytes(tb)\n" <>
+  "            };\n" <>
+  "            if a1 != b1 {\n" <>
+  "                return if a1 < b1 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };\n" <>
+  "            }\n" <>
+  "            return slen.cmp(&klen);\n" <>
+  "        }\n" <>
+  "        let sb = self.as_str().as_bytes();\n" <>
+  "        let slen = sb.len();\n" <>
+  "        if slen < 8 || klen < 8 {\n" <>
+  "            return slen.cmp(&klen);\n" <>
+  "        }\n" <>
+  "        if slen == klen && sb.as_ptr() == kb.as_ptr() {\n" <>
+  "            return std::cmp::Ordering::Equal;\n" <>
+  "        }\n" <>
+  "        if slen == klen && slen <= 16 {\n" <>
+  "            let off = slen - 8;\n" <>
+  "            let ta = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(sb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "            let tb = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(kb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "            return ta.cmp(&tb);\n" <>
+  "        }\n" <>
+  "        cmp_str_slow_from(sb, kb, 8)\n" <>
+  "    }\n" <>
+  "}\n" <>
   "impl std::hash::Hash for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { std::hash::Hash::hash(self.as_str(), state); }\n" <>

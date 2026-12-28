@@ -327,10 +327,11 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn into_boxed_array_opt(self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
-  "        match self {\n" <>
-  "            Value::EmptyArray => { std::mem::forget(self); None }\n" <>
-  "            Value::Array(v) => Some(v),\n" <>
-  "            other => other.into_boxed_array_opt_slow(),\n" <>
+  "        let this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        match &*this {\n" <>
+  "            Value::EmptyArray => None,\n" <>
+  "            Value::Array(v) => Some(unsafe { std::ptr::read(v) }),\n" <>
+  "            _ => std::mem::ManuallyDrop::into_inner(this).into_boxed_array_opt_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[cold]\n" <>

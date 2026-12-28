@@ -188,7 +188,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
             baseCtors <>
               [ "    IntWin(Box<__PurustDenseIntWin>)"
               , "    IntTree(__PurustCowBTree<i64>)"
-              , "    PairTree(__PurustPairMap)"
+              , "    PairTree(Box<__PurustPairMap>)"
               , "    StrTree(__PurustStrBTree)"
               , "    FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>)"
               , "    FlatStr7(Vec<(u64, crate::UnknownType)>)"

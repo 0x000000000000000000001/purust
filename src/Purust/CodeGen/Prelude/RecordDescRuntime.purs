@@ -251,6 +251,7 @@ recordDescRuntimeSource hasValueEnums =
   "    pub ensure_unique_raw: unsafe fn(&mut *mut u8),\n" <>
   "    pub data_offset: u16,\n" <>
   "    pub fields_desc: &'static [RecordFieldDesc],\n" <>
+  "    pub fids: &'static [u16],\n" <>
   "    pub freeze_raw: unsafe fn(&PurustRecord),\n" <>
   "    pub borrow: for<'a> unsafe fn(&'a PurustRecord, &str) -> Option<std::borrow::Cow<'a, Value>>,\n" <>
   "    pub borrow_id: for<'a> unsafe fn(&'a PurustRecord, u16) -> Option<std::borrow::Cow<'a, Value>>,\n" <>
@@ -309,6 +310,19 @@ recordDescRuntimeSource hasValueEnums =
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn borrow_id(&self, fid: u16) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
+  "        let fids = self.vtable.fids;\n" <>
+  "        if !fids.is_empty() {\n" <>
+  "            let idx = if fids.len() <= 8 {\n" <>
+  "                fids.iter().position(|&x| x == fid)\n" <>
+  "            } else {\n" <>
+  "                fids.binary_search(&fid).ok()\n" <>
+  "            };\n" <>
+  "            if let Some(i) = idx {\n" <>
+  "                let base = unsafe { self.ptr.0.add(self.vtable.data_offset as usize) };\n" <>
+  "                return unsafe { __purust_desc_read(base, self.vtable.fields_desc.get_unchecked(i)) };\n" <>
+  "            }\n" <>
+  "            return None;\n" <>
+  "        }\n" <>
   "        let desc = self.vtable.fields_desc;\n" <>
   "        if !desc.is_empty() {\n" <>
   "            let base = unsafe { self.ptr.0.add(self.vtable.data_offset as usize) };\n" <>
@@ -325,6 +339,22 @@ recordDescRuntimeSource hasValueEnums =
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn set_or_widen_id(&mut self, fid: u16, name: &str, mut value: Value) -> Option<Value> {\n" <>
+  "        let fids = self.vtable.fids;\n" <>
+  "        if !fids.is_empty() {\n" <>
+  "            let idx = if fids.len() <= 8 {\n" <>
+  "                fids.iter().position(|&x| x == fid)\n" <>
+  "            } else {\n" <>
+  "                fids.binary_search(&fid).ok()\n" <>
+  "            };\n" <>
+  "            if let Some(i) = idx {\n" <>
+  "                let d = unsafe { self.vtable.fields_desc.get_unchecked(i) };\n" <>
+  "                match unsafe { __purust_desc_write_slot(self, d, value) } {\n" <>
+  "                    Ok(()) => return None,\n" <>
+  "                    Err(v) => { value = v; }\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            return self.set_or_widen(name, value);\n" <>
+  "        }\n" <>
   "        let desc = self.vtable.fields_desc;\n" <>
   "        if !desc.is_empty() {\n" <>
   "            for d in desc {\n" <>

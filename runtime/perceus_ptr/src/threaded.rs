@@ -282,21 +282,19 @@ fn stack_tid_bits() -> u32 {
         unsafe {
             core::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
         }
-        let tag = ((tp >> 12).wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) >> 59) as u32;
-        (tag << 20) & TID_MASK
+        (((tp >> 14) as u32).wrapping_mul(0x9E37_79B1_u32) >> 7) & TID_MASK
     }
     #[cfg(all(not(miri), target_arch = "x86_64", target_os = "linux"))]
     {
         // fs:[0] holds the ELF TLS Thread Pointer (TCB self-pointer on glibc and musl):
         // 1-cycle segment load, invariant across arbitrary stack depth.
-        // Fibonacci-hash above the 4 KiB page offset so power-of-two stack strides
-        // (such as 16 MiB) never collide onto the same 5-bit tag.
+        // Fibonacci-hash above the 16 KiB offset so power-of-two stack strides
+        // never collide onto the same 5-bit tag.
         let tp: usize;
         unsafe {
             core::arch::asm!("mov {}, qword ptr fs:[0]", out(reg) tp, options(readonly, nostack, preserves_flags));
         }
-        let tag = ((tp >> 12).wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) >> 59) as u32;
-        (tag << 20) & TID_MASK
+        (((tp >> 14) as u32).wrapping_mul(0x9E37_79B1_u32) >> 7) & TID_MASK
     }
     #[cfg(all(
         not(miri),

@@ -103,6 +103,28 @@ emitBorrowedMapTagWith { renames, valueEnums, currentMod, reuseContext, aritiesM
     NeutralExpr (Accessor recBase (GetProp kInner))
       | NeutralExpr (Accessor outerBase (GetProp kOuter)) <- stripCodegenWrappers recBase
       , Just bNm <- localVarName outerBase
+      , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+      , Set.member kOuter dr.fieldSet
+      , innerTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+      , Just innerRec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes innerTy
+      , Set.member kInner innerRec.fieldSet
+      , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts innerRec.structName kInner) ->
+          let fOuter = recordFieldIdent renames kOuter
+              fInner = recordFieldIdent renames kInner
+              innerRefK = lookupRecordRefFieldKind reuseContext.typedRecordLayouts innerRec.structName kInner
+              innerReadExpr baseExpr = case innerRefK of
+                Just FieldPerceus -> Just (baseExpr <> "." <> fInner <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix <> "Map>().unwrap()")
+                Nothing -> Just (baseExpr <> "." <> fInner <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()")
+                _ -> Nothing
+          in case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName kOuter, lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName kOuter of
+            Nothing, Just (FieldBoxedRecord childSn) | childSn == innerRec.structName, Just rd <- innerReadExpr (dr.ptrVar <> "." <> fOuter <> ".as_deref().unwrap()") ->
+              Tuple "" rd
+            Just (FieldRecord childSn _ _), _ | childSn == innerRec.structName, Just rd <- innerReadExpr ("(" <> dr.ptrVar <> "." <> fOuter <> ")") ->
+              Tuple "" rd
+            _, _ -> Tuple ("let " <> tag <> " = " <> emitBoxed mapTy argAlive expr <> "; ") (tag <> ".as_ref()")
+    NeutralExpr (Accessor recBase (GetProp kInner))
+      | NeutralExpr (Accessor outerBase (GetProp kOuter)) <- stripCodegenWrappers recBase
+      , Just bNm <- localVarName outerBase
       , not (Map.member bNm reuseContext.unboxedVars)
       , not (Map.member bNm reuseContext.unboxedRecStateVars)
       , not (Map.member bNm reuseContext.directRecPtrVars)
