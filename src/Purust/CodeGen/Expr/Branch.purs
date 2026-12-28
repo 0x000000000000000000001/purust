@@ -338,7 +338,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 isNothing mbLoop
                   && not (alwaysDiverges body)
                   && not (hasOutlineBlockingContext cleanReuse)
-                  && ( (Array.length branchesArr >= 4 && not (exprSizeWithin 60 body))
+                  && ( (Array.length branchesArr >= 6 && not (exprSizeWithin 300 body))
                     || (otherArmsLarge && not (isBinaryBranch body) && not (exprSizeWithin 2400 body))
                      )
             in
@@ -349,7 +349,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   inArr = Array.filter (_ /= "_") (Array.fromFoldable (freeVariables body))
                   allCapturable = Array.all (\v -> Map.member v armBound && not (isSpecialLocalVar cleanReuse v)) inArr
                   clones = Array.filter (\v -> Set.member v prunedAlive) inArr
-                  skipForHotClones = not (Array.null clones) && exprSizeWithin 240 body
+                  skipForHotClones = not (Array.null clones) && exprSizeWithin 400 body
                 in
                   if not allCapturable || skipForHotClones then
                     emitBranchBodyRaw prunedReuse armBound prunedAlive body
@@ -358,9 +358,9 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                       innerCode = emitBranchBodyRaw cleanReuse armBound Set.empty body
                     in
                       if Array.null clones then
-                        "purust_core::__purust_outline(move || {\n        " <> innerCode <> "\n    })"
+                        "purust_core::__purust_outline_branch(move || {\n        " <> innerCode <> "\n    })"
                       else
-                        "{\n        " <> String.joinWith "" (map (\v -> "let mut " <> v <> " = " <> v <> ".clone();\n        ") clones) <> "purust_core::__purust_outline(move || {\n        " <> innerCode <> "\n    })\n    }"
+                        "{\n        " <> String.joinWith "" (map (\v -> "let mut " <> v <> " = " <> v <> ".clone();\n        ") clones) <> "purust_core::__purust_outline_branch(move || {\n        " <> innerCode <> "\n    })\n    }"
           -- Single-pass O(N) suffix free-variable table so large multi-arm
           -- branches avoid O(N^2) AST traversals.
           condFvsArr = map (\(Pair c _) -> freeVariables c) branchesArr

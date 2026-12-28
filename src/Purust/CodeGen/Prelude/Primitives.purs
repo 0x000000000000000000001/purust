@@ -754,4 +754,7 @@ primitivesRuntimeSource =
   "#[inline(never)]\n" <>
   "pub fn __purust_outline<R, F: FnOnce() -> R>(f: F) -> R {\n" <>
   "    f()\n" <>
+  "}\n\n" <>
+  "pub fn __purust_outline_branch<R, F: FnOnce() -> R>(f: F) -> R {\n" <>
+  "    f()\n" <>
   "}\n\n"

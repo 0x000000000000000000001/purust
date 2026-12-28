@@ -5,6 +5,12 @@ use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
 
+/// Single-threaded builds never contend across threads, so process-sticky freezing is unnecessary.
+#[inline(always)]
+pub fn is_process_sticky() -> bool {
+    false
+}
+
 /// Single-threaded interior-mutable lock matching the threaded `Mutex` API.
 pub struct CellLock<T>(RefCell<T>);
 
