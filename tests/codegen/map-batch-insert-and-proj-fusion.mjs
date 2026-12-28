@@ -264,7 +264,7 @@ function emitMod(threaded) {
 }
 
 function extractFn(code, fnName) {
-  const m = code.match(new RegExp(`pub fn ${fnName}\\b[\\s\\S]*?(?=\\npub fn |\\npub const |\\n#\\[|$)`));
+  const m = code.match(new RegExp(`pub fn ${fnName}(?:__pborrow)?\\b[\\s\\S]*?(?=\\npub fn |\\npub const |\\n#\\[|$)`));
   assert.ok(m, `expected ${fnName} in generated Rust`);
   return m[0];
 }

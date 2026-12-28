@@ -126,6 +126,7 @@ enterClosureScope params ctx =
     , borrowedRefValVars = Set.empty
     , borrowedRcAdtVars = Set.empty
     , borrowedFuncVars = Set.empty
+    , borrowedPursStrVars = Set.empty
     , borrowedStrVars = Set.empty
     }
 
@@ -144,6 +145,7 @@ shadowReuseVars names ctx =
           || Set.member s r.borrowedRcAdtVars
           || Set.member s r.borrowedRefValVars
           || Set.member s r.borrowedFuncVars
+          || Set.member s r.borrowedPursStrVars
           || Map.member s r.directRecPtrVars
           || Map.member s r.ownedDirectRecVars
           || Map.member s r.borrowedTupleVars
@@ -217,6 +219,7 @@ shadowReuseVars names ctx =
             , borrowedRcAdtVars = Set.delete s r.borrowedRcAdtVars
             , borrowedRefValVars = Set.delete s r.borrowedRefValVars
             , borrowedFuncVars = Set.delete s r.borrowedFuncVars
+            , borrowedPursStrVars = Set.delete s r.borrowedPursStrVars
             , directRecPtrVars = Map.delete s r.directRecPtrVars
             , ownedDirectRecVars = Map.delete s r.ownedDirectRecVars
             , borrowedTupleVars = Map.delete s r.borrowedTupleVars
@@ -361,6 +364,7 @@ isSpecialLocalVar r v =
     || Set.member v r.borrowedRcAdtVars
     || Set.member v r.borrowedRefValVars
     || Set.member v r.borrowedFuncVars
+    || Set.member v r.borrowedPursStrVars
     || Set.member v r.stackStrVars
     || Map.member v r.packedStr7Vars
     || Map.member v r.knownAsciiStrVars
@@ -467,6 +471,7 @@ emptyReuseContext =
   , borrowedRcAdtVars: Set.empty
   , borrowedRefValVars: Set.empty
   , borrowedFuncVars: Set.empty
+  , borrowedPursStrVars: Set.empty
   , directRecPtrVars: Map.empty
   , ownedDirectRecVars: Map.empty
   , borrowedTupleVars: Map.empty
@@ -478,6 +483,7 @@ emptyReuseContext =
   , typedRecordLayouts: emptyTypedRecordLayouts
   , strBorrowFns: Map.empty
   , ffiPborrowFns: Map.empty
+  , localPborrowFns: Map.empty
   , exportedPborrowFns: Set.empty
   , roStrMapFns: Map.empty
   , roStrMapForeachStrFns: Set.empty

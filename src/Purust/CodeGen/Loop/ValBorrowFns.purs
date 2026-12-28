@@ -9,7 +9,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
@@ -17,6 +17,9 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
+import Data.String as String
+import Data.String.CodeUnits as SCU
+import Data.String.Pattern (Pattern(..), Replacement(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..))
 import Purust.CodeGen.Ir.Core (dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall)
@@ -35,11 +38,25 @@ computeValBorrowFns
   :: ValueEnums
   -> String
   -> Map.Map String ExprType
+  -> Map.Map String (Set.Set Int)
   -> Set.Set String
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map.Map String (Set.Set Int)
-computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
+computeValBorrowFns valueEnums modNameStr aritiesMap knownBorrowsSeed excluded groups =
   let
+    isRcRepr r = String.indexOf (Pattern "std::rc::Rc<") r == Just 0 && SCU.takeRight 1 r == ">"
+    isFuncRepr r = String.indexOf (Pattern "purust_core::Func") r == Just 0
+    isBorrowableRepr r = r == "crate::UnknownType" || isRcRepr r || isFuncRepr r
+    constructsRepr targetRepr = goC
+      where
+      goC e@(NeutralExpr syn) = case syn of
+        CtorSaturated (Qualified mbM _) _ (ProperName tNm) _ _ ->
+          let m = case mbM of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                Nothing -> modNameStr
+              r = "std::rc::Rc<" <> (if m == modNameStr then "crate::" else "Purs_" <> m <> "::") <> sanitizeIdent tNm <> ">"
+          in r == targetRepr || Array.any goC (exprChildren e)
+        _ -> Array.any goC (exprChildren e)
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n
       Nothing -> "lvl_" <> show (unwrap lvl)
@@ -194,6 +211,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                       || fnNm == "Data_Map_Internal_update" || fnNm == "Data_Map_Internal_union"
                       || fnNm == "Data_Map_Internal_unionWith" || fnNm == "Data_Set_insert"
                       || fnNm == "Data_Set_delete" || fnNm == "Data_Set_union"
+                      || fnNm == "Data_Lazy_force"
               in if isStdMutator && Array.any (\a -> rootOf a == Just target) args then true
                  else case Map.lookup fnNm cMap of
                    Just cIdxs ->
@@ -234,6 +252,19 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
           (fnNm == "Data_Array_indexImpl" || fnNm == "Data_Array_length" || fnNm == "Data_Array_slice")
             && Array.any (\a -> localVarName a == Just target) args
         Nothing -> false
+      isReadMapCall fn args = case directCallName modNameStr fn of
+        Just fnNm ->
+          (fnNm == "Data_Map_Internal_lookup" || fnNm == "Data_Map_Internal_member"
+            || fnNm == "Data_Map_Internal_size" || fnNm == "Data_Map_Internal_isEmpty"
+            || fnNm == "Data_Map_Internal_keys" || fnNm == "Data_Map_Internal_values"
+            || fnNm == "Data_Map_Internal_toUnfoldable" || fnNm == "Data_Map_Internal_foldl"
+            || fnNm == "Data_Map_Internal_foldr" || fnNm == "Data_Map_Internal_findMin"
+            || fnNm == "Data_Map_Internal_findMax" || fnNm == "Data_Map_Internal_lookupLE"
+            || fnNm == "Data_Map_Internal_lookupGE" || fnNm == "Data_Map_Internal_lookupLT"
+            || fnNm == "Data_Map_Internal_lookupGT" || fnNm == "Data_Set_member"
+            || fnNm == "Data_Set_size" || fnNm == "Data_Set_isEmpty")
+            && maybe false (\a -> localVarName a == Just target) (Array.last args)
+        Nothing -> false
       isBorrowedCallArg fn args = case directCallName modNameStr fn >>= \fnNm -> Map.lookup fnNm knownBorrows of
         Just bIdxs ->
           Array.any (\(Tuple i a) -> Set.member i bIdxs && localVarName a == Just target)
@@ -246,11 +277,11 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
         Accessor base (GetCtorField _ _ _ _ _ _) | localVarName base == Just target -> true
         PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just target -> true
         App fn as
-          | isReadArrayCall fn (NonEmptyArray.toArray as) || isBorrowedCallArg fn (NonEmptyArray.toArray as) -> true
+          | localVarName fn == Just target || isReadArrayCall fn (NonEmptyArray.toArray as) || isReadMapCall fn (NonEmptyArray.toArray as) || isBorrowedCallArg fn (NonEmptyArray.toArray as) -> true
           | Just ai <- inlineArrayIntrinsicParts fn (NonEmptyArray.toArray as) ->
               Array.any goU ai.extras || (not (Array.elem target ai.params) && goU ai.cbBody)
         UncurriedApp fn as
-          | isReadArrayCall fn as || isBorrowedCallArg fn as -> true
+          | localVarName fn == Just target || isReadArrayCall fn as || isReadMapCall fn as || isBorrowedCallArg fn as -> true
           | Just ai <- inlineArrayIntrinsicParts fn as ->
               Array.any goU ai.extras || (not (Array.elem target ai.params) && goU ai.cbBody)
         Branch pairs def ->
@@ -279,7 +310,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
             _ -> expr
       in if rawNm == "main" || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
-           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 4000 body ->
+           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 120000 body ->
              let deduped = dedupArgs params
                  retIsClosedRecArr = case unwrapType (extractFinalRetType fnTy) of
                    Array elTy -> case unwrapType elTy of
@@ -294,7 +325,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                            Record (Row _ Nothing) -> true
                            _ -> false
                          _ -> false
-                   in if pSan /= "_" && repr == "crate::UnknownType" && exprMentionsVar pSan body
+                   in if pSan /= "_" && isBorrowableRepr repr && exprMentionsVar pSan body
                         then Just { idx: i, pSan, allowSmallBindReuse: retIsClosedRecArr && pIsClosedRecArr }
                         else Nothing
                  ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
@@ -325,8 +356,9 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
           fnConsumed = fromMaybe Set.empty (Map.lookup identName consumedMap)
       in if rawNm == "main" || Set.member identName excluded || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
-           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 4000 body ->
+           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 120000 body ->
              let deduped = dedupArgs params
+                 retRepr = codegenExprTypeWithValueEnums valueEnums modNameStr true (extractFinalRetType fnTy)
                  mbLoop = if isSelfRec then Just { name: identName, params: deduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty } else Nothing
                  tailVarying =
                    if isSelfRec && hasTailSelfCall modNameStr mbLoop body then
@@ -336,12 +368,13 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                    let pSan = sanitizeIdent pNm
                        repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
                    in if pSan /= "_"
-                         && repr == "crate::UnknownType"
+                         && isBorrowableRepr repr
                          && not (Set.member pSan tailVarying)
                          && exprMentionsVar pSan body
                          && localVarName (stripCodegenWrappers body) /= Just pSan
                          && not (varCapturedInClosure pSan body)
                          && not (Set.member i fnConsumed)
+                         && not (isRcRepr repr && retRepr == repr && constructsRepr repr body)
                       then Just { idx: i, pSan }
                       else Nothing
                  ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
@@ -350,14 +383,16 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
     candidates = Array.concatMap (\g ->
       let isSelfRec = g.recursive && Array.length g.bindings == 1
       in Array.mapMaybe (analyzeCandidate isSelfRec) g.bindings) groups
-    stepMap curMap = Map.fromFoldable $ Array.mapMaybe (\c ->
-      let curSet = fromMaybe Set.empty (Map.lookup c.identName curMap)
-          nextSet = Set.fromFoldable $ Array.mapMaybe (\e ->
-            if Set.member e.idx curSet || hasValBorrowUse curMap e.pSan c.body
-              then Just e.idx
-              else Nothing) c.elig
-      in if Set.isEmpty nextSet then Nothing else Just (Tuple c.identName nextSet)
-    ) candidates
+    stepMap curMap =
+      let known = Map.union knownBorrowsSeed curMap
+      in Map.fromFoldable $ Array.mapMaybe (\c ->
+        let curSet = fromMaybe Set.empty (Map.lookup c.identName curMap)
+            nextSet = Set.fromFoldable $ Array.mapMaybe (\e ->
+              if Set.member e.idx curSet || hasValBorrowUse known e.pSan c.body
+                then Just e.idx
+                else Nothing) c.elig
+        in if Set.isEmpty nextSet then Nothing else Just (Tuple c.identName nextSet)
+      ) candidates
     fixpoint n curMap
       | n <= 0 = curMap
       | otherwise =

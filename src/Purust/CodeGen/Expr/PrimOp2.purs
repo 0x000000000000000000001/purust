@@ -302,6 +302,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 in "(&*(" <> cCode <> ").encode_utf8(&mut [0u8; 4]))"
               Nothing -> case localVarName operand of
                 Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
+                Just nm | Set.member nm reuseContext.borrowedPursStrVars -> nm <> ".as_str()"
                 Just nm | canBorrow -> case map unwrapType (Map.lookup nm bound) of
                   Just String -> nm <> ".as_str()"
                   Just Any -> nm <> ".unwrap_string_ref()"

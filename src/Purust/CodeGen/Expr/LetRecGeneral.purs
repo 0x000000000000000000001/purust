@@ -322,7 +322,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                        Just dr -> "let mut " <> cs <> " = purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone());"
                        Nothing ->
                          if Set.member c reuseContext.borrowedStrVars then "let mut " <> cs <> " = purust_core::PursString::from_str_slice(" <> cs <> ");"
-                         else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
+                         else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
                          else if Set.member c reuseContext.borrowedRcAdtVars then "let mut " <> cs <> " = std::rc::Rc::clone(" <> cs <> ");"
                          else case Map.lookup c reuseContext.unboxedVars of
                            Just uk | isBorrowedUnboxedCap uk -> "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cs) <> ";"

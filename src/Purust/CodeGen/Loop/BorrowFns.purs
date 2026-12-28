@@ -30,7 +30,6 @@ import Purust.CodeGen.Expr.CtorHelperExpand (expandLocalCtorHelpers)
 import Purust.CodeGen.Ir.Core (dedupArgs, hasTailSelfCall)
 import Purust.CodeGen.Ir.Analysis (copyScalarType, isEffectOrSTType)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
-import Purust.CodeGen.Loop.RcPborrow (computeRcPborrowFns)
 import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
 import Purust.CodeGen.Loop.ValBorrowFns (computeValBorrowFns)
 
@@ -188,15 +187,10 @@ computeAdtBorrowFns
   -> String
   -> Map.Map String ExprType
   -> Map.Map String (Array (Tuple String ExprType))
-  -> Map.Map String (Set.Set Int)
-  -> Map.Map String (Set.Set Int)
-  -> Set.Set Ident
+  -> Set.Set String
   -> Array (BackendBindingGroup Ident NeutralExpr)
-  -> Array (BackendBindingGroup Ident NeutralExpr)
-  -> { adtBorrowFns :: Map.Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
-     , exportedPborrowFns :: Set.Set String
-     }
-computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields externalPborrows localStrBorrowFns exportedIdents rawGroups groups =
+  -> Map.Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields excluded groups =
   let
     isScalarRet ty = case unwrapType ty of
       Int -> true
@@ -513,19 +507,28 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
                      UncurriedEffectAbs _ _ -> not (exprMentionsVar pName e)
                      LetRec _ _ _ -> not (exprMentionsVar pName e)
                      _ -> Array.all goB (exprChildren e)
-                 findParam = Array.findMap (\(Tuple i (Tuple pNm ty)) ->
+                 borrowableCount = Array.length $ Array.filter (\(Tuple pNm ty) ->
                    let repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
-                       pSan = sanitizeIdent pNm
-                   in if pSan /= "_"
-                         && String.indexOf (Pattern "std::rc::Rc<") repr == Just 0
-                         && SCU.takeRight 1 repr == ">"
-                         && not (isStandardMapReprIn aritiesMap modNameStr repr)
-                         && repr /= retRepr
-                         && hasTagOrFieldUse pSan body
-                         && onlyBorrowedUseNR pSan body
-                      then Just { paramIdx: i, adtRepr: repr, innerAdt: SCU.dropRight 1 (SCU.drop 12 repr), rcBorrow: false }
-                      else Nothing
-                 ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
+                   in sanitizeIdent pNm /= "_"
+                        && (repr == "crate::UnknownType"
+                             || (String.indexOf (Pattern "std::rc::Rc<") repr == Just 0 && SCU.takeRight 1 repr == ">")
+                             || String.indexOf (Pattern "purust_core::Func") repr == Just 0)
+                 ) (Array.zip deduped argTypes)
+                 findParam =
+                   if borrowableCount >= 2 then Nothing
+                   else Array.findMap (\(Tuple i (Tuple pNm ty)) ->
+                     let repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
+                         pSan = sanitizeIdent pNm
+                     in if pSan /= "_"
+                           && String.indexOf (Pattern "std::rc::Rc<") repr == Just 0
+                           && SCU.takeRight 1 repr == ">"
+                           && not (isStandardMapReprIn aritiesMap modNameStr repr)
+                           && repr /= retRepr
+                           && hasTagOrFieldUse pSan body
+                           && onlyBorrowedUseNR pSan body
+                        then Just { paramIdx: i, adtRepr: repr, innerAdt: SCU.dropRight 1 (SCU.drop 12 repr), rcBorrow: false }
+                        else Nothing
+                   ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
              in map (\info -> Tuple identName info) findParam
            _ -> Nothing
 
@@ -534,12 +537,4 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
       else case analyzeBinding g of
         Just pair -> [ pair ]
         Nothing -> []
-    publishedRc =
-      if modNameStr == "Data_Map_Internal" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" then Map.empty
-      else computeRcPborrowFns valueEnums modNameStr aritiesMap externalPborrows (Map.keys localStrBorrowFns) true exportedIdents rawGroups
-    existing = Map.filterKeys (\k -> not (Map.member k publishedRc) && not (Map.member k localStrBorrowFns)) (Map.fromFoldable (Array.concatMap analyzeGroup groups))
-    allPborrows = Map.union externalPborrows (map (\ab -> Set.singleton ab.paramIdx) publishedRc)
-    extraRc = computeRcPborrowFns valueEnums modNameStr aritiesMap allPborrows (Set.unions [ Map.keys localStrBorrowFns, Map.keys publishedRc, Map.keys existing ]) false Set.empty groups
-  in { adtBorrowFns: Map.union publishedRc (Map.union existing extraRc)
-     , exportedPborrowFns: Map.keys publishedRc
-     }
+  in Map.filterKeys (\k -> not (Set.member k excluded)) (Map.fromFoldable (Array.concatMap analyzeGroup groups))

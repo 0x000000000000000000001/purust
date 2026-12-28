@@ -11,6 +11,7 @@ import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..
 import Purust.DataLayout (isValueEnum)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Tuple (Tuple(..))
@@ -127,6 +128,11 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                       Just (FieldBoxedRecord childSn)
                         | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
                             "(**" <> ptrVar <> "." <> fIdent <> ".as_ref().unwrap()).clone()"
+                      Just FieldPerceus
+                        | resRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false resultTy
+                        , String.indexOf (Pattern "std::rc::Rc<") resRepr == Just 0
+                        , SCU.takeRight 1 resRepr == ">" ->
+                            ptrVar <> "." <> fIdent <> ".as_ref().unwrap().downcast_perceus_ref::<" <> SCU.dropRight 1 (SCU.drop 12 resRepr) <> ">().unwrap().clone()"
                       Just rk ->
                         boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (refFieldBoxExpr rk (ptrVar <> "." <> fIdent))
                       Nothing -> case unwrapType resultTy of
@@ -159,6 +165,12 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                         Just (FieldBoxedRecord childSn)
                           | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
                               "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { (**__rr." <> fIdent <> ".as_ref().unwrap()).clone() } else { let __ub_v = __rb.__purust_dyn_get_slow(" <> show k <> "); if let std::option::Option::Some(__ub_r) = purust_core::" <> childSn <> "::borrow_from_value(&__ub_v) { (*__ub_r).clone() } else { *__ub_v.__purust_materialize_" <> childSn <> "() } } }"
+                        Just FieldPerceus
+                          | resRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false resultTy
+                          , String.indexOf (Pattern "std::rc::Rc<") resRepr == Just 0
+                          , SCU.takeRight 1 resRepr == ">" ->
+                              let inner = SCU.dropRight 1 (SCU.drop 12 resRepr)
+                              in "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().downcast_perceus_ref::<" <> inner <> ">().unwrap().clone() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).into_class_shared::<" <> inner <> ">() } }"
                         Just rk ->
                           let rawVal = "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> refFieldBoxExpr rk ("__rr." <> fIdent) <> " } else { __rb.__purust_dyn_get_slow(" <> show k <> ") } }"
                           in boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawVal

@@ -547,6 +547,7 @@ hasSpecialLocalCaptureExceptSlices r v =
     || Set.member v r.borrowedAdtVars
     || Set.member v r.borrowedRcAdtVars
     || Set.member v r.borrowedFuncVars
+    || Set.member v r.borrowedPursStrVars
     || Map.member v r.directRecPtrVars
     || Map.member v r.borrowedTupleVars
     || Map.member v r.unboxedTupleElemVars

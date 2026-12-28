@@ -40,13 +40,13 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
   let
     freeVars = expandLocalFnCaptures reuseContext.localDirectFns (freeVariables expr)
     toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity))
-      (Array.fromFoldable (Set.intersection freeVars (Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedFuncVars, reuseContext.borrowedStrVars, Map.keys reuseContext.directRecPtrVars ])))
+      (Array.fromFoldable (Set.intersection freeVars (Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedFuncVars, reuseContext.borrowedPursStrVars, reuseContext.borrowedStrVars, Map.keys reuseContext.directRecPtrVars ])))
     outsideClonesCode = String.joinWith "" (map (\v ->
       let sv = sanitizeIdent v
           rhs = case Map.lookup v reuseContext.directRecPtrVars of
             Just dr -> "purust_core::" <> dr.structName <> "::into_value((*" <> dr.ptrVar <> ").clone())"
             Nothing ->
-              if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
+              if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars || Set.member v reuseContext.borrowedPursStrVars then "(*" <> sv <> ").clone()"
               else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
               else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
               else sv <> ".clone()"
@@ -110,6 +110,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , borrowedRefValVars = Set.empty
       , borrowedRcAdtVars = Set.empty
       , borrowedFuncVars = Set.empty
+      , borrowedPursStrVars = Set.empty
       , borrowedStrVars = Set.empty
       }
     bodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse Nothing aritiesMap globalClassFields bound bodyAlive true expr
@@ -208,7 +209,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                       "let mut __ldf_c_" <> show i <> " = " <>
                       (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                        else if Set.member c reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> c <> ")"
-                       else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
+                       else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "(*" <> c <> ").clone()"
                        else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                        else c <> ".clone()") <> ";") lInfo.captures
                     capPass = Array.mapWithIndex (\i c ->
@@ -269,7 +270,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
             Just ar | Set.member name ar.rcInParams -> name <> ".__purust_to_arena(" <> ar.arenaVar <> ")"
             _ ->
               if Set.member name reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> name <> ")"
-              else if Set.member name reuseContext.borrowedRefValVars || Set.member name reuseContext.borrowedFuncVars then "(*" <> name <> ").clone()"
+              else if Set.member name reuseContext.borrowedRefValVars || Set.member name reuseContext.borrowedFuncVars || Set.member name reuseContext.borrowedPursStrVars then "(*" <> name <> ").clone()"
               else case Map.lookup name reuseContext.directRecPtrVars, Map.lookup name reuseContext.deferredDirectEffVars of
                 Just dr, _ -> case Map.lookup name reuseContext.ownedDirectRecVars of
                   Just ov | not (Set.member name alive) -> "purust_core::" <> dr.structName <> "::into_value(" <> ov <> ")"

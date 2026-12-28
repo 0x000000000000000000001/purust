@@ -133,7 +133,7 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
               in boxUnbox renames valueEnums globalClassFields currentMod Any arrTy arrRaw
           stRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables fArg)) false stArg
           stInitCode = boxUnbox renames valueEnums globalClassFields currentMod stTy stRawTy stRaw
-          canUnboxedStateFn df = not (Map.member df.name reuseContext.strBorrowFns) && not (Map.member df.name reuseContext.valBorrowFns) && not (Map.member df.name reuseContext.unboxedAsciiFns)
+          canUnboxedStateFn df = not (Map.member df.name reuseContext.strBorrowFns) && not (Map.member df.name reuseContext.valBorrowFns) && not (Map.member df.name reuseContext.ffiPborrowFns) && not (Map.member df.name reuseContext.unboxedAsciiFns)
           mbDirectOutKind = directStateFn >>= \df -> if not (canUnboxedStateFn df) then Nothing else case Map.lookup df.name reuseContext.unboxedRetFns of
             Just (UnboxedTuple d0 _) ->
               case unwrapType d0 of
@@ -351,7 +351,7 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                       Just _ | not isAlreadyBorrowed -> "(" <> argConv <> ").as_ref()"
                       _ -> argConv
                     stConv = boxUnbox renames valueEnums globalClassFields currentMod df.stArgTy stTy stVar
-                in case (if Map.member df.name reuseContext.strBorrowFns || Map.member df.name reuseContext.valBorrowFns || Map.member df.name reuseContext.unboxedAsciiFns then Nothing else Map.lookup df.name reuseContext.unboxedRetFns) of
+                in case (if Map.member df.name reuseContext.strBorrowFns || Map.member df.name reuseContext.valBorrowFns || Map.member df.name reuseContext.ffiPborrowFns || Map.member df.name reuseContext.unboxedAsciiFns then Nothing else Map.lookup df.name reuseContext.unboxedRetFns) of
                      Just (UnboxedTuple d0 d1) ->
                        let stUnbox = boxUnbox renames valueEnums globalClassFields currentMod stTy d1 "__st_s"
                            valBox = boxUnbox renames valueEnums globalClassFields currentMod Any d0 "__st_v"

@@ -458,7 +458,7 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           else if (case Map.lookup c reuseContext.linearLoopMaps of
             Just lm -> lm.kind == LinearRoStrHashMap && lm.varName == c
             Nothing -> false) then c
-          else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
+          else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "(*" <> c <> ").clone()"
           else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
           else case Map.lookup c reuseContext.directRecPtrVars of
             Just dr -> dr.ptrVar

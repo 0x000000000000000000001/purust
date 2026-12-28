@@ -14,6 +14,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
@@ -231,13 +232,19 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
       _, _ -> Nothing
     mbStrBorrow = if isJust nativeOverride || isJust mbDirectEff || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers
       then Nothing else Map.lookup identName reuseContext.strBorrowFns
-    mbAdtBorrow = if isJust nativeOverride || isJust mbDirectEff || isJust mbStrBorrow || rawIdentName == "main"
+    mbLocalPborrow = if isJust nativeOverride || isJust mbDirectEff || isJust mbStrBorrow || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers
+      then Nothing else Map.lookup identName reuseContext.localPborrowFns
+    mbAdtBorrow = if isJust nativeOverride || isJust mbDirectEff || isJust mbStrBorrow || isJust mbLocalPborrow || rawIdentName == "main"
       then Nothing else Map.lookup identName reuseContext.adtBorrowFns
     mbUnboxedRet = if isJust nativeOverride || isJust mbDirectEff || maybe false (\ab -> ab.rcBorrow && codegenExprTypeWithValueEnums valueEnums modNameStr true retType == ab.adtRepr) mbAdtBorrow || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers || Set.member identName reuseContext.functionIterators
       then Nothing else Map.lookup identName reuseContext.unboxedRetFns
-    mbValBorrow = if isJust nativeOverride || isJust mbDirectEff || isJust mbStrBorrow || isJust mbAdtBorrow || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers || Set.member identName reuseContext.functionIterators
+    mbValBorrow = if isJust nativeOverride || isJust mbDirectEff || isJust mbStrBorrow || isJust mbLocalPborrow || isJust mbAdtBorrow || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers || Set.member identName reuseContext.functionIterators
       then Nothing else Map.lookup identName reuseContext.valBorrowFns
-    fnReuseContext0 = case mbStrBorrow, mbAdtBorrow, mbValBorrow of
+    mbMultiBorrow = case mbLocalPborrow of
+      Just s -> Just s
+      Nothing -> mbValBorrow
+    isPubPborrow = isJust mbLocalPborrow
+    fnReuseContext0 = case mbStrBorrow, mbAdtBorrow, mbMultiBorrow of
       Just sIdxs, _, _ ->
         let sNames = Set.fromFoldable $ Array.mapMaybe (\i ->
               if Set.member i sIdxs then map sanitizeIdent (Array.index deduped i) else Nothing
@@ -251,10 +258,16 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
               else reuseContext { borrowedAdtVars = Set.insert (sanitizeIdent pNm) reuseContext.borrowedAdtVars }
           _ -> reuseContext
       Nothing, Nothing, Just vIdxs ->
-        let vNames = Set.fromFoldable $ Array.mapMaybe (\i ->
-              if Set.member i vIdxs then map sanitizeIdent (Array.index deduped i) else Nothing
-            ) (Array.range 0 (Array.length deduped - 1))
-        in reuseContext { borrowedRefValVars = Set.union reuseContext.borrowedRefValVars vNames }
+        Array.foldl (\ctx (Tuple i (Tuple pNm ty)) ->
+          let pSan = sanitizeIdent pNm
+              repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
+          in if not (Set.member i vIdxs) || pSan == "_" then ctx
+             else if repr == "crate::UnknownType" then ctx { borrowedRefValVars = Set.insert pSan ctx.borrowedRefValVars }
+             else if repr == "purust_core::PursString" then ctx { borrowedPursStrVars = Set.insert pSan ctx.borrowedPursStrVars }
+             else if String.indexOf (Pattern "std::rc::Rc<") repr == Just 0 && SCU.takeRight 1 repr == ">" then ctx { borrowedRcAdtVars = Set.insert pSan ctx.borrowedRcAdtVars }
+             else if String.indexOf (Pattern "purust_core::Func") repr == Just 0 then ctx { borrowedFuncVars = Set.insert pSan ctx.borrowedFuncVars }
+             else ctx
+        ) reuseContext (Array.mapWithIndex Tuple paramPairs)
       Nothing, Nothing, Nothing -> reuseContext
     mbUnboxedAscii = case mbUnboxedRet, mbStrBorrow of
       Just _, Just _ -> Map.lookup identName reuseContext.unboxedAsciiFns
@@ -275,7 +288,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
     fnReuseContext = case mbUnboxedRet of
       Just urk -> fnReuseContext0 { targetUnboxedRet = Just urk, knownAsciiStrVars = Map.union fnAsciiMap fnReuseContext0.knownAsciiStrVars }
       Nothing -> if Map.isEmpty fnAsciiMap then fnReuseContext0 else fnReuseContext0 { knownAsciiStrVars = Map.union fnAsciiMap fnReuseContext0.knownAsciiStrVars }
-    borrowedPCode = case mbStrBorrow, mbAdtBorrow, mbValBorrow of
+    borrowedPCode = case mbStrBorrow, mbAdtBorrow, mbMultiBorrow of
       Just sIdxs, _, _ ->
         String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
           let p = sanitizeIdent pName
@@ -292,8 +305,9 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
       Nothing, Nothing, Just vIdxs ->
         String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
           let p = sanitizeIdent pName
-          in if Set.member i vIdxs then p <> ": &crate::UnknownType"
-             else (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty) paramPairs
+              tyStr = codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+          in if Set.member i vIdxs then p <> ": &" <> tyStr
+             else (if p == "_" then "" else "mut ") <> p <> ": " <> tyStr) paramPairs
       Nothing, Nothing, Nothing -> pCode
     mbScopedEnv =
       if isJust nativeOverride || isJust mbDirectEff || isJust mbUnboxedRet || isJust mbStrBorrow || isNothing extracted then Nothing
@@ -311,7 +325,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
             Tuple scRaw scWrapped = emitFunctionBody
               { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: scReuse, mergedArities, globalClassFields, bound
               , rawIdentName, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType, extracted
-              , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedRet, mbFnAscii
+              , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbValBorrow: mbMultiBorrow, mbUnboxedRet, mbFnAscii
               }
             scInner = if isSelfRecursive && not scWrapped then tcoLoopHead identName scRaw <> "\n        break " <> scRaw <> ";\n    }" else scRaw
             scLt = case mbAdtBorrow of
@@ -338,7 +352,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
               Tuple cowRaw cowWrapped = emitFunctionBody
                 { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: cowReuse, mergedArities, globalClassFields, bound
                 , rawIdentName, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType, extracted
-                , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedRet, mbFnAscii
+                , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbValBorrow: mbMultiBorrow, mbUnboxedRet, mbFnAscii
                 }
               cowInner = if isSelfRecursive && not cowWrapped then tcoLoopHead identName cowRaw <> "\n        break " <> cowRaw <> ";\n    }" else cowRaw
               asciiIdxs = fromMaybe [] mbUnboxedAscii
@@ -373,12 +387,12 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
           Tuple "" (emitFunctionBody
             { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
             , rawIdentName, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType, extracted
-            , nativeOverride, mbDirectEffName: map (_.info.effName) mbDirectEff, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedRet, mbFnAscii
+            , nativeOverride, mbDirectEffName: map (_.info.effName) mbDirectEff, mbStrBorrow, mbAdtBorrow, mbValBorrow: mbMultiBorrow, mbUnboxedRet, mbFnAscii
             })
     comp = buildBorrowCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
       , identName, isSelfRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, pCode, borrowedPCode, retType, extracted
-      , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedAscii, mbSborrowAscii
+      , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow: mbMultiBorrow, isPubPborrow, mbUnboxedAscii, mbSborrowAscii
       }
     hoComp = buildHoCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, bound

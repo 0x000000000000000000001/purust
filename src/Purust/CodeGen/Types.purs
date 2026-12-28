@@ -401,7 +401,7 @@ type ReuseContext =
   , localEqAliases :: Map String String
   , borrowedAdtVars :: Set String
   , borrowedRcAdtVars :: Set String
-  , borrowedRefValVars :: Set String, borrowedFuncVars :: Set String
+  , borrowedRefValVars :: Set String, borrowedFuncVars :: Set String, borrowedPursStrVars :: Set String
   , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }, ownedDirectRecVars :: Map String String
   , borrowedTupleVars :: Map String { kVar :: String, vVar :: String, kIsStr :: Boolean }
   , unboxedTupleElemVars :: Map String UnboxedTupleElemVar
@@ -412,6 +412,7 @@ type ReuseContext =
   , typedRecordLayouts :: TypedRecordLayouts
   , strBorrowFns :: Map String (Set Int)
   , ffiPborrowFns :: Map String (Set Int)
+  , localPborrowFns :: Map String (Set Int)
   , exportedPborrowFns :: Set String
   , roStrMapFns :: Map String { paramIdx :: Int, arity :: Int }
   , roStrMapForeachStrFns :: Set String

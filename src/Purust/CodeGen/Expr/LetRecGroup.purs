@@ -492,7 +492,9 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                          Just fqn ->
                            let mbAllowed = case Map.lookup fqn reuseContext.ffiPborrowFns of
                                  Just s -> Just s
-                                 Nothing -> map (\ab -> Set.singleton ab.paramIdx) (Map.lookup fqn reuseContext.adtBorrowFns)
+                                 Nothing -> case Map.lookup fqn reuseContext.valBorrowFns of
+                                   Just s -> Just s
+                                   Nothing -> map (\ab -> Set.singleton ab.paramIdx) (Map.lookup fqn reuseContext.adtBorrowFns)
                            in case mbAllowed of
                              Just aSet -> Array.all (\(Tuple j a) -> (Set.member j aSet && localVarName a == Just pName) || goC a) (Array.mapWithIndex Tuple args)
                              Nothing -> isReadOnlyMapCall fn args

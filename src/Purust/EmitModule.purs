@@ -154,7 +154,7 @@ cachedToDirectEffMap arr =
 computeModuleCross :: EmitEnv -> CrossModState -> Module Ann -> BackendModule -> CrossModState
 computeModuleCross env cur coreFnMod backendMod =
   let modBor = computeModuleStrBorrowFns env.globalArities env.globalClassFields cur.strBorrow coreFnMod backendMod
-      modRcPbor = computeModuleRcPborrowFns env.globalValueEnums env.globalArities (Map.union env.ffiPborrowFns cur.rcPborrow) modBor coreFnMod backendMod
+      modRcPbor = computeModuleRcPborrowFns env.globalValueEnums env.globalArities env.globalClassFields (Map.union env.ffiPborrowFns cur.rcPborrow) cur.strBorrow coreFnMod backendMod
       modUnb = computeModuleUnboxedRetFns env.fieldRenameMap env.globalValueEnums env.globalArities env.globalClassFields modRcPbor cur.unboxedRet coreFnMod backendMod
       modPhan = computeModulePhantomFunctors backendMod
       modEff = computeModuleDirectEffFns env.globalValueEnums env.globalArities env.globalClassFields (Map.union env.ffiDirectEffFns cur.directEffs) coreFnMod backendMod

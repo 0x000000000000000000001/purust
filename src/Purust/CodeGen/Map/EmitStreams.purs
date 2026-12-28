@@ -145,6 +145,8 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                 in case localVarName keyExpr of
                   Just nm | Set.member nm reuseContext.borrowedAdtVars ->
                     { bind: "", cmpExpr: cmpS, keyRef: nm }
+                  Just nm | Set.member nm reuseContext.borrowedRcAdtVars ->
+                    { bind: "", cmpExpr: cmpS, keyRef: "(&**" <> nm <> ")" }
                   _ ->
                     let kCode = emitBoxed tupleTy afterKeyAlive keyExpr
                     in { bind: "let __mk_kt = " <> kCode <> "; ", cmpExpr: cmpS, keyRef: "__mk_kt.as_ref()" }
@@ -182,6 +184,8 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
           { bind: "", pairExpr: nm }
         Just nm | Set.member nm reuseContext.borrowedAdtVars ->
           { bind: "", pairExpr: "{ let " <> tupleRust <> "::Tuple(ref __p0, ref __p1) = *" <> nm <> "; (__p0.unwrap_int(), __p1.unwrap_int()) }" }
+        Just nm | Set.member nm reuseContext.borrowedRcAdtVars ->
+          { bind: "", pairExpr: "{ let " <> tupleRust <> "::Tuple(ref __p0, ref __p1) = **" <> nm <> "; (__p0.unwrap_int(), __p1.unwrap_int()) }" }
         Just nm | Just ty <- Map.lookup nm bound
                 , codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType" ->
           { bind: "", pairExpr: "{ let " <> tupleRust <> "::Tuple(ref __p0, ref __p1) = *" <> nm <> ".unwrap_class::<" <> tupleRust <> ">(); (__p0.unwrap_int(), __p1.unwrap_int()) }" }
@@ -647,6 +651,7 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
       Nothing ->
         let Tuple kb kd = case localVarName keyExpr of
               Just nm | Set.member nm reuseContext.borrowedAdtVars -> Tuple "" ("*" <> nm)
+              Just nm | Set.member nm reuseContext.borrowedRcAdtVars -> Tuple "" ("**" <> nm)
               _ -> Tuple ("let __mk_kt = " <> emitBoxed tupleTy afterKeyAlive keyExpr <> "; ") "*__mk_kt.as_ref()"
         in { bind: kb <> "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = " <> kd <> "; ", k0: "__lk0.unwrap_int()", k1: "__lk1.unwrap_string_ref()" }
     emitFoldHashMapKey :: KeyOrd -> Set.Set String -> NeutralExpr -> { bind :: String, refExpr :: String, ownedExpr :: String }
@@ -673,6 +678,7 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
         Nothing ->
           let Tuple kBind kDeref = case localVarName keyExpr of
                 Just nm | Set.member nm reuseContext.borrowedAdtVars -> Tuple "" ("*" <> nm)
+                Just nm | Set.member nm reuseContext.borrowedRcAdtVars -> Tuple "" ("**" <> nm)
                 _ -> Tuple ("let __mk_kt = " <> emitBoxed tupleTy afterKeyAlive keyExpr <> "; ") "*__mk_kt.as_ref()"
               u0 = if ka == OrdInt then "__lk0.unwrap_int()" else "__lk0.unwrap_string_ref().to_owned()"
               u1 = if kb == OrdInt then "__lk1.unwrap_int()" else "__lk1.unwrap_string_ref().to_owned()"

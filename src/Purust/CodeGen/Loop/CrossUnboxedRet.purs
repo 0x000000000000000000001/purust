@@ -66,7 +66,7 @@ computeModuleUnboxedRetFnsWithExports
   -> Map String UnboxedRetKind
   -> BackendModule
   -> Map String UnboxedRetKind
-computeModuleUnboxedRetFnsWithExports renames valueEnums aritiesMap globalClassFields exportedIdents pborrowKeys externalUnboxedRetFns backendMod =
+computeModuleUnboxedRetFnsWithExports renames valueEnums aritiesMap globalClassFields exportedIdents _pborrowKeys externalUnboxedRetFns backendMod =
   let
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
     skipMod =
@@ -127,7 +127,6 @@ computeModuleUnboxedRetFnsWithExports renames valueEnums aritiesMap globalClassF
                  && Set.member ident exportedIdents
                  && arity >= 1
                  && not (isCtorDefExpr expr)
-                 && not (Set.member identName pborrowKeys)
                  && not hasRecStrArg
                  && Array.all (_ /= "_") deduped
                  && isJust betaBody

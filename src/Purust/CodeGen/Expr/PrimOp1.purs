@@ -63,6 +63,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                               { borrowedRefValVars = Set.empty
                               , borrowedRcAdtVars = Set.empty
                               , borrowedFuncVars = Set.empty
+                              , borrowedPursStrVars = Set.empty
                               , borrowedStrVars = Set.empty
                               , linearLoopMaps = Map.empty
                               , activeScopedEnv = Nothing
@@ -71,7 +72,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                             bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields bound' body
                             captureName capturedName = "__purust_cap_" <> capturedName
                             cloneCapture capturedName =
-                              if Set.member capturedName reuseContext.borrowedRefValVars || Set.member capturedName reuseContext.borrowedFuncVars then "(*" <> capturedName <> ").clone()"
+                              if Set.member capturedName reuseContext.borrowedRefValVars || Set.member capturedName reuseContext.borrowedFuncVars || Set.member capturedName reuseContext.borrowedPursStrVars then "(*" <> capturedName <> ").clone()"
                               else if Set.member capturedName reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> capturedName <> ")"
                               else if Set.member capturedName reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> capturedName <> ")"
                               else capturedName <> ".clone()"
