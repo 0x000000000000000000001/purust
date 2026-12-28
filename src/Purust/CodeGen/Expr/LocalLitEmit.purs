@@ -201,7 +201,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                       "let mut __ldf_c_" <> show i <> " = " <>
                       (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                        else if Set.member c reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> c <> ")"
-                       else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
+                       else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "(*" <> c <> ").clone()"
                        else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                        else c <> ".clone()") <> ";") lInfo.captures
                     capPass = Array.mapWithIndex (\i c ->
@@ -262,7 +262,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
             Just ar | Set.member name ar.rcInParams -> name <> ".__purust_to_arena(" <> ar.arenaVar <> ")"
             _ ->
               if Set.member name reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> name <> ")"
-              else if Set.member name reuseContext.borrowedRefValVars || Set.member name reuseContext.borrowedFuncVars then "(*" <> name <> ").clone()"
+              else if Set.member name reuseContext.borrowedRefValVars || Set.member name reuseContext.borrowedFuncVars || Set.member name reuseContext.borrowedPursStrVars then "(*" <> name <> ").clone()"
               else case Map.lookup name reuseContext.directRecPtrVars, Map.lookup name reuseContext.deferredDirectEffVars of
                 Just dr, _ -> case Map.lookup name reuseContext.ownedDirectRecVars of
                   Just ov | not (Set.member name alive) -> "purust_core::" <> dr.structName <> "::into_value(" <> ov <> ")"

@@ -106,7 +106,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                     else if Set.member c lInfo.borrowedStrCaps then
                       if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
                     else if Set.member c reuseContext.borrowedStrVars then c
-                    else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
+                    else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "(*" <> c <> ").clone()"
                     else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                     else c <> ".clone()"
                   ) lInfo.captures
@@ -124,7 +124,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                               else if Set.member c lInfo.borrowedStrCaps then
                                 if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
                               else if Set.member c reuseContext.borrowedStrVars then c
-                              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
+                              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "(*" <> c <> ").clone()"
                               else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                               else c <> ".clone()"
                             ) lInfo.captures
@@ -172,7 +172,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                              "let mut __ldf_c_" <> show i <> " = " <>
                              (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                               else if Set.member c reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> c <> ")"
-                              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
+                              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "(*" <> c <> ").clone()"
                               else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                               else c <> ".clone()") <> ";") lInfo.captures
                            argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes

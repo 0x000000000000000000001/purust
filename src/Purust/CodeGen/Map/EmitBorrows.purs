@@ -46,6 +46,8 @@ emitBorrowedMapTagWith { renames, valueEnums, currentMod, reuseContext, aritiesM
           localRepr = codegenExprTypeWithValueEnums valueEnums currentMod false localTy
       in if Set.member nSan reuseContext.borrowedAdtVars then
            Tuple "" nSan
+         else if Set.member nSan reuseContext.borrowedRcAdtVars then
+           Tuple "" ("(&**" <> nSan <> ")")
          else if localRepr == mapRustRepr then
            Tuple "" (nSan <> ".as_ref()")
          else if localRepr == "crate::UnknownType" then
@@ -181,6 +183,7 @@ emitBorrowedStrWith { renames, valueEnums, currentMod, reuseContext, aritiesMap,
       let nSan = sanitizeIdent n
           localTy = fromMaybe Any (Map.lookup nSan bound)
       in if Set.member nSan reuseContext.borrowedStrVars then Tuple "" nSan
+         else if Set.member nSan reuseContext.borrowedPursStrVars then Tuple "" (nSan <> ".as_str()")
          else if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
          else if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == "crate::UnknownType" then Tuple "" (nSan <> ".unwrap_string_ref()")
          else Tuple ("let __mk_ks = " <> emitBoxed String argAlive expr <> "; ") "__mk_ks.as_str()"

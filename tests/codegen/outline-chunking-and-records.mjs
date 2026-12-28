@@ -88,9 +88,9 @@ function buildLongLetChain() {
     new Abs([p('x', 0), p('num', 1), p('flag', 2), p('label', 3)], body));
 }
 
-// 2. Large 5-arm Branch where each arm exceeds 50 AST nodes (triggers
-//    purust_core::__purust_outline in Branch.purs), plus an arm that panics
-//    via Fail to verify catch_unwind across __purust_outline.
+// 2. Large 7-arm Branch where each arm exceeds 300 AST nodes (triggers
+//    purust_core::__purust_outline_branch in Branch.purs), plus an arm that panics
+//    via Fail to verify catch_unwind across __purust_outline_branch.
 function buildBigSum(baseExpr, startLvl, count, extraOffset) {
   let expr = binI(OpAdd.value, baseExpr, litI(extraOffset));
   for (let i = 0; i < count; i++) {
@@ -108,7 +108,7 @@ const bigBranch = typed(bigBranchTy, new Abs([p('k', 0), p('num', 1), p('msg', 2
         new Prop('flag', litB(true)),
         new Prop('num', loc(nTy, 'num', 1)),
         new Prop('slow', loc(sTy, 'msg', 2)),
-        new Prop('val', buildBigSum(getProp(iTy, loc(recSlowTy, 'rec', 3), 'val'), 10, 14, 100)),
+        new Prop('val', buildBigSum(getProp(iTy, loc(recSlowTy, 'rec', 3), 'val'), 10, 80, 100)),
       ]))),
     ),
     new Pair(
@@ -119,7 +119,7 @@ const bigBranch = typed(bigBranchTy, new Abs([p('k', 0), p('num', 1), p('msg', 2
           new Prop('flag', isTag('Wrap', loc(boxTy, 'w', 20))),
           new Prop('num', loc(nTy, 'num', 1)),
           new Prop('slow', litS('arm1-adt')),
-          new Prop('val', buildBigSum(loc(iTy, 'k', 0), 21, 14, 200)),
+          new Prop('val', buildBigSum(loc(iTy, 'k', 0), 21, 80, 200)),
         ]))))),
     ),
     new Pair(
@@ -128,20 +128,38 @@ const bigBranch = typed(bigBranchTy, new Abs([p('k', 0), p('num', 1), p('msg', 2
         new Prop('flag', litB(false)),
         new Prop('num', litN(2.5)),
         new Prop('slow', getProp(sTy, loc(recSlowTy, 'rec', 3), 'slow')),
-        new Prop('val', buildBigSum(getProp(iTy, loc(recSlowTy, 'rec', 3), 'val'), 30, 14, 300)),
+        new Prop('val', buildBigSum(getProp(iTy, loc(recSlowTy, 'rec', 3), 'val'), 30, 80, 300)),
       ]))),
     ),
     new Pair(
       eqI(loc(iTy, 'k', 0), litI(3)),
       typed(recSlowTy, new Branch([
-        new Pair(eqI(buildBigSum(loc(iTy, 'k', 0), 41, 14, 400), litI(-99999)), loc(recSlowTy, 'rec', 3)),
+        new Pair(eqI(buildBigSum(loc(iTy, 'k', 0), 41, 80, 400), litI(-99999)), loc(recSlowTy, 'rec', 3)),
       ], new Fail('outlined arm panic'))),
+    ),
+    new Pair(
+      eqI(loc(iTy, 'k', 0), litI(4)),
+      typed(recSlowTy, new Lit(new LitRecord([
+        new Prop('flag', litB(true)),
+        new Prop('num', litN(4.5)),
+        new Prop('slow', loc(sTy, 'msg', 2)),
+        new Prop('val', buildBigSum(loc(iTy, 'k', 0), 45, 80, 450)),
+      ]))),
+    ),
+    new Pair(
+      eqI(loc(iTy, 'k', 0), litI(5)),
+      typed(recSlowTy, new Lit(new LitRecord([
+        new Prop('flag', litB(false)),
+        new Prop('num', litN(5.5)),
+        new Prop('slow', loc(sTy, 'msg', 2)),
+        new Prop('val', buildBigSum(loc(iTy, 'k', 0), 48, 80, 480)),
+      ]))),
     ),
   ], typed(recSlowTy, new Lit(new LitRecord([
     new Prop('flag', litB(false)),
     new Prop('num', loc(nTy, 'num', 1)),
     new Prop('slow', loc(sTy, 'msg', 2)),
-    new Prop('val', buildBigSum(loc(iTy, 'k', 0), 50, 14, 500)),
+    new Prop('val', buildBigSum(loc(iTy, 'k', 0), 50, 80, 500)),
   ])))))));
 
 // 3. ADT tag helper to keep Box emitted cleanly
@@ -219,7 +237,7 @@ test('structural assertions for Let/Branch outlining and deduplicated record ref
   assert.match(letFn, /purust_core::__purust_outline\(/, 'long Let chain (>= 32) must chunk via __purust_outline');
 
   const brFn = generated.slice(generated.indexOf(`fn ${M}_bigBranch`), generated.indexOf(`fn ${M}_isWrap`));
-  const branchOutlines = brFn.match(/purust_core::__purust_outline\(/g) ?? [];
+  const branchOutlines = brFn.match(/purust_core::__purust_outline(?:_branch)?\(/g) ?? [];
   assert.ok(branchOutlines.length >= 4, `large multi-arm Branch must outline arms, got ${branchOutlines.length}`);
 });
 
@@ -256,7 +274,7 @@ fn main() {
     // 2. Large outlined multi-arm Branch: Record arm, ADT arm, Int arm, default arm, and panic unwind arm.
     let base_rec = OutlineAndRecords_longLetChain(5, -0.0_f64, false, "seed".into());
     let base_val = base_rec.get_val().unwrap_int();
-    let arm_extra: i64 = (0..14_i64).map(|i| i + 2).sum();
+    let arm_extra: i64 = (0..80_i64).map(|i| i + 2).sum();
 
     let r0 = OutlineAndRecords_bigBranch(0, f64::NEG_INFINITY, "arm0".into(), base_rec.clone());
     assert_eq!(r0.get_val().unwrap_int(), base_val + 100 + arm_extra);

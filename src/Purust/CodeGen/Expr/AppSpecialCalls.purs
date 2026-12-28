@@ -24,6 +24,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedAdtArg, emitBorrowedStrArg)
+import Purust.CodeGen.Expr.AppBorrowDirect (directPborrowArg, directVborrowArg)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr, unsafeInt32Vars)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
@@ -61,7 +62,7 @@ type SpecialCallEnv =
   }
 
 tryEmitDirectUnboxedTopCall :: SpecialCallEnv -> Maybe String
-tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, directValLocal, lookupArity, isRoStrMapCall } =
+tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, lookupArity, isRoStrMapCall } =
   let m = Array.length argsArray
   in case targetUnboxed, stripCodegenWrappers fn of
     Just uk, NeutralExpr (Var (Qualified mbMod (Ident name))) ->
@@ -94,7 +95,17 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
                   else bArg) boxedArgs
                 Nothing -> boxedArgs
               callArgs =
-                if isCrossMod then strBorrowArgs
+                if isCrossMod then
+                  case Map.lookup fullName reuseContext.strBorrowFns of
+                    Just _ -> strBorrowArgs
+                    Nothing -> case Map.lookup fullName reuseContext.ffiPborrowFns of
+                      Just pIdxs -> Array.mapWithIndex (\i bArg ->
+                        if Set.member i pIdxs then
+                          case Array.index argsArray i >>= directPborrowArg borrowEnv fullName i of
+                            Just refE -> refE
+                            Nothing -> "&(" <> bArg <> ")"
+                        else bArg) boxedArgs
+                      Nothing -> boxedArgs
                 else case Map.lookup fullName reuseContext.strBorrowFns of
                   Just _ -> strBorrowArgs
                   Nothing -> case Map.lookup fullName reuseContext.adtBorrowFns of
@@ -106,14 +117,21 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
                             in emitBorrowedAdtArg borrowEnv ab argExpr aAlive
                           Nothing -> bArg
                       else bArg) boxedArgs
-                    _ -> case Map.lookup fullName reuseContext.valBorrowFns of
-                      Just vIdxs -> Array.mapWithIndex (\i bArg ->
-                        if Set.member i vIdxs then
-                          case Array.index argsArray i >>= directValLocal of
+                    _ -> case Map.lookup fullName reuseContext.localPborrowFns of
+                      Just pIdxs -> Array.mapWithIndex (\i bArg ->
+                        if Set.member i pIdxs then
+                          case Array.index argsArray i >>= directPborrowArg borrowEnv fullName i of
                             Just refE -> refE
                             Nothing -> "&(" <> bArg <> ")"
                         else bArg) boxedArgs
-                      Nothing -> boxedArgs
+                      Nothing -> case Map.lookup fullName reuseContext.valBorrowFns of
+                        Just vIdxs -> Array.mapWithIndex (\i bArg ->
+                          if Set.member i vIdxs then
+                            case Array.index argsArray i >>= directVborrowArg borrowEnv fullName i of
+                              Just refE -> refE
+                              Nothing -> "&(" <> bArg <> ")"
+                          else bArg) boxedArgs
+                        Nothing -> boxedArgs
               useCowCall = not isCrossMod && reuseContext.targetCowStr && Map.member fullName reuseContext.cowStrTupleFns
               calleeSuffix = if isCrossMod then "__xunboxed" else if useCowCall then "__unboxed_cow" else "__unboxed"
               isConstAsciiExpr s = s == "true" || s == "false" || String.indexOf (Pattern "__PURUST_ASCII_") s == Just 0
@@ -199,7 +217,7 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           _ -> false
         n = lookupArity fullName
         blockedHoVars = Set.unions
-          [ reuseContext.borrowedStrVars, reuseContext.stackStrVars, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedRefValVars, reuseContext.borrowedFuncVars
+          [ reuseContext.borrowedStrVars, reuseContext.borrowedPursStrVars, reuseContext.stackStrVars, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedRefValVars, reuseContext.borrowedFuncVars
           , activeInt32Vars reuseContext mbLoop, Map.keys reuseContext.linearLoopMaps, Map.keys reuseContext.stackListParams
           , Map.keys reuseContext.twoListQueues, Map.keys reuseContext.intRefVars, Map.keys reuseContext.valRefVars, Map.keys reuseContext.intSTArrVars
           , Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.boxedArraySliceVars

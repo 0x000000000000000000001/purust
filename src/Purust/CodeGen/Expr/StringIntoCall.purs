@@ -73,6 +73,8 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                          _ -> case localVarName argExpr of
                            Just nm | Set.member nm reuseContext.borrowedStrVars ->
                              { bind: "", arg: nm, ascii: Just (fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars)) }
+                           Just nm | Set.member nm reuseContext.borrowedPursStrVars ->
+                             { bind: "", arg: nm <> ".as_str()", ascii: Just (fromMaybe (nm <> ".is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars)) }
                            Just nm | Set.member nm reuseContext.stackStrVars ->
                              { bind: "", arg: nm <> ".as_str()", ascii: Just (nm <> ".is_ascii()") }
                            Just nm | not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && map unwrapType (Map.lookup nm bound) == Just String ->

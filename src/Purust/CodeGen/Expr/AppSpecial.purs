@@ -39,16 +39,16 @@ emitLazyAppOpt { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseC
                 newBound = if p0 == "_" then bound else Map.insert (sanitizeIdent p0) Unit bound
                 absReuse = (shadowReuseVars [ p0 ] reuseContext)
                   { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, byteSliceVars = Set.empty, polyIntSliceVars = Set.empty, asciiStrByteSliceVars = Map.empty, numArraySliceVars = Map.empty, f32ArraySliceVars = Map.empty, boxedArraySliceVars = Map.empty, borrowedFrozenSTArrs = Map.empty, flatRecSliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, sliceBce = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing
-                  , localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, linearLoopMaps = Map.empty, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty, borrowedFuncVars = Set.empty, borrowedStrVars = Set.empty, lazySelfVars = Map.empty }
+                  , localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, linearLoopMaps = Map.empty, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty, borrowedFuncVars = Set.empty, borrowedPursStrVars = Set.empty, borrowedStrVars = Set.empty, lazySelfVars = Map.empty }
                 bodyRaw = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
                 bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
                 boxedBody = boxUnbox renames valueEnums globalClassFields currentMod Any bodyTy bodyRaw
                 pBind = if p0 /= "_" && Set.member p0 bodyFvs then "let mut " <> sanitizeIdent p0 <> ": () = (); " else ""
-                mustCloneLazy = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.asciiStrByteSliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.f32ArraySliceVars, Map.keys reuseContext.boxedArraySliceVars, Map.keys reuseContext.linearLoopMaps, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedFuncVars, reuseContext.borrowedStrVars ]
+                mustCloneLazy = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.asciiStrByteSliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.f32ArraySliceVars, Map.keys reuseContext.boxedArraySliceVars, Map.keys reuseContext.linearLoopMaps, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedFuncVars, reuseContext.borrowedPursStrVars, reuseContext.borrowedStrVars ]
                 toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars mustCloneLazy))
                 outsideClones = String.joinWith "" (map (\v ->
                   let sv = sanitizeIdent v
-                      rhs = if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
+                      rhs = if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars || Set.member v reuseContext.borrowedPursStrVars then "(*" <> sv <> ").clone()"
                             else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
                             else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
                             else sv <> ".clone()"

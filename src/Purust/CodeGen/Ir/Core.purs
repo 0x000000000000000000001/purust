@@ -45,6 +45,7 @@ import Purust.CodeGen.Ir.TypeInfer (inferTypeExpr)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (clearBranchTargets, clearNestedFnLocals, clearValueTargets, enterClosureScope, isDeadPureNullary, shadowLocalVars, shadowReuseVars, substLocalVar) as Purust.CodeGen.ReuseContextOps
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localIdentOf, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.InlineJoin (inlineBranchAppLet, inlineJoinThunk)
 import Purust.CodeGen.Types (ArrayView, LoopContext)
 import Purust.DataLayout (ValueEnums)
 
@@ -71,7 +72,7 @@ alwaysDiverges (NeutralExpr syn) = case syn of
   _ -> false
 
 hasTailSelfCall :: String -> Maybe LoopContext -> NeutralExpr -> Boolean
-hasTailSelfCall currentMod mbLoop = go
+hasTailSelfCall currentMod mbLoop = go 16
   where
   callee (NeutralExpr (Typed _ inner)) = callee inner
   callee (NeutralExpr (Syn.TypeApp inner _)) = callee inner
@@ -80,19 +81,27 @@ hasTailSelfCall currentMod mbLoop = go
   callee (NeutralExpr (Local (Just (Ident name)) _)) = Just (sanitizeIdent name)
   callee _ = Nothing
 
-  go (NeutralExpr syntax) = case syntax of
-    Typed _ inner -> go inner
-    Syn.TypeApp inner _ -> go inner
-    EffectDefer inner -> go inner
-    EffectBind _ _ _ body -> go body
+  go rem (NeutralExpr syntax) = case syntax of
+    Typed _ inner -> go rem inner
+    Syn.TypeApp inner _ -> go rem inner
+    EffectDefer inner -> go rem inner
+    EffectBind _ _ _ body -> go rem body
     Let mbId lvl val body ->
-      go body || case matchTailUnitJoin (localIdentOf mbId lvl) val body of
-        Just joinBody -> go joinBody
-        Nothing -> false
-    LetRec _ _ body -> go body
-    Branch branches fallback -> go fallback || Array.any (\(Pair _ body) -> go body) (NonEmptyArray.toArray branches)
-    PrimOp (Op2 OpBooleanAnd _ rhs) -> go rhs
-    PrimOp (Op2 OpBooleanOr _ rhs) -> go rhs
+      let nm = localIdentOf mbId lvl
+      in go rem body
+           || case matchTailUnitJoin nm val body of
+                Just joinBody -> go rem joinBody
+                Nothing ->
+                  if rem <= 0 then false
+                  else case inlineJoinThunk nm val body of
+                    Just inlined -> go (rem - 1) inlined
+                    Nothing -> case inlineBranchAppLet nm val body of
+                      Just inlined -> go (rem - 1) inlined
+                      Nothing -> false
+    LetRec _ _ body -> go rem body
+    Branch branches fallback -> go rem fallback || Array.any (\(Pair _ body) -> go rem body) (NonEmptyArray.toArray branches)
+    PrimOp (Op2 OpBooleanAnd _ rhs) -> go rem rhs
+    PrimOp (Op2 OpBooleanOr _ rhs) -> go rem rhs
     App fn args -> case mbLoop, callee fn of
       Just loop, Just name -> loop.tco && name == loop.name && NonEmptyArray.length args == Array.length loop.params
       _, _ -> false

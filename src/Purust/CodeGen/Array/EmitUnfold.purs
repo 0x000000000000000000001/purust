@@ -476,6 +476,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
           , borrowedRefValVars = Set.empty
           , borrowedRcAdtVars = Set.empty
           , borrowedFuncVars = Set.empty
+          , borrowedPursStrVars = Set.empty
           , borrowedStrVars = Set.empty
           , directRecPtrVars = Map.empty
           , ownedDirectRecVars = Map.empty
@@ -492,6 +493,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                     || Set.member v reuseContext.borrowedRefValVars
                     || Set.member v reuseContext.borrowedRcAdtVars
                     || Set.member v reuseContext.borrowedFuncVars
+                    || Set.member v reuseContext.borrowedPursStrVars
                     || Set.member v reuseContext.borrowedStrVars
                     || Map.member v reuseContext.directRecPtrVars
                 toCloneOutside = Array.filter mustOwn capVars
@@ -500,7 +502,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                   in case Map.lookup v reuseContext.directRecPtrVars of
                        Just dr -> "purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone())"
                        Nothing ->
-                         if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
+                         if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars || Set.member v reuseContext.borrowedPursStrVars then "(*" <> sv <> ").clone()"
                          else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
                          else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
                          else sv <> ".clone()"

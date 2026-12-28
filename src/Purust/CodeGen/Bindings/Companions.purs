@@ -64,6 +64,7 @@ type BorrowCompanionInput =
   , mbStrBorrow :: Maybe (Set.Set Int)
   , mbAdtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
   , mbValBorrow :: Maybe (Set.Set Int)
+  , isPubPborrow :: Boolean
   , mbUnboxedAscii :: Maybe (Array Int)
   , mbSborrowAscii :: Maybe (Array Int)
   }
@@ -72,7 +73,7 @@ buildBorrowCompanion :: BorrowCompanionInput -> Maybe BorrowCompanionSpec
 buildBorrowCompanion
   { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
   , identName, isSelfRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, pCode, borrowedPCode, retType, extracted
-  , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedAscii, mbSborrowAscii
+  , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow, isPubPborrow, mbUnboxedAscii, mbSborrowAscii
   } =
   let isExportedUnboxed = Set.member identName reuseContext.exportedUnboxedRetFnKeys && not (Set.member identName reuseContext.privateWorkers)
   in case mbUnboxedRet, mbStrBorrow, mbAdtBorrow of
@@ -117,8 +118,8 @@ buildBorrowCompanion
         , wrapperInline: true
         }
     Just urk, Nothing, Just ab | not ab.rcBorrow || codegenExprTypeWithValueEnums valueEnums modNameStr true retType /= ab.adtRepr ->
-      let isPubPborrow = Set.member identName reuseContext.exportedPborrowFns
-          midSuffix = if isPubPborrow then "__pborrow" else "__aborrow"
+      let isAbPubPborrow = Set.member identName reuseContext.exportedPborrowFns
+          midSuffix = if isAbPubPborrow then "__pborrow" else "__aborrow"
           aCallArgs = Array.mapWithIndex (\i pName ->
             let p = sanitizeIdent pName
             in if i == ab.paramIdx then (if ab.rcBorrow then "&" <> p else p <> ".as_ref()") else p) deduped
@@ -131,7 +132,7 @@ buildBorrowCompanion
         , workerRetCode: Just uRetCode
         , sborrowMiddle: Just
             { suffix: midSuffix
-            , isPub: isPubPborrow
+            , isPub: isAbPubPborrow
             , lifetime: "<'__pa>"
             , params: borrowedPCode
             , body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
@@ -148,20 +149,25 @@ buildBorrowCompanion
           let vWrapArgs = Array.mapWithIndex (\i pName ->
                 let p = sanitizeIdent pName
                 in if Set.member i vIdxs then "&" <> p else p) deduped
+              midSuffix = if isPubPborrow then "__pborrow" else "__vborrow"
           in Just
             { suffix: "__unboxed"
             , lifetime: ""
             , borrowedParams: borrowedPCode
             , workerRetCode: Just uRetCode
             , sborrowMiddle: Just
-                { suffix: "__vborrow"
-                , isPub: false
+                { suffix: midSuffix
+                , isPub: isPubPborrow
                 , lifetime: ""
                 , params: borrowedPCode
                 , body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
                 }
-            , xunboxedPub: if isExportedUnboxed then Just { params: pCode, ret: uRetCode, body: identName <> "__unboxed(" <> String.joinWith ", " vWrapArgs <> ")" } else Nothing
-            , wrapperCall: identName <> "__vborrow(" <> String.joinWith ", " vWrapArgs <> ")"
+            , xunboxedPub:
+                if isExportedUnboxed then
+                  if isPubPborrow then Just { params: borrowedPCode, ret: uRetCode, body: identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")" }
+                  else Just { params: pCode, ret: uRetCode, body: identName <> "__unboxed(" <> String.joinWith ", " vWrapArgs <> ")" }
+                else Nothing
+            , wrapperCall: identName <> midSuffix <> "(" <> String.joinWith ", " vWrapArgs <> ")"
             , wrapperInline: true
             }
         Nothing -> Just
@@ -253,7 +259,8 @@ buildBorrowCompanion
         let callArgs = Array.mapWithIndex (\i pName ->
               let p = sanitizeIdent pName
               in if Set.member i vIdxs then "&" <> p else p) deduped
-        in Just { suffix: "__vborrow", lifetime: "", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, xunboxedPub: Nothing, wrapperCall: identName <> "__vborrow(" <> String.joinWith ", " callArgs <> ")", wrapperInline: true }
+            midSuffix = if isPubPborrow then "__pborrow" else "__vborrow"
+        in Just { suffix: midSuffix, lifetime: "", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, xunboxedPub: Nothing, wrapperCall: identName <> midSuffix <> "(" <> String.joinWith ", " callArgs <> ")", wrapperInline: true }
       Nothing -> Nothing
 
 type HoCompanionInput =

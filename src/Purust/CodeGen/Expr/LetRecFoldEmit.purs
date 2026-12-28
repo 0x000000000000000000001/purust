@@ -577,7 +577,7 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
               else if Set.member c borrowedRefCaps then if Set.member c reuseContext.borrowedRefValVars then cSan else "&" <> cSan
               else if Set.member c borrowedRcCaps then if Set.member c reuseContext.borrowedRcAdtVars then cSan else "&" <> cSan
               else if Set.member c borrowedFuncCaps then if Set.member c reuseContext.borrowedFuncVars then cSan else "&" <> cSan
-              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> cSan <> ").clone()"
+              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "(*" <> cSan <> ").clone()"
               else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> cSan <> ")"
               else case Map.lookup c reuseContext.unboxedVars of
                 Just uk | isBorrowedUnboxedCap uk ->

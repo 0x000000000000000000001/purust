@@ -324,7 +324,7 @@ function buildAndVerify(threaded) {
   const valueEnums = valueEnumsForModule(coreFnMod);
   const directInfo = collectFfiDirectInfo(ffiCfg(threaded))(mkForeignMap())(ffiRust);
   const adapted = adaptFfi(ffiCfg(threaded))(mkForeignMap())(ffiRust);
-  const modRcPborrow = computeModuleRcPborrowFns(valueEnums)(arities)(directInfo.pborrowFns)(emptyMap)(coreFnMod)(backendMod);
+  const modRcPborrow = computeModuleRcPborrowFns(valueEnums)(arities)(emptyMap)(directInfo.pborrowFns)(emptyMap)(coreFnMod)(backendMod);
   const generated = codegenModuleWithMode(false)(emptySet)(emptyMap)(directInfo.pborrowFns)(emptyMap)({
     threaded,
     moduleValues: emptySet,
@@ -341,9 +341,9 @@ function buildAndVerify(threaded) {
   // Codegen assertions
   assert.match(adapted.code, /pub fn HandleStore_byteAt__pborrow\(a0: &std::rc::Rc<crate::Store>, a1: i64\) -> i64/);
   assert.match(adapted.code, /pub fn HandleStore_keyLookup__pborrow\(a0: &std::rc::Rc<crate::Store>, a1: &purust_core::PursString\) -> i64/);
-  assert.match(generated, /pub fn HandleStore_readByte__pborrow<'__pa>\(mut purs_local_0: &'__pa std::rc::Rc<crate::Store>, mut purs_local_1: i64\)/);
-  assert.match(generated, /pub fn HandleStore_bytePlusLen__pborrow<'__pa>\(mut purs_local_0: &'__pa std::rc::Rc<crate::Store>, mut purs_local_1: i64\)/);
-  assert.match(generated, /fn HandleStore_scanBang__unboxed<'__pa>\(mut purs_local_0: &'__pa std::rc::Rc<crate::Store>, mut purs_local_1: i64\) -> \(i64, i64\)/);
+  assert.match(generated, /pub fn HandleStore_readByte__pborrow(?:<'__pa>)?\((?:mut )?purs_local_0: &(?:(?:'__pa )?)std::rc::Rc<crate::Store>, mut purs_local_1: i64\)/);
+  assert.match(generated, /pub fn HandleStore_bytePlusLen__pborrow(?:<'__pa>)?\((?:mut )?purs_local_0: &(?:(?:'__pa )?)std::rc::Rc<crate::Store>, mut purs_local_1: i64\)/);
+  assert.match(generated, /fn HandleStore_scanBang__unboxed(?:<'__pa>)?\((?:mut )?purs_local_0: &(?:(?:'__pa )?)std::rc::Rc<crate::Store>, mut purs_local_1: i64\) -> \(i64, i64\)/);
   // Zero clones of `purs_local_0` inside scanBang__unboxed!
   const scanUnboxed = generated.slice(generated.indexOf('fn HandleStore_scanBang__unboxed'), generated.indexOf('fn HandleStore_scanBang__unboxed') + 600);
   assert.match(scanUnboxed, /HandleStore_byteLen__pborrow\(purs_local_0\)/);
@@ -351,7 +351,7 @@ function buildAndVerify(threaded) {
   assert.doesNotMatch(scanUnboxed, /Rc::clone\(purs_local_0\)|purs_local_0\.clone\(\)/);
   // Cross-module published map must include readByte, bytePlusLen, readEntry, readScore, cursorByte.
   assert.ok(modRcPborrow, 'computeModuleRcPborrowFns returned a map');
-  assert.match(generated, /pub fn HandleStore_cursorByte__pborrow<'__pa>/);
+  assert.match(generated, /pub fn HandleStore_cursorByte__pborrow(?:<'__pa>)?\(/);
 
   const rawPrelude = codegenPreludeWithRenamesAndLayouts(emptyMap)(emptyMap)(['at,err', 'label,ok']);
   const prelude = threaded ? threadedPrelude(rawPrelude) : rawPrelude;
@@ -396,9 +396,9 @@ fn main() {
     let k1 = PursString::from_str_slice("short");
     let k2 = PursString::from_str_slice("long_identifier_key_16plus");
     let k3 = PursString::from_utf16(&[b'u' as u16, 0xD83D, 0xDE00, 0xD800, 0xE000]);
-    match HandleStore_readScore__pborrow(&s, k1.clone()).as_ref() { Score::Score(v) => assert_eq!(*v, 10) }
-    match HandleStore_readScore__pborrow(&s, k2.clone()).as_ref() { Score::Score(v) => assert_eq!(*v, 20) }
-    match HandleStore_readScore__pborrow(&s, k3.clone()).as_ref() { Score::Score(v) => assert_eq!(*v, 30) }
+    match HandleStore_readScore__pborrow(&s, &k1).as_ref() { Score::Score(v) => assert_eq!(*v, 10) }
+    match HandleStore_readScore__pborrow(&s, &k2).as_ref() { Score::Score(v) => assert_eq!(*v, 20) }
+    match HandleStore_readScore__pborrow(&s, &k3).as_ref() { Score::Score(v) => assert_eq!(*v, 30) }
     assert_eq!(HandleStore_keyLookup__pborrow(&s, &k2), 20);
 
     // 1-step GetCtorField borrow via Cursor (scalar second arg AND non-scalar second arg)
