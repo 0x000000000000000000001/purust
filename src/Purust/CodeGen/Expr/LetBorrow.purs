@@ -28,7 +28,7 @@ import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUsesInEff)
 import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprBindsName, exprChildren, extractAllArgTypes, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprBindsName, exprChildren, extractAllArgTypes, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FusedOptCall(..), InlineEffectLoop(..), LoopContext, ReuseContext, UnboxedRetKind(..))
 
 matchArrayIndexRead :: String -> NeutralExpr -> Maybe { arrE :: NeutralExpr, idxE :: NeutralExpr }
@@ -385,25 +385,73 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                 else Nothing
       NeutralExpr (Accessor base (GetProp k))
         | usedInBody && name /= "_"
-        , Just bNm <- localVarName base
-        , bNm /= name
-        , isDirectValueLocal reuseContext bNm
-        , not (maybe false (\l -> Array.elem bNm l.params) newMbLoop)
-        , not (exprBindsName bNm body)
         , recTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound base
         , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType"
         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy
         , Set.member k rec.fieldSet
-        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
-        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k)
-        , valRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound val)
-        , valRepr == "crate::UnknownType" || valRepr == "purust_core::Value"
-        , onlyBorrowedRefValUseInEff currentMod bodyReuse newMbLoop bodyExecInline name body ->
-            let refE = borrowValueLocalExpr reuseContext bNm
-                ownVar = "__br_own_" <> name
-                bvReuse = bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }
-                bodyAlive = if Set.member bNm reuseContext.borrowedRefValVars then alive else Set.insert bNm alive
-            in Just ("{\n    let " <> ownVar <> ": crate::UnknownType;\n    let " <> name <> ": &crate::UnknownType = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refE <> ") { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap() } else { " <> ownVar <> " = purust_core::cold_call(|| (" <> refE <> ").__purust_dyn_get_slow(" <> show k <> ")); &" <> ownVar <> " };\n    " <> emitBody bvReuse bodyAlive <> "\n}")
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+            let rkMb = lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k
+                valRepr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound val)
+                recFieldAdtRepr = case unwrapType recTy of
+                  Record (Row fields Nothing) ->
+                    Array.find (\(Tuple fn _) -> fn == k) fields <#> \(Tuple _ ft) ->
+                      codegenExprTypeWithValueEnums valueEnums currentMod false ft
+                  _ -> Nothing
+                notMapOrArenaFor innerAdt =
+                  not (String.contains (Pattern "Data_Map_Internal::Map") innerAdt)
+                    && not (currentMod == "Data_Map_Internal" && innerAdt == "crate::Map")
+                    && (case reuseContext.activeArena of
+                          Just ar -> innerAdt /= "crate::" <> ar.adt.rustEnumName
+                          Nothing -> true)
+                emitPerceusAdtLet setupRec recRef bodyAlive = case rkMb, recFieldAdtRepr of
+                  Just FieldPerceus, Just fRepr
+                    | isBorrowableAdtRepr fRepr
+                    , innerAdt <- SCU.dropRight 1 (SCU.drop 12 fRepr)
+                    , notMapOrArenaFor innerAdt
+                    , onlyBorrowedAdtUse currentMod bodyReuse bodyExecInline fRepr name body ->
+                        let ownAdtVar = "__br_f_" <> name
+                            baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }
+                        in Just ("{\n" <> setupRec <>
+                            "    let " <> ownAdtVar <> ": std::rc::Rc<" <> innerAdt <> ">;\n" <>
+                            "    let mut " <> name <> ": &" <> innerAdt <> " = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> recRef <> ") { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().downcast_perceus_ref::<" <> innerAdt <> ">().unwrap().as_ref() } else { " <> ownAdtVar <> " = purust_core::cold_call(|| (" <> recRef <> ").__purust_dyn_get_slow(" <> show k <> ").into_class_shared::<" <> innerAdt <> ">()); " <> ownAdtVar <> ".as_ref() };\n" <>
+                            "    " <> emitBody baReuse bodyAlive <> "\n}")
+                  _, _ -> Nothing
+            in case localVarName base of
+              Just bNm
+                | bNm /= name
+                , isDirectValueLocal reuseContext bNm
+                , not (maybe false (\l -> Array.elem bNm l.params) newMbLoop)
+                , not (exprBindsName bNm body) ->
+                    let refE = borrowValueLocalExpr reuseContext bNm
+                        bodyAlive = if Set.member bNm reuseContext.borrowedRefValVars then alive else Set.insert bNm alive
+                    in case emitPerceusAdtLet "" refE bodyAlive of
+                      Just r -> Just r
+                      Nothing | isNothing rkMb && (valRepr == "crate::UnknownType" || valRepr == "purust_core::Value") && onlyBorrowedRefValUseInEff currentMod bodyReuse newMbLoop bodyExecInline name body ->
+                        let ownVar = "__br_own_" <> name
+                            bvReuse = bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }
+                        in Just ("{\n    let " <> ownVar <> ": crate::UnknownType;\n    let " <> name <> ": &crate::UnknownType = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refE <> ") { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap() } else { " <> ownVar <> " = purust_core::cold_call(|| (" <> refE <> ").__purust_dyn_get_slow(" <> show k <> ")); &" <> ownVar <> " };\n    " <> emitBody bvReuse bodyAlive <> "\n}")
+                      Nothing -> Nothing
+              _ -> case matchArrayIndexRead currentMod base of
+                Just { arrE, idxE }
+                  | Just arrNm <- localVarName arrE
+                  , arrNm /= name
+                  , isDirectValueLocal reuseContext arrNm
+                  , not (maybe false (\l -> Array.elem arrNm l.params) newMbLoop)
+                  , not (exprBindsName arrNm body)
+                  , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound arrE) == "crate::UnknownType" ->
+                      let idxAlive = Set.union alive (Set.insert arrNm (Set.delete name (freeVariables body)))
+                          idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound idxAlive false idxE
+                          idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+                          arrRef = borrowValueLocalExpr reuseContext arrNm
+                          idxVar = "__br_i_" <> name
+                          ownArrVar = "__br_aown_" <> name
+                          elVar = "__br_ael_" <> name
+                          setup = case Map.lookup arrNm reuseContext.boxedArraySliceVars of
+                            Just slVar -> "    let " <> elVar <> ": &crate::UnknownType = &" <> slVar <> "[(" <> idxCode <> ") as usize];\n"
+                            Nothing -> "    let " <> idxVar <> ": usize = (" <> idxCode <> ") as usize;\n    let " <> ownArrVar <> ": crate::UnknownType;\n    let " <> elVar <> ": &crate::UnknownType = if let std::option::Option::Some(__el) = (" <> arrRef <> ").array_get_ref(" <> idxVar <> ") { __el } else { " <> ownArrVar <> " = purust_core::cold_call(|| (" <> arrRef <> ").array_get(" <> idxVar <> ")); &" <> ownArrVar <> " };\n"
+                          bodyAlive = if Set.member arrNm reuseContext.borrowedRefValVars then alive else Set.insert arrNm alive
+                      in emitPerceusAdtLet setup elVar bodyAlive
+                _ -> Nothing
       _ -> case matchArrayIndexRead currentMod val of
         Just { arrE, idxE }
           | usedInBody && name /= "_"
@@ -442,30 +490,63 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                            idxVar = "__br_i_" <> name
                            ownVar = "__br_own_" <> name
                        in Just ("{\n    let " <> idxVar <> ": usize = (" <> idxCode <> ") as usize;\n    let " <> ownVar <> ": crate::UnknownType;\n    let mut " <> name <> ": &" <> innerAdt <> " = if let std::option::Option::Some(__el) = (" <> arrRef <> ").array_get_ref(" <> idxVar <> ") { __el.unwrap_class_ref::<" <> innerAdt <> ">() } else { " <> ownVar <> " = purust_core::cold_call(|| (" <> arrRef <> ").array_get(" <> idxVar <> ")); " <> ownVar <> ".unwrap_class_ref::<" <> innerAdt <> ">() };\n    " <> bodyCode <> "\n}")
+                 else if (valRepr == "crate::UnknownType" || valRepr == "purust_core::Value") && onlyBorrowedRefValUseInEff currentMod bodyReuse newMbLoop bodyExecInline name body then
+                   let idxAlive = Set.union alive (Set.insert arrNm (Set.delete name (freeVariables body)))
+                       idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound idxAlive false idxE
+                       idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+                       bvReuse = bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }
+                       bodyAlive = if Set.member arrNm reuseContext.borrowedRefValVars then alive else Set.insert arrNm alive
+                       bodyCode = emitBody bvReuse bodyAlive
+                   in case Map.lookup arrNm reuseContext.boxedArraySliceVars of
+                     Just slVar ->
+                       Just ("{\n    let " <> name <> ": &crate::UnknownType = &" <> slVar <> "[(" <> idxCode <> ") as usize];\n    " <> bodyCode <> "\n}")
+                     Nothing ->
+                       let arrRef = borrowValueLocalExpr reuseContext arrNm
+                           idxVar = "__br_i_" <> name
+                           ownVar = "__br_own_" <> name
+                       in Just ("{\n    let " <> idxVar <> ": usize = (" <> idxCode <> ") as usize;\n    let " <> ownVar <> ": crate::UnknownType;\n    let " <> name <> ": &crate::UnknownType = if let std::option::Option::Some(__el) = (" <> arrRef <> ").array_get_ref(" <> idxVar <> ") { __el } else { " <> ownVar <> " = purust_core::cold_call(|| (" <> arrRef <> ").array_get(" <> idxVar <> ")); &" <> ownVar <> " };\n    " <> bodyCode <> "\n}")
                  else Nothing
         _ -> Nothing
 
 -- | Check whether a `let` binding projects a boxed field from a closed-record
--- | local and is eligible for zero-clone `&Value` borrowing (used by
+-- | local or array element and is eligible for zero-clone borrowing (used by
 -- | `LetFlatChain` to avoid swallowing it into an owning flat chain).
 isBorrowableRecFieldLet :: ExprCtx -> Map.Map String ExprType -> String -> NeutralExpr -> NeutralExpr -> Boolean
 isBorrowableRecFieldLet { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap, globalClassFields, inEffectBlock } curBound name val body =
-  case stripCodegenWrappers val of
-    NeutralExpr (Accessor base (GetProp k))
-      | name /= "_"
-      , Just bNm <- localVarName base
-      , bNm /= name
-      , isDirectValueLocal reuseContext bNm
-      , not (maybe false (\l -> Array.elem bNm l.params) mbLoop)
-      , not (exprBindsName bNm body)
-      , recTy <- inferTypeExpr currentMod aritiesMap globalClassFields curBound base
-      , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType"
-      , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy
-      , Set.member k rec.fieldSet
-      , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
-      , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k)
-      , valRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields curBound val)
-      , valRepr == "crate::UnknownType" || valRepr == "purust_core::Value" ->
-          let bodyExec = inEffectBlock && (executesInEffectBlockWith reuseContext currentMod body || continuesLoop currentMod mbLoop body || alwaysDiverges body)
-          in Set.member name (freeVariables body) && onlyBorrowedRefValUseInEff currentMod reuseContext mbLoop bodyExec name body
-    _ -> false
+  let bodyExec = inEffectBlock && (executesInEffectBlockWith reuseContext currentMod body || continuesLoop currentMod mbLoop body || alwaysDiverges body)
+      used = name /= "_" && Set.member name (freeVariables body)
+      okBase nm = nm /= name && isDirectValueLocal reuseContext nm && not (maybe false (\l -> Array.elem nm l.params) mbLoop) && not (exprBindsName nm body)
+  in if not used then false
+     else case stripCodegenWrappers val of
+       NeutralExpr (Accessor base (GetProp k))
+         | recTy <- inferTypeExpr currentMod aritiesMap globalClassFields curBound base
+         , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType"
+         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy
+         , Set.member k rec.fieldSet
+         , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+             let rkMb = lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k
+                 valRepr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields curBound val)
+                 perceusOk = case rkMb, unwrapType recTy of
+                   Just FieldPerceus, Record (Row fields Nothing) ->
+                     case Array.find (\(Tuple fn _) -> fn == k) fields of
+                       Just (Tuple _ ft) ->
+                         let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false ft
+                         in isBorrowableAdtRepr fRepr && onlyBorrowedAdtUse currentMod reuseContext bodyExec fRepr name body
+                       Nothing -> false
+                   _, _ -> false
+                 refValOk = isNothing rkMb && (valRepr == "crate::UnknownType" || valRepr == "purust_core::Value") && onlyBorrowedRefValUseInEff currentMod reuseContext mbLoop bodyExec name body
+             in case localVarName base of
+               Just bNm -> okBase bNm && (perceusOk || refValOk)
+               Nothing -> case matchArrayIndexRead currentMod base of
+                 Just { arrE } -> case localVarName arrE of
+                   Just arrNm -> okBase arrNm && perceusOk
+                   Nothing -> false
+                 Nothing -> false
+       _ -> case matchArrayIndexRead currentMod val of
+         Just { arrE }
+           | Just arrNm <- localVarName arrE
+           , okBase arrNm
+           , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields curBound arrE) == "crate::UnknownType" ->
+               let valRepr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields curBound val)
+               in (valRepr == "crate::UnknownType" || valRepr == "purust_core::Value") && onlyBorrowedRefValUseInEff currentMod reuseContext mbLoop bodyExec name body
+         _ -> false

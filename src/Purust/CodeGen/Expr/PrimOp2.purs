@@ -25,6 +25,7 @@ import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemE
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
 import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex, matchBceNoOverflowAdd, refineSliceBceForCond)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
+import Purust.CodeGen.Expr.ArrayBorrow (emitCtorFieldArrayBorrow)
 import Purust.CodeGen.Expr.BitPatternOpt (tryEmitBceAll8GeCmp, tryEmitBceU32LeLoad, tryEmitSplit16MulAdd)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
@@ -764,15 +765,17 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                           , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                               let refE = borrowValueLocalExpr reuseContext bNm
                               in "({ let __arr_idx = (" <> idxExprCodeWith (Set.insert bNm alive) <> ") as usize; let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(__arr_idx) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> getMethod <> "(__arr_idx) } })"
-                        _ -> case localVarName a of
-                          Just aNm
-                            | isDirectValueLocal reuseContext aNm
-                            , codegenExprTypeWithValueEnums valueEnums currentMod false aTy == "crate::UnknownType" ->
-                                "(" <> aNm <> ")." <> getMethod <> "((" <> idxExprCodeWith (Set.insert aNm alive) <> ") as usize)"
-                          _ ->
-                            let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
-                                aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
-                            in "(" <> aStr <> ")." <> getMethod <> "((" <> idxCode <> ") as usize)"
+                        _ -> case emitCtorFieldArrayBorrow ctx a (\arrRef -> "(" <> arrRef <> ")." <> getMethod <> "(__arr_idx)") of
+                          Just borrowed -> "({ let __arr_idx = (" <> idxExprCodeWith (Set.union alive (freeVariables a)) <> ") as usize; " <> borrowed <> " })"
+                          Nothing -> case localVarName a of
+                            Just aNm
+                              | isDirectValueLocal reuseContext aNm
+                              , codegenExprTypeWithValueEnums valueEnums currentMod false aTy == "crate::UnknownType" ->
+                                  "(" <> aNm <> ")." <> getMethod <> "((" <> idxExprCodeWith (Set.insert aNm alive) <> ") as usize)"
+                            _ ->
+                              let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
+                                  aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
+                              in "(" <> aStr <> ")." <> getMethod <> "((" <> idxCode <> ") as usize)"
       OpNumberNum OpAdd -> "(" <> aStrNum unit <> " + " <> bStrNum unit <> ")"
       OpNumberNum OpSubtract -> "(" <> aStrNum unit <> " - " <> bStrNum unit <> ")"
       OpNumberNum OpMultiply -> "(" <> aStrNum unit <> " * " <> bStrNum unit <> ")"

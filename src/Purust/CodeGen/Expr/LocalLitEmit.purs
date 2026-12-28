@@ -27,6 +27,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), fieldKindExprType, fieldKindStoreExpr, isFlatArrayRecord, isInlineCopyRecord, lookupRecordFieldKind, lookupRecordRefFieldKind, matchesTargetRecordStruct, refFieldStoreFromValue, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
+import Purust.CodeGen.Expr.ArrayBorrow (emitCtorFieldArrayBorrow)
 import Purust.CodeGen.Expr.EffectClosureEmit (emitEffectClosure) as EffectClosureEmit
 import Purust.CodeGen.Ir.Simplify (collectPropBases, mkDeadRecPlan, setupDeadRec)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
@@ -39,7 +40,7 @@ import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
 import Purust.Utf16 (rustCharLiteral, rustStrLiteral)
 
 emitAccessorIndexArm :: ExprCtx -> NeutralExpr -> Int -> String
-emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } base index =
+emitAccessorIndexArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } base index =
   let baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
       idxStr = show index
       getMethod = case unwrapType baseTy of
@@ -95,14 +96,16 @@ emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
           , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
               let refE = borrowValueLocalExpr reuseContext bNm
               in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(" <> idxStr <> ") } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> getMethod <> "(" <> idxStr <> ") } })"
-        _ -> case localVarName base of
-          Just bNm
-            | isDirectValueLocal reuseContext bNm
-            , codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType" ->
-                "(" <> bNm <> ")." <> getMethod <> "(" <> idxStr <> ")"
-          _ ->
-            let baseCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars base)) false base
-            in "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any baseTy baseCode <> ")." <> getMethod <> "(" <> idxStr <> ")"
+        _ -> case emitCtorFieldArrayBorrow ctx base (\arrRef -> "(" <> arrRef <> ")." <> getMethod <> "(" <> idxStr <> ")") of
+          Just borrowed -> borrowed
+          Nothing -> case localVarName base of
+            Just bNm
+              | isDirectValueLocal reuseContext bNm
+              , codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType" ->
+                  "(" <> bNm <> ")." <> getMethod <> "(" <> idxStr <> ")"
+            _ ->
+              let baseCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars base)) false base
+              in "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any baseTy baseCode <> ")." <> getMethod <> "(" <> idxStr <> ")"
   in case viewSliceOf mbLoop base of
     Just view | index >= 0 ->
       if view.int32 then "(" <> view.arg <> "[" <> idxStr <> "] as i64)"

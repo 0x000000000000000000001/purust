@@ -9,7 +9,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(.
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, fieldKindUnwrapFromValue, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr, refFieldTakeBoxExpr)
 import Purust.DataLayout (isValueEnum)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.Array as Array
@@ -27,7 +27,10 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, matchUnboxedV
 import Purust.CodeGen.Expr.RecordHelperInline (inlineLocalRecordHelperProp)
 import Purust.CodeGen.List.Analysis (matchStackListHeadAccess)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarField)
+import Purust.CodeGen.Expr.ArrayBorrow (emitCtorFieldArrayBorrow)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.CodeGen.Expr.LetBorrow (matchArrayIndexRead)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 
@@ -335,7 +338,28 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                                _ -> emitBorrowedValueBase (depth + 1) innerBase wrapRef
                                            _ -> Nothing
                                    _ -> Nothing
-                      _ -> Nothing
+                      _ -> case matchArrayIndexRead currentMod target of
+                        Just { arrE, idxE } ->
+                          let idxCode = case stripCodegenWrappers idxE of
+                                NeutralExpr (Lit (LitInt n)) | n >= 0 -> show n
+                                _ ->
+                                  let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.union alive (freeVariables arrE)) false idxE
+                                  in boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+                              dStr = show depth
+                              idxVar = "__ai_i_" <> dStr
+                              elVar = "__ai_el_" <> dStr
+                              ownVar = "__ai_own_" <> dStr
+                              wrapArrRef arrRef =
+                                "{ if let std::option::Option::Some(" <> elVar <> ") = (" <> arrRef <> ").array_get_ref(" <> idxVar <> ") { " <> useRef elVar <> " } else { let " <> ownVar <> " = purust_core::cold_call(|| (" <> arrRef <> ").array_get(" <> idxVar <> ")); " <> useRef ("&" <> ownVar) <> " } }"
+                          in case localVarName arrE of
+                            Just arrNm | isDirectValueLocal reuseContext arrNm && operandType arrE == "crate::UnknownType" ->
+                              case Map.lookup arrNm reuseContext.boxedArraySliceVars of
+                                Just slVar -> Just (useRef ("&" <> slVar <> "[(" <> idxCode <> ") as usize]"))
+                                Nothing ->
+                                  let arrRef = borrowValueLocalExpr reuseContext arrNm
+                                  in Just ("{ let " <> idxVar <> ": usize = (" <> idxCode <> ") as usize; " <> wrapArrRef arrRef <> " }")
+                            _ -> map (\b -> "{ let " <> idxVar <> ": usize = (" <> idxCode <> ") as usize; " <> b <> " }") (emitCtorFieldArrayBorrow ctx arrE wrapArrRef)
+                        Nothing -> Nothing
                 borrowedCtorFieldBase = if not nativeFields && not reuseContext.devMode && operandType base == "crate::UnknownType" then
                     emitBorrowedValueBase 0 base emitDirectFieldRead
                   else Nothing

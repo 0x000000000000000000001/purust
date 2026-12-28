@@ -255,9 +255,13 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                      bindAcc <> sliceBindEl <>
                      "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
                 else
-                  "        for __fl_el in __fl_arr.array_iter() {\n" <>
+                  "        if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                  "            for __fl_el_r in __fl_slice.iter() {\n                let __fl_el = __fl_el_r.clone();\n" <>
                   bindAcc <> boxedBindEl <>
-                  "            __fl_acc = " <> stepBodyExpr <> ";\n        }"
+                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        } else {\n" <>
+                  "            for __fl_el in __fl_arr.array_iter() {\n" <>
+                  bindAcc <> boxedBindEl <>
+                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
           mkIntIter stepBodyExpr =
             if isRight then
               "        for &__fl_el in __fl_ints.iter().rev() {\n" <>
@@ -457,10 +461,12 @@ emitFoldFallback fc mkIntIter =
               "        }"
             else
               "        if __fl_arr.array_len() > 0 {\n" <> hoistDecls <>
-              "            for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <>
-              "                if " <> predCode <> " { __fl_found = std::option::Option::Some(" <> payCode <> "); break; }\n" <>
-              "            }\n" <>
-              "        }"
+              "            if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+              "                for __fl_el_r in __fl_slice.iter() {\n                    let __fl_el = __fl_el_r.clone();\n" <> boxedBindEl <>
+              "                    if " <> predCode <> " { __fl_found = std::option::Option::Some(" <> payCode <> "); break; }\n                }\n" <>
+              "            } else {\n" <>
+              "                for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <>
+              "                    if " <> predCode <> " { __fl_found = std::option::Option::Some(" <> payCode <> "); break; }\n                }\n            }\n        }"
       in if unwrapType elTy == Int then
            let iterExpr = if isRight then "__fl_ints.iter().rev()" else "__fl_ints.iter()"
            in "{\n    let mut __fl_found: std::option::Option<" <> optRustTy <> "> = std::option::Option::None;\n    let __fl_arr = " <> arrCode <> ";\n" <>

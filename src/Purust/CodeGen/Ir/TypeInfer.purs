@@ -200,8 +200,11 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
     NeutralExpr (Var q@(Qualified _ (Ident name))), [ _, _ ]
       | (getTyPrefix currentMod q <> sanitizeIdent name) == "Data_Array_rangeImpl" -> Array Int
     NeutralExpr (Var q@(Qualified _ (Ident name))), [ xs, _ ]
-      | (getTyPrefix currentMod q <> sanitizeIdent name) == "Data_Array_unsafeIndexImpl"
-      , unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound xs) == Array Int -> Int
+      | (getTyPrefix currentMod q <> sanitizeIdent name) == "Data_Array_unsafeIndexImpl" ->
+          case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound xs) of
+            Array Int -> Int
+            Array elTy | isPreservableUnknownElem elTy -> elTy
+            _ -> Any
     NeutralExpr (Var q@(Qualified _ (Ident name))), [ _, _, xs, _ ]
       | (getTyPrefix currentMod q <> sanitizeIdent name) == "Data_Array_indexImpl"
       , Array elemTy <- unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound xs)
@@ -323,9 +326,14 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
     case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound xs) of
       Array Int -> Int
       Array Number -> Number
+      Array elTy | isPreservableUnknownElem elTy -> elTy
       _ -> Any
   Accessor base (GetIndex _) ->
-    if unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound base) == Array Int then Int else Any
+    case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound base) of
+      Array Int -> Int
+      Array Number -> Number
+      Array elTy | isPreservableUnknownElem elTy -> elTy
+      _ -> Any
   PrimOp (Op1 op _) -> case op of
     OpBooleanNot -> Boolean
     OpIntBitNot -> Int
@@ -362,6 +370,12 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
       else Record (Row (map (\(Prop k v) -> Tuple k (inferTypeExpr currentMod aritiesMap globalClassFields bound v)) props) Nothing)
     _ -> Any
   _ -> Any
+
+isPreservableUnknownElem :: ExprType -> Boolean
+isPreservableUnknownElem t = case unwrapType t of
+  Record (Row _ Nothing) -> true
+  Array _ -> true
+  _ -> false
 
 dedupArgs :: Array String -> Array String
 dedupArgs arr =

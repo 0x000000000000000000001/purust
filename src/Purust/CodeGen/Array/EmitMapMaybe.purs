@@ -241,10 +241,13 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                   "    } else {\n" <>
                   "        for __mm_el in __mm_arr.array_iter() {\n" <> bindElBoxed <> "            " <> stepCode <> "\n        }\n    }\n"
                 _ ->
-                  "    for __mm_el in __mm_arr.array_iter() {\n" <> bindElBoxed <> "        " <> stepCode <> "\n    }\n"
+                  "    if let std::option::Option::Some(__mm_slice) = __mm_arr.boxed_array_slice_now() {\n" <>
+                  "        for __mm_el_r in __mm_slice.iter() {\n            let __mm_el = __mm_el_r.clone();\n" <> bindElBoxed <> "            " <> stepCode <> "\n        }\n" <>
+                  "    } else {\n" <>
+                  "        for __mm_el in __mm_arr.array_iter() {\n" <> bindElBoxed <> "            " <> stepCode <> "\n        }\n    }\n"
               loopCore =
                 if unwrapType elTy == Int || unwrapType elTy == Any then
-                  "    match purust_core::IntItemsRef::from(&__mm_arr) {\n        purust_core::IntItemsRef::Ints32(__mm_ints) => {\n            for &__mm_el32 in __mm_ints.iter() {\n                let __mm_el: i64 = __mm_el32 as i64;\n" <> bindElInt <> "                " <> stepCode <> "\n            }\n        }\n        purust_core::IntItemsRef::Ints(__mm_ints) => {\n            for &__mm_el in __mm_ints.iter() {\n" <> bindElInt <> "                " <> stepCode <> "\n            }\n        }\n        _ => {\n            for __mm_el in __mm_arr.array_iter() {\n" <> bindElBoxed <> "                " <> stepCode <> "\n            }\n        }\n    }\n"
+                  "    match purust_core::IntItemsRef::from(&__mm_arr) {\n        purust_core::IntItemsRef::Ints32(__mm_ints) => {\n            for &__mm_el32 in __mm_ints.iter() {\n                let __mm_el: i64 = __mm_el32 as i64;\n" <> bindElInt <> "                " <> stepCode <> "\n            }\n        }\n        purust_core::IntItemsRef::Ints(__mm_ints) => {\n            for &__mm_el in __mm_ints.iter() {\n" <> bindElInt <> "                " <> stepCode <> "\n            }\n        }\n        _ => {\n        " <> boxedLoopCode <> "        }\n    }\n"
                 else boxedLoopCode
               code = case mbConstChars of
                 Just cs | unwrapType elTy == Char || unwrapType elTy == Any ->
