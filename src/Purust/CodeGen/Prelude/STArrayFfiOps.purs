@@ -435,6 +435,18 @@ stArrayFfiOpsSource =
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn try_reserve(&mut self, additional: usize) -> std::result::Result<(), std::collections::TryReserveError> {\n" <>
+  "        if !self.ptr.is_null() {\n" <>
+  "            if let PurustSTBuf::Bytes(v) = self.buf {\n" <>
+  "                v.try_reserve(additional)?;\n" <>
+  "                self.ptr = v.as_mut_ptr();\n" <>
+  "            }\n" <>
+  "        } else if let PurustSTBuf::Int32s(v) = self.buf {\n" <>
+  "            v.try_reserve(additional)?;\n" <>
+  "        }\n" <>
+  "        std::result::Result::Ok(())\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn peek_partial(&self, i: i64) -> i64 {\n" <>
   "        let u = usize::try_from(i).expect(\"Partial STArray.peek: negative index\");\n" <>
   "        if !self.ptr.is_null() && u < self.len {\n" <>

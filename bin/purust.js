@@ -21324,6 +21324,18 @@ impl<'a> PurustSTByteGuard<'a> {
         }
     }
     #[inline(always)]
+    pub fn try_reserve(&mut self, additional: usize) -> std::result::Result<(), std::collections::TryReserveError> {
+        if !self.ptr.is_null() {
+            if let PurustSTBuf::Bytes(v) = self.buf {
+                v.try_reserve(additional)?;
+                self.ptr = v.as_mut_ptr();
+            }
+        } else if let PurustSTBuf::Int32s(v) = self.buf {
+            v.try_reserve(additional)?;
+        }
+        std::result::Result::Ok(())
+    }
+    #[inline(always)]
     pub fn peek_partial(&self, i: i64) -> i64 {
         let u = usize::try_from(i).expect("Partial STArray.peek: negative index");
         if !self.ptr.is_null() && u < self.len {
@@ -21523,6 +21535,7 @@ impl<'a> PurustSTByteGuard<'a> {
     #[inline(always)] pub fn as_bytes_mut_slice(&mut self) -> std::option::Option<&mut [u8]> { std::option::Option::None }
     #[inline(always)] pub fn len(&self) -> usize { 0 }
     #[inline(always)] pub fn reserve(&mut self, _n: usize) {}
+    #[inline(always)] pub fn try_reserve(&mut self, _n: usize) -> std::result::Result<(), std::collections::TryReserveError> { std::result::Result::Ok(()) }
     #[inline(always)] pub fn peek(&self, _i: i64) -> std::option::Option<i64> { std::option::Option::None }
     #[inline(always)] pub fn peek_partial(&self, _i: i64) -> i64 { unreachable!() }
     #[inline(always)] pub fn poke(&mut self, _i: i64, _v: i64) -> bool { false }
@@ -21555,6 +21568,7 @@ impl<'a> PurustSTByteGuard<'a> {
     #[inline(always)] pub fn as_bytes_mut_slice(&mut self) -> std::option::Option<&mut [u8]> { std::option::Option::None }
     #[inline(always)] pub fn len(&self) -> usize { 0 }
     #[inline(always)] pub fn reserve(&mut self, _n: usize) {}
+    #[inline(always)] pub fn try_reserve(&mut self, _n: usize) -> std::result::Result<(), std::collections::TryReserveError> { std::result::Result::Ok(()) }
     #[inline(always)] pub fn peek(&self, _i: i64) -> std::option::Option<i64> { std::option::Option::None }
     #[inline(always)] pub fn peek_partial(&self, _i: i64) -> i64 { unreachable!() }
     #[inline(always)] pub fn poke(&mut self, _i: i64, _v: i64) -> bool { false }
