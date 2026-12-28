@@ -413,7 +413,11 @@ jobs:
           node tools/ci/select-artifact.mjs --prefix js-host --dir "$RUNNER_TEMP/js-host"
           (cd "$RUNNER_TEMP/js-host" && shasum -a 256 -c SHA256SUMS)
           cp "$RUNNER_TEMP/js-host/bin/purust.js" bin/purust.js
-          ./node_modules/.bin/spago fetch
+          shim="$RUNNER_TEMP/purs-shim"
+          mkdir -p "$shim"
+          printf '#!/bin/sh\necho 0.15.17\n' > "$shim/purs"
+          chmod +x "$shim/purs"
+          PATH="$shim:$PATH" ./node_modules/.bin/spago fetch
 
       - name: Run Miri (perceus_ptr, generated core runtime, and purust-* library FFI)
         run: PURUST_JS=1 CARGO_BUILD_JOBS=2 node tests/miri.mjs --require-libs

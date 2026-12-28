@@ -264,19 +264,26 @@ fn stack_tid_bits() -> u32 {
         // TPIDRRO_EL0 holds macOS's per-thread TSD base pointer: 1-cycle register
         // read, invariant across arbitrary stack depth (never false-triggers cross-
         // thread sticky promotion when a deep recursion crosses a 16 MiB boundary).
+        // Fibonacci-hash above the 16 KiB page offset so power-of-two thread strides
+        // cannot alias onto the same 5-bit tag.
         let tp: usize;
         unsafe {
             core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
         }
-        (((tp >> 14) as u32) << 20) & TID_MASK
+        let tag = ((tp >> 14).wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) >> 59) as u32;
+        (tag << 20) & TID_MASK
     }
     #[cfg(all(not(miri), target_arch = "aarch64", target_os = "linux"))]
     {
+        // TPIDR_EL0 holds glibc/musl's per-thread TCB pointer (top of thread stack).
+        // Fibonacci-hash above the 4 KiB page offset so power-of-two stack sizes
+        // (such as 16 MiB) never collide modulo 32 * 4 KiB = 128 KiB.
         let tp: usize;
         unsafe {
             core::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
         }
-        (((tp >> 12) as u32) << 20) & TID_MASK
+        let tag = ((tp >> 12).wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) >> 59) as u32;
+        (tag << 20) & TID_MASK
     }
     #[cfg(all(not(miri), not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))))]
     {
@@ -2414,10 +2421,13 @@ mod tests {
                 let _keep = p.clone(); // transition to SHARED_BIT with owner TID
                 check_deep(depth, expected, &p);
                 assert!(!p.is_immortal(), "single-thread ptr must stay non-immortal");
+                expected
             }).unwrap());
         }
+        let mut seen = std::collections::HashSet::new();
         for h in handles {
-            h.join().unwrap();
+            seen.insert(h.join().unwrap());
         }
+        assert!(seen.len() >= 2, "distinct worker threads must produce distinct stack_tid_bits tags");
     }
 }
