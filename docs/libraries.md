@@ -31,7 +31,7 @@ Clone the needed `purust-*` repositories beside your project and point `workspac
 ## Available `purust-*` ports
 
 <!-- purust:libraries-catalog:start -->
-Pinned revisions for `v1.3.1` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.3.1/bootstrap-sources.json) (57 ports):
+Pinned revisions for `v1.4.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.4.0/bootstrap-sources.json) (57 ports):
 
 <details>
 <summary>Copy-pasteable <code>workspace.extraPackages</code> snippet (all 57 ports)</summary>
@@ -55,7 +55,7 @@ workspace:
       ref: 8cedc77cb785e18338b8d1c5c7ba8a874dbe8b6e
     arrays:
       git: https://github.com/0x000000000000000000001/purust-arrays.git
-      ref: 35b28e197a3791f6bb5c2ddc8dca4bbc03ff1d44
+      ref: d45489a4869e28e6825d415b56caef7f4731b266
     assert:
       git: https://github.com/0x000000000000000000001/purust-assert.git
       ref: 95eeb4f515dcfb42d4794068c196bf499cd1195f
@@ -127,10 +127,10 @@ workspace:
       ref: 578e7c0d204feb0b90a34b7607cb05bfb49f8e79
     node-fs:
       git: https://github.com/0x000000000000000000001/purust-node-fs.git
-      ref: 8a735733a62bbfc61cc3d479c0ec8cf15773c59c
+      ref: 965e53b193801d5a3ca0050580833858b4bfa5f0
     node-http:
       git: https://github.com/0x000000000000000000001/purust-node-http.git
-      ref: 26ea908f3db23ebd43629825a71822c997379b32
+      ref: 468df3a6d00874254e68c2da32f771b3a15cc877
     node-net:
       git: https://github.com/0x000000000000000000001/purust-node-net.git
       ref: f090b25c358f1a619bca1af0a1cc1b42bd5fed6b
@@ -222,7 +222,7 @@ workspace:
 | `argonaut-codecs` | [purust-argonaut-codecs](https://github.com/0x000000000000000000001/purust-argonaut-codecs) | `be3623c5f59c` |
 | `argonaut-core` | [purust-argonaut-core](https://github.com/0x000000000000000000001/purust-argonaut-core) | `fbe49d99e60f` |
 | `arraybuffer-types` | [purust-arraybuffer-types](https://github.com/0x000000000000000000001/purust-arraybuffer-types) | `8cedc77cb785` |
-| `arrays` | [purust-arrays](https://github.com/0x000000000000000000001/purust-arrays) | `35b28e197a37` |
+| `arrays` | [purust-arrays](https://github.com/0x000000000000000000001/purust-arrays) | `d45489a4869e` |
 | `assert` | [purust-assert](https://github.com/0x000000000000000000001/purust-assert) | `95eeb4f515dc` |
 | `avar` | [purust-avar](https://github.com/0x000000000000000000001/purust-avar) | `eabd8c7c4a17` |
 | `catenable-lists` | [purust-catenable-lists](https://github.com/0x000000000000000000001/purust-catenable-lists) | `e1ed2f2a53d9` |
@@ -246,8 +246,8 @@ workspace:
 | `node-buffer` | [purust-node-buffer](https://github.com/0x000000000000000000001/purust-node-buffer) | `4396d3edc87a` |
 | `node-child-process` | [purust-node-child-process](https://github.com/0x000000000000000000001/purust-node-child-process) | `10c3ca29bffa` |
 | `node-event-emitter` | [purust-node-event-emitter](https://github.com/0x000000000000000000001/purust-node-event-emitter) | `578e7c0d204f` |
-| `node-fs` | [purust-node-fs](https://github.com/0x000000000000000000001/purust-node-fs) | `8a735733a62b` |
-| `node-http` | [purust-node-http](https://github.com/0x000000000000000000001/purust-node-http) | `26ea908f3db2` |
+| `node-fs` | [purust-node-fs](https://github.com/0x000000000000000000001/purust-node-fs) | `965e53b19380` |
+| `node-http` | [purust-node-http](https://github.com/0x000000000000000000001/purust-node-http) | `468df3a6d008` |
 | `node-net` | [purust-node-net](https://github.com/0x000000000000000000001/purust-node-net) | `f090b25c358f` |
 | `node-os` | [purust-node-os](https://github.com/0x000000000000000000001/purust-node-os) | `c67424285a22` |
 | `node-path` | [purust-node-path](https://github.com/0x000000000000000000001/purust-node-path) | `bbf101cb719f` |

@@ -374,7 +374,6 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.MapIntrinsics.AvlOps`<br>`src/Purust/MapIntrinsics/AvlOps.purs` | Emit | Emits AVL union, intersection, difference, filter, and array-to-map/set runtime helpers. |
 | `Purust.MapIntrinsics.AvlVecOps`<br>`src/Purust/MapIntrinsics/AvlVecOps.purs` | Emit | Emits AVL sorted-vector merge, fold, and array-conversion runtime helpers. |
 | `Purust.MapIntrinsics.CowMaps`<br>`src/Purust/MapIntrinsics/CowMaps.purs` | Emit | Emits persistent copy-on-write dense Int window and B-tree map data structures. |
-| `Purust.MapIntrinsics.StrBTree`<br>`src/Purust/MapIntrinsics/StrBTree.purs` | Emit | Emits persistent copy-on-write prefix-keyed B-tree storage (`__PurustStrBTree`) for large string-keyed maps. |
 | `Purust.MapIntrinsics.CowMapOps`<br>`src/Purust/MapIntrinsics/CowMapOps.purs` | Emit | Emits fast Int, (Int, Int), and polymorphic Map dispatch helpers with AVL interop. |
 | `Purust.MapIntrinsics.CowMapMinMax`<br>`src/Purust/MapIntrinsics/CowMapMinMax.purs` | Emit | Emits `findMin`, `findMax`, and delete-min/max helpers for persistent CoW maps. |
 | `Purust.MapIntrinsics.CowMapStrOps`<br>`src/Purust/MapIntrinsics/CowMapStrOps.purs` | Emit | Emits specialized string-keyed CoW map lookup, insert, update, and fold helpers with borrowed `&str` probes. |
@@ -386,6 +385,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.MapIntrinsics.LinearStringMaps`<br>`src/Purust/MapIntrinsics/LinearStringMaps.purs` | Emit | Emits open-addressed inline-key linear string map/set helpers for loop lowering. |
 | `Purust.MapIntrinsics.RoStrHashMap`<br>`src/Purust/MapIntrinsics/RoStrHashMap.purs` | Emit | Emits the adaptive read-only string hash map (`__PurustRoStrHashMap`) for loop-invariant lookups. |
 | `Purust.MapIntrinsics.ScopedMaps`<br>`src/Purust/MapIntrinsics/ScopedMaps.purs` | Emit | Emits stack-trailed scoped map environment runtime types (`__PurustScopedStrScalarEnv`, `__PurustScopedStrEnv`, `__PurustScopedIntScalarEnv`, `__PurustScopedIntEnv`). |
+| `Purust.MapIntrinsics.StrBTree`<br>`src/Purust/MapIntrinsics/StrBTree.purs` | Emit | Emits the compact inline CoW prefix-keyed string B-tree (`StrBTree`) backing persistent `Map String a` operations. |
 | `Purust.ModuleValues`<br>`src/Purust/ModuleValues.purs` | Runtime | Identifies eligible zero-arity module values and emits thread-local memoization cells. |
 | `Purust.NativeArrays`<br>`src/Purust/NativeArrays.purs` | Runtime | Embedded Rust runtime helpers for native `Array` operations. |
 | `Purust.RecordFields`<br>`src/Purust/RecordFields.purs` | Runtime | Embedded `RecordFields` and `SharedRecord` runtime backing dynamic records and `Foreign.Object`. |

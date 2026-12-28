@@ -48,7 +48,7 @@
     },
     "arrays": {
       "url": "https://github.com/0x000000000000000000001/purust-arrays.git",
-      "rev": "35b28e197a3791f6bb5c2ddc8dca4bbc03ff1d44"
+      "rev": "d45489a4869e28e6825d415b56caef7f4731b266"
     },
     "assert": {
       "url": "https://github.com/0x000000000000000000001/purust-assert.git",

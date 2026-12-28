@@ -6,6 +6,94 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-27
+
+### Added
+
+- **Compact inline CoW prefix-keyed string B-tree (`StrBTree` for `Map String a`)**:
+  - Added a persistent copy-on-write string B-tree representation (`Purust.MapIntrinsics.StrBTree`)
+    with inline keys/values/children (zero per-node `Vec` heap allocations), 8-byte
+    big-endian prefix scans, ordered `lookupGE`/`lookupGT`/`lookupLE`/`lookupLT`,
+    `update`, `alter`, `filterWithKey`, `union`, `intersection`, and `difference`
+    intrinsics preserving exact PureScript `Ord String` semantics across `Rc` and
+    `--threaded` `Arc` modes.
+- **Miri soundness, strict-provenance, and leak verification in CI (`npm run test:miri`)**:
+  - Added `tests/miri.mjs` and wired the `miri` job into `.github/workflows/ci.yml`
+    to run 12 Miri suites (`perceus_ptr` local/threaded, unmodified generated core
+    runtime `Rc`/`Arc`, and real `purust-*` library FFI `Rc`/`Arc`) under both
+    Stacked Borrows and Tree Borrows with `-Zmiri-strict-provenance`, leak, and
+    data-race checks.
+- **Cross-module acyclic typeclass monomorphization (`Purust.Opt.Monomorphization`, `Purust.Cache.Driver`)**:
+  - Extended typeclass specialization across acyclic module boundaries with
+    sound incremental cache invalidation in `Purust.Cache.Driver`, eliminating
+    polymorphic dictionary dispatch on hot traversals and deferred combinators.
+
+### Changed
+
+- **Generalized `Map.alter`, `ST`/`STFnN` inference, staged closures, and typed record fields**:
+  - Added inline overlapping trailing-`u64`/`u32`/`u16` big-endian comparisons in
+    `cmp_str_fast` (`PursStringTraits`) for short SSO and shared strings.
+  - Generalized `Map.alter` 1-argument lambda lowering (`EmitAlterOps`, `AvlAlter`
+    generic `A` + `M: ?Sized` `#[inline]`) to pass `Option<Value>` directly without
+    `Func1::Shared` or `&dyn Fn` overhead.
+  - Added 2-argument `ST r t` unwrapping (`unwrapEffectResultTy`) and
+    `STFnN`/`EffectFnN` return-type inference (`TypeInfer`), unlocking unboxed
+    `i64` `STRef` scalarization inside `ST.while` / `ST.for` loops and deferred
+    `ST` loop lowering (`AppSpecial`).
+  - Added `EffectBind` associativity and pure-bind flattening (`Effects`) while
+    preserving discarded scalar bindings and forwarded `UnboxedMaybe` locals.
+  - Fixed `stageCoreFnFuncType` (`ModuleMetadata`) and `stageNeutralFuncType`
+    (`ExprUtils`) so `ExprCase`/`Branch` expressions with non-trivial scrutinees
+    or arm staging `Let` bindings preserve call-by-value staging instead of
+    over-eta-expanding.
+  - Added `FieldBoxedArray` typed record field layout specialization with full
+    `--threaded` and `PurustFreeze` support, and extended flat-map `foldl` /
+    `foldlWithIndex` lowering (`FlatMapAnalysis`, `EmitStreams`) to cover
+    `FlatStr*` and `FlatTuple*` maps with both inline lambdas and pattern-matching
+    or named callbacks.
+  - Preserved `FromFoldableMapValuesArray` (`HashMap` build fusion) priority over
+    generic `MapValuesToArray` for `Array.fromFoldable` on inline `Map` folds,
+    while retaining zero-clone borrowed reads for non-fold maps.
+
+### Fixed
+
+- **Strict-provenance, Stacked Borrows, and concurrency soundness fixes**:
+  - Fixed `FuncNRepr` (`CompactFuncN`) and `PursStringRepr` union provenance,
+    `perceus_ptr` `Release`/`Acquire` slab drop ordering, and all 17 overlapping
+    `std::ptr::copy` sites in `StrBTree`, `CowMaps`, and `LetOptBranch` to derive
+    source and destination from a single `as_mut_ptr()`.
+- **Codegen and workspace correctness fixes**:
+  - Filtered synthetic `Record.Unsafe` class dependencies in `Workspace` to
+    reachable modules so unreachable modules never emit dangling Cargo crate
+    dependencies.
+  - Hoisted `.borrow_class_shared::<T>().as_ref()` to the outermost expression in
+    `AppBorrowArgs` (`emitChainRoot`) to eliminate `E0716` temporary-dropped errors
+    on nested ADT constructor borrows.
+  - Updated `scanPurustCoreUsageRaw` (`Threading.{js,rs,go}`) to mark
+    `::try_unique_mut_in_value(` record updates (excluding read-only move-out
+    accessors) as mutated so mutated closed records stay off the phase arena.
+  - Fixed `DecoderSchemas` to construct `Value::Array` / `Value::IntArray` with
+    `PerceusPtr::new`, and fixed `FnBody` (`tryPartialEta`, `emitGeneralEta`) to
+    unbox returns when generating `__unboxed` companions.
+  - Fixed `ShowRecord` type inference (`E0282`) on unboxed record fields and
+    `AutoGpuZip` `IntItemsRef::Numbers` type matching (`E0308`).
+  - Fixed `LetUnboxed` (`tryEmitBorrowedRefOrAdtLet`) to borrow `UnboxedMaybeRef`
+    ADT payloads via `borrowedAdtVars` (`&InnerAdt` via `unwrap_class`) instead
+    of misclassifying them as `&Value` in `borrowedRefValVars` (`E0599`), and
+    guarded `EmitTailRecStep` `mbBorrowedRefJust` on `crate::UnknownType`.
+- **`impl Drop for Value` compatibility and `Stream.pipe` slow-sender coverage (`purust-arrays`, `purust-node-fs`, `purust-node-http`)**:
+  - Updated `purust-arrays` (`Data_Array_ST_unsafeFreeze_now`) and `purust-node-fs`
+    (`wants_string`) to avoid `E0509` moves out of `Value` when `Value`
+    implements `Drop`.
+  - Added a 2 MiB rate-limited slow-sender `Stream.pipe` HTTP POST regression
+    test in `purust-node-http`.
+
+### Dependencies
+
+- Pinned updated revisions in `bootstrap-sources.json`:
+  `purust-arrays` (`d45489a4869e`), `purust-node-fs` (`965e53b19380`), and
+  `purust-node-http` (`468df3a6d008`).
+
 ## [1.3.1] - 2026-12-27
 
 ### Fixed

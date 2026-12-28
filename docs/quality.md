@@ -1,10 +1,32 @@
 # Quality record
 
-Dated qualification snapshot for `purust` (`1.3.1`).
+Dated qualification snapshot for `purust` (`1.4.0`).
 
 > [!NOTE]
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
+
+## 2026-12-28: v1.4.0 Release Qualification (`StrBTree` CoW String Maps, Miri CI Soundness, Cross-Module Typeclass Monomorphization, `ST`/`Map.alter`/Staged Closure Generalizations)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchains**: stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`) + nightly Miri (`miri 0.1.0 (969b803cbe 2026-08-09)`, Stacked Borrows, Tree Borrows, `-Zmiri-strict-provenance`, leak and data-race checks)
+- **Node.js**: `v24.8.0` (V8)
+
+### Key empirical measurements and regression suites verified for `v1.4.0`
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Self-hosted Rust fixed point | `PURUST_SEED_BIN=/nonexistent tools/build-native.sh --self-host` (668 modules) | **Pass** (**850 / 850** byte-identical `.rs` and `Cargo.toml` files; `202 MB` binary, `43.0 s` Stage 2 emit) |
+| Full Miri soundness suite (`perceus_ptr`, generated core `Rc`/`Arc`, real `purust-*` FFI `Rc`/`Arc`) | `npm run test:miri -- --require-libs` (Stacked Borrows + Tree Borrows + `-Zmiri-strict-provenance` + leak + data-race checks) | **Pass** (**12 / 12** suites, 0 UB, 0 provenance violations, 0 leaks, 0 data races; wired into `.github/workflows/ci.yml`) |
+| `perceus_ptr` pointer runtime | `npm run test:runtime` (local + `--features threaded`) | **Pass** (13/13 local + 22/22 threaded) |
+| Codegen, FFI & multi-type optimization suites | `npm run test:codegen` (incl. `str-btree-map`, `staged-map-alter-st-and-cross-mono`, `floated-fusion-and-unboxed` `UnboxedMaybeRef` ADT borrow) | **Pass** (**326 / 326** in Rc + Arc) |
+| TAST end-to-end suite | `npm run test:tast` | **Pass** (**47 / 47** in Rc + Arc) |
+| CLI, daemon, native smoke & host identity | `npm run test:cli && npm run test:daemon && npm run test:native && npm run check:identity` | **Pass** (6/6 CLI, 7/7 daemon, 152 modules / 312 identical files native smoke, 7/7 JS vs native byte-for-byte identity + warm mtime preserved) |
+| Upstream passing fixtures (embedded `mu`) | `npm run test:passing -- --dev --jobs 2` | **Pass** (**309 / 309** passed, 0 failed, 59 skipped) |
+| Sibling `purust-*` library ecosystem | `npm run test:libraries` (incl. `purust-node-fs` `Drop` borrow fix and `purust-node-http` slow-sender `Stream.pipe` 2 MiB POST test) | **Pass** (**57 / 57** library suites passed, 0 failed) |
+| Packaging, CI tools, embed, launcher, install & Nix flake | `npm run check && npm run test:package && npm run test:ci-tools && npm run test:embed && npm run test:launcher && npm run test:install` + `nix flake show --all-systems --no-update-lock-file` | **Pass** (354 modules, CodeGen hub=729 lines, 46 docs, 30 packaged files, 27/27 CI tools, 1/1 embed, 4/4 launcher, 3/3 install, 3 Nix platforms) |
+| `polypurs` CI benchmark & runtime guardrail | `npm run check:bench-guard -- --skip-dev-run` (`AppWip`, 150 cases) | **Pass** (305 modules, `2011 ms` cold compile, `12079.4 KiB` emitted Rust, **150 / 150** exact oracles, `5.85 ms` runtime, `G(purust/C -O3) = 1.5391x`) |
+| `DagCompact` 10-graph interleaved A/B/C (`v1.2.0` vs `v1.3.0` vs `v1.4.0`, `vertices` mode, median of 3, exact digest parity) | `mem compact` across all 10 graphs + `mem round1` + `foldc tree2 1M` (with post-fold checks) | **-20.1% to -50.2%** fold time vs `v1.2.0` and **-20.6% to -49.5%** vs `v1.3.0` on all 10 `compact` graphs (`tree2 1M` `1.487 s -> 0.944 s` `-36.5%`, `dense32` `1.374 s -> 0.693 s` `-49.5%`, `chain 1M` `1.272 s -> 1.010 s` `-20.6%`); `round1` `-12.7%` to `-15.5%`; full `foldc tree2 1M` with post-fold checks `10.068 s -> 7.234 s` (**-28.1%** vs `v1.3.0`, **-22.4%** vs `v1.2.0`) |
 
 ## 2026-12-27: Miri Soundness Integration & Post-`v1.3.1` Compilation Qualification
 
