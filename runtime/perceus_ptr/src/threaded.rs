@@ -245,7 +245,7 @@ const OVERFLOW_GUARD_BIT: u32 = 0x0008_0000;
 const TID_MASK: u32 = 0x01F0_0000;
 const HITS_SHIFT: u32 = 25;
 const HITS_MASK: u32 = 0x3E00_0000;
-const CROSS_STICKY_HITS: u32 = 2;
+const CROSS_STICKY_HITS: u32 = 1;
 
 static PROCESS_STICKY: AtomicBool = AtomicBool::new(false);
 
@@ -270,8 +270,7 @@ fn stack_tid_bits() -> u32 {
         unsafe {
             core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
         }
-        let tag = ((tp >> 14).wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) >> 59) as u32;
-        (tag << 20) & TID_MASK
+        (((tp >> 14) as u32).wrapping_mul(0x9E37_79B1_u32) >> 7) & TID_MASK
     }
     #[cfg(all(not(miri), target_arch = "aarch64", target_os = "linux"))]
     {
