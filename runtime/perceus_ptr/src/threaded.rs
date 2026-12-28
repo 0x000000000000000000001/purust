@@ -285,11 +285,30 @@ fn stack_tid_bits() -> u32 {
         let tag = ((tp >> 12).wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) >> 59) as u32;
         (tag << 20) & TID_MASK
     }
-    #[cfg(all(not(miri), not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))))]
+    #[cfg(all(not(miri), target_arch = "x86_64", target_os = "linux"))]
     {
-        let anchor = 0u8;
-        let sp = (&anchor as *const u8).addr();
-        ((sp >> 6) as u32) & TID_MASK
+        // fs:[0] holds the ELF TLS Thread Pointer (TCB self-pointer on glibc and musl):
+        // 1-cycle segment load, invariant across arbitrary stack depth.
+        // Fibonacci-hash above the 4 KiB page offset so power-of-two stack strides
+        // (such as 16 MiB) never collide onto the same 5-bit tag.
+        let tp: usize;
+        unsafe {
+            core::arch::asm!("mov {}, qword ptr fs:[0]", out(reg) tp, options(readonly, nostack, preserves_flags));
+        }
+        let tag = ((tp >> 12).wrapping_mul(0x9E37_79B9_7F4A_7C15_usize) >> 59) as u32;
+        (tag << 20) & TID_MASK
+    }
+    #[cfg(all(
+        not(miri),
+        not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))),
+        not(all(target_arch = "x86_64", target_os = "linux")),
+    ))]
+    {
+        static NEXT_FALLBACK_TID: AtomicU32 = AtomicU32::new(1);
+        thread_local! {
+            static FALLBACK_TID: u32 = ((NEXT_FALLBACK_TID.fetch_add(1, Ordering::Relaxed) & 0x1F) << 20) & TID_MASK;
+        }
+        FALLBACK_TID.try_with(|t| *t).unwrap_or(0)
     }
 }
 
