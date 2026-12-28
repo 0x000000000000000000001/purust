@@ -336,13 +336,30 @@ mod Purs_Data_Array_ST {
         Boxed(perceus_ptr::PerceusPtr<Vec<crate::UnknownType>>),
     }
     impl PurustSTBuf {
-        pub fn as_slice_int32s(&self) -> Option<&[i32]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Int32s(v) => Some(v.as_slice()), _ => None } }
+        pub fn as_slice_bytes(&self) -> Option<&[u8]> { None }
+        pub fn as_slice_int32s(&self) -> Option<&[i32]> { match self { Self::Empty => Some(&[][..]), Self::Int32s(v) => Some(v.as_slice()), _ => None } }
         pub fn ensure_slice_int32s(&mut self) -> Option<&[i32]> { self.as_slice_int32s() }
-        pub fn as_slice_numbers(&self) -> Option<&[f64]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Numbers(v) => Some(v.as_slice()), _ => None } }
-        pub fn as_slice_boxed(&self) -> Option<&[crate::UnknownType]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Boxed(v) => Some(v.as_slice()), _ => None } }
-        pub fn ensure_mut_int32s(&mut self) -> Option<&mut Vec<i32>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Int32s(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { PurustSTBuf::Int32s(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
-        pub fn ensure_mut_numbers(&mut self) -> Option<&mut Vec<f64>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Numbers(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { PurustSTBuf::Numbers(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
-        pub fn ensure_mut_boxed(&mut self) -> Option<&mut Vec<crate::UnknownType>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Boxed(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { PurustSTBuf::Boxed(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
+        pub fn as_slice_numbers(&self) -> Option<&[f64]> { match self { Self::Empty => Some(&[][..]), Self::Numbers(v) => Some(v.as_slice()), _ => None } }
+        pub fn as_slice_boxed(&self) -> Option<&[crate::UnknownType]> { match self { Self::Empty => Some(&[][..]), Self::Boxed(v) => Some(v.as_slice()), _ => None } }
+        pub fn try_mut_bytes(&mut self) -> Option<&mut Vec<u8>> { None }
+        pub fn try_mut_int32s_or_empty(&mut self) -> Option<&mut Vec<i32>> { self.ensure_mut_int32s() }
+        pub fn try_byte_guard(&mut self) -> Option<PurustSTByteGuard<'_>> { None }
+        pub fn ensure_mut_int32s(&mut self) -> Option<&mut Vec<i32>> { if matches!(self, Self::Empty) { *self = Self::Int32s(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { Self::Int32s(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
+        pub fn ensure_mut_numbers(&mut self) -> Option<&mut Vec<f64>> { if matches!(self, Self::Empty) { *self = Self::Numbers(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { Self::Numbers(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
+        pub fn ensure_mut_boxed(&mut self) -> Option<&mut Vec<crate::UnknownType>> { if matches!(self, Self::Empty) { *self = Self::Boxed(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { Self::Boxed(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
+    }
+    #[allow(dead_code)]
+    pub struct PurustSTByteGuard<'a> { _buf: &'a mut PurustSTBuf }
+    impl<'a> PurustSTByteGuard<'a> {
+        pub fn as_bytes_mut_slice(&mut self) -> Option<&mut [u8]> { None }
+        pub fn len(&self) -> usize { 0 }
+        pub fn reserve(&mut self, _n: usize) {}
+        pub fn peek(&self, _i: i64) -> Option<i64> { None }
+        pub fn peek_partial(&self, _i: i64) -> i64 { unreachable!() }
+        pub fn poke(&mut self, _i: i64, _v: i64) -> bool { false }
+        pub fn poke_partial(&mut self, _i: i64, _v: i64) { unreachable!() }
+        pub fn push(&mut self, _v: i64) -> usize { unreachable!() }
+        pub fn pop(&mut self) -> Option<i64> { None }
     }
     pub struct StCell(pub Mutex<PurustSTBuf>);
     impl StCell {
@@ -384,7 +401,8 @@ mod Purs_Data_Map_Internal {
         Node(i64, i64, crate::UnknownType, crate::UnknownType, ${rc}<Map>, ${rc}<Map>),
         IntWin(Box<__PurustDenseIntWin>),
         IntTree(__PurustCowBTree<i64>),
-        PairTree(__PurustPairMap),
+        PairTree(Box<__PurustPairMap>),
+        StrTree(__PurustStrBTree),
         FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>),
         FlatStr7(Vec<(u64, crate::UnknownType)>),
         FlatStr7Int(Vec<(u64, i64)>),

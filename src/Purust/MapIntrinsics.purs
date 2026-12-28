@@ -35,6 +35,7 @@ import Purust.MapIntrinsics.AvlMutate (avlMutateLines)
 import Purust.MapIntrinsics.AvlAlter (avlAlterLines)
 import Purust.MapIntrinsics.DenseIntWin (denseIntWinLines)
 import Purust.MapIntrinsics.CowMaps (cowMapLines, mapFreezeLines)
+import Purust.MapIntrinsics.StrBTree (strBTreeLines)
 import Purust.MapIntrinsics.PairIntFlat (pairIntFlatLines)
 import Purust.MapIntrinsics.CowMapOps (cowMapOpsLines)
 import Purust.MapIntrinsics.CowMapMinMax (cowMapMinMaxLines)
@@ -63,6 +64,8 @@ data MapCall
   | MapDelete { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
   | MapPop { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
   | MapAlter { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, alterFn :: NeutralExpr, key :: NeutralExpr, map :: NeutralExpr }
+  | MapUpdate { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, updateFn :: NeutralExpr, key :: NeutralExpr, map :: NeutralExpr }
+  | MapLookupOrd { dir :: Int, ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
   | MapUnion { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, left :: NeutralExpr, right :: NeutralExpr }
   | MapUnionWith { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, combine :: NeutralExpr, left :: NeutralExpr, right :: NeutralExpr }
   | MapUnsafeUnionWith { cmpFn :: NeutralExpr, keyKind :: Maybe KeyOrd, combine :: NeutralExpr, left :: NeutralExpr, right :: NeutralExpr }
@@ -354,7 +357,6 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
         isFoldableArray e = isVarIn currentMod "Data.Foldable" "foldableArray" e
         isFoldableList e = isVarIn currentMod "Data.List.Types" "foldableList" e
         isFoldableSet e = isVarIn currentMod "Data.Set" "foldableSet" e
-        isFoldableMap e = isVarIn currentMod "Data.Map.Internal" "foldableMap" e
         isUnfoldableArray e = isVarIn currentMod "Data.Unfoldable" "unfoldableArray" e
         isStepUnfoldr e = isVarIn currentMod "Data.Map.Internal" "stepUnfoldr" e
           || isVarIn currentMod "Data.Map.Internal" "stepUnfoldrUnordered" e
@@ -433,6 +435,16 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
               Just (MapPop { ord, keyKind: ordK ord, key, map: mp })
             "Data_Map_Internal", "alter", [ ord, alterFn, key, mp ] ->
               Just (MapAlter { ord, keyKind: ordK ord, alterFn, key, map: mp })
+            "Data_Map_Internal", "update", [ ord, updateFn, key, mp ] ->
+              Just (MapUpdate { ord, keyKind: ordK ord, updateFn, key, map: mp })
+            "Data_Map_Internal", "lookupGE", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 0, ord, keyKind: ordK ord, key, map: mp })
+            "Data_Map_Internal", "lookupGT", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 1, ord, keyKind: ordK ord, key, map: mp })
+            "Data_Map_Internal", "lookupLE", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 2, ord, keyKind: ordK ord, key, map: mp })
+            "Data_Map_Internal", "lookupLT", [ ord, key, mp ] ->
+              Just (MapLookupOrd { dir: 3, ord, keyKind: ordK ord, key, map: mp })
             "Data_Map_Internal", "union", [ ord, left, right ] ->
               Just (MapUnion { ord, keyKind: ordK ord, left, right })
             "Data_Map_Internal", "unionWith", [ ord, combine, left, right ] ->
@@ -465,8 +477,6 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
               Just (SetToArray { map: mp })
             "Data_Array", "fromFoldable", [ foldDict, mp ] | isFoldableSet foldDict ->
               Just (SetToArray { map: mp })
-            "Data_Array", "fromFoldable", [ foldDict, mp ] | isFoldableMap foldDict ->
-              Just (MapValuesToArray { map: mp })
             "Data_Array", "fromFoldable", [ foldDict, lst ]
               | isFoldableList foldDict
               , Just mp <- extractMapUnary "values" lst ->
@@ -517,6 +527,24 @@ overrideMapBinding rawName params = case rawName, params of
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); crate::__purust_map_pop_by(&__cmp, &" <> pK <> ", " <> pM <> ") }"
   "alter", [ pOrd, pF, pK, pM ] -> Just $
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); let __f = " <> pF <> "; crate::__purust_map_alter_by(&__cmp, &|__a| __f(__a), " <> pK <> ", " <> pM <> ") }"
+  "update", [ pOrd, pF, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); let __f = " <> pF <> "; crate::__purust_map_update_by(&__cmp, &|__v| __f(__v), &" <> pK <> ", " <> pM <> ") }"
+  "lookupGE", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(0, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "lookupGT", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(1, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "lookupLE", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(2, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "lookupLT", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); match crate::__purust_map_lookup_ord_by(3, &__cmp, &" <> pK <> ", " <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() } }"
+  "findMin", [ pM ] -> Just $
+    "match crate::__purust_map_find_min_kv(" <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() }"
+  "findMax", [ pM ] -> Just $
+    "match crate::__purust_map_find_max_kv(" <> pM <> ".as_ref()) { std::option::Option::Some((__k, __v)) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(purust_core::Record_key_value::into_value(purust_core::Record_key_value { key: std::option::Option::Some(__k), value: std::option::Option::Some(__v.into_owned()), ..Default::default() }))), std::option::Option::None => crate::__purust_maybe_nothing() }"
+  "mapMaybeWithKey", [ _pOrd, pF ] -> Just $
+    "{ let __f = " <> pF <> "; purust_core::Func1::Shared(std::rc::Rc::new(move |__m: std::rc::Rc<crate::Map>| -> std::rc::Rc<crate::Map> { crate::__purust_map_map_maybe_with_key_by(&|__k: &crate::UnknownType, __v: &crate::UnknownType| __f(__k.clone(), __v.clone()), __m.as_ref()) })) }"
+  "mapMaybeWithKey", [ _pOrd, pF, pM ] -> Just $
+    "{ let __f = " <> pF <> "; crate::__purust_map_map_maybe_with_key_by(&|__k: &crate::UnknownType, __v: &crate::UnknownType| __f(__k.clone(), __v.clone()), " <> pM <> ".as_ref()) }"
   "union", [ pOrd, pL, pR ] -> Just $
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); crate::__purust_map_union_by(&__cmp, false, " <> pL <> ", " <> pR <> ") }"
   "unionWith", [ pOrd, pF, pL, pR ] -> Just $
@@ -555,6 +583,8 @@ overrideMapValueBinding :: Map.Map String (Array (Tuple String ExprType)) -> Str
 overrideMapValueBinding globalClassFields rawName = case rawName of
   "functorMap" | Map.member "Data_Functor_Functor" globalClassFields -> Just $
     "std::rc::Rc::new(Purs_Data_Functor::Functor { map: purust_core::Func2::Static(|mut _a0: purust_core::Func1<crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType| -> crate::UnknownType { purust_core::Value::box_shared(crate::__purust_map_map_values((_a1).into_class_shared::<crate::Map>(), |__v| (_a0).invoke(__v))) } as fn(purust_core::Func1<crate::UnknownType, crate::UnknownType>, crate::UnknownType) -> crate::UnknownType) })"
+  "functorWithIndexMap" | Map.member "Data_FunctorWithIndex_FunctorWithIndex" globalClassFields && Map.member "Data_Functor_Functor" globalClassFields -> Just $
+    "std::rc::Rc::new(Purs_Data_FunctorWithIndex::FunctorWithIndex { Functor0: purust_core::Func1::Static(|_a0: crate::UnknownType| -> std::rc::Rc<Purs_Data_Functor::Functor> { crate::Data_Map_Internal_functorMap() } as fn(crate::UnknownType) -> std::rc::Rc<Purs_Data_Functor::Functor>), mapWithIndex: purust_core::Func2::Static(|mut _a0: purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType| -> crate::UnknownType { purust_core::Value::box_shared(crate::__purust_map_map_with_key((_a1).into_class_shared::<crate::Map>(), |__k, __v| (_a0).invoke(__k, __v))) } as fn(purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType) -> crate::UnknownType) })"
   "foldableMap" | Map.member "Data_Foldable_Foldable" globalClassFields && Map.member "Data_Monoid_Monoid" globalClassFields -> Just $
     "std::rc::Rc::new(Purs_Data_Foldable::Foldable { foldr: purust_core::Func3::Static(|mut _a0: purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType, mut _a2: crate::UnknownType| -> crate::UnknownType { crate::__purust_map_foldr_entries((_a2).unwrap_class::<crate::Map>(), _a1, |_, __v, __acc| (_a0).invoke(__v.clone(), __acc)) } as fn(purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType, crate::UnknownType) -> crate::UnknownType), foldl: purust_core::Func3::Static(|mut _a0: purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType, mut _a2: crate::UnknownType| -> crate::UnknownType { crate::__purust_map_fold_entries((_a2).unwrap_class::<crate::Map>(), _a1, |__acc, _, __v| (_a0).invoke(__acc, __v.clone())) } as fn(purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType, crate::UnknownType) -> crate::UnknownType), foldMap: purust_core::Func3::Static(|mut _a0: std::rc::Rc<Purs_Data_Monoid::Monoid>, mut _a1: purust_core::Func1<crate::UnknownType, crate::UnknownType>, mut _a2: crate::UnknownType| -> crate::UnknownType { let __sg = ((_a0).Semigroup0).invoke(purust_core::Value::Unit); crate::__purust_map_foldr_entries((_a2).unwrap_class::<crate::Map>(), (_a0).mempty.clone(), |_, __v, __acc| (__sg.append).invoke((_a1).invoke(__v.clone()), __acc)) } as fn(std::rc::Rc<Purs_Data_Monoid::Monoid>, purust_core::Func1<crate::UnknownType, crate::UnknownType>, crate::UnknownType) -> crate::UnknownType) })"
   "foldableWithIndexMap" | Map.member "Data_FoldableWithIndex_FoldableWithIndex" globalClassFields && Map.member "Data_Foldable_Foldable" globalClassFields && Map.member "Data_Monoid_Monoid" globalClassFields -> Just $
@@ -572,4 +602,4 @@ overrideMapUncurriedBinding rawName params = case rawName, params of
   _, _ -> Nothing
 
 emitMapRuntimeHelpers :: String
-emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> avlMutateLines <> avlAlterLines <> linearMapLines <> avlOpsLines <> avlVecOpsLines <> flatMapLines <> linearStringMapLines <> roStrHashMapLines <> scopedMapLines <> mapFreezeLines)
+emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> strBTreeLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> avlMutateLines <> avlAlterLines <> linearMapLines <> avlOpsLines <> avlVecOpsLines <> flatMapLines <> linearStringMapLines <> roStrHashMapLines <> scopedMapLines <> mapFreezeLines)

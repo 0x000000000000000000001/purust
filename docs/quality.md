@@ -1,12 +1,84 @@
 # Quality record
 
-Dated qualification snapshot for `purust` (`1.2.0`).
+Dated qualification snapshot for `purust` (`1.4.0`).
 
 > [!NOTE]
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
 
-## 2026-12-25: v1.2.0 Release Qualification (O(n^2) Fixes, `mu` Typechecker Parity, `rustls`, HTTP/1.1, IPC, POSIX Signals)
+## 2026-12-28: v1.4.0 Release Qualification (`StrBTree` CoW String Maps, Miri CI Soundness, Cross-Module Typeclass Monomorphization, `ST`/`Map.alter`/Staged Closure Generalizations)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchains**: stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`) + nightly Miri (`miri 0.1.0 (969b803cbe 2026-08-09)`, Stacked Borrows, Tree Borrows, `-Zmiri-strict-provenance`, leak and data-race checks)
+- **Node.js**: `v24.8.0` (V8)
+
+### Key empirical measurements and regression suites verified for `v1.4.0`
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Self-hosted Rust fixed point | `PURUST_SEED_BIN=/nonexistent tools/build-native.sh --self-host` (668 modules) | **Pass** (**850 / 850** byte-identical `.rs` and `Cargo.toml` files; `202 MB` binary, `43.0 s` Stage 2 emit) |
+| Full Miri soundness suite (`perceus_ptr`, generated core `Rc`/`Arc`, real `purust-*` FFI `Rc`/`Arc`) | `npm run test:miri -- --require-libs` (Stacked Borrows + Tree Borrows + `-Zmiri-strict-provenance` + leak + data-race checks) | **Pass** (**12 / 12** suites, 0 UB, 0 provenance violations, 0 leaks, 0 data races; wired into `.github/workflows/ci.yml`) |
+| `perceus_ptr` pointer runtime | `npm run test:runtime` (local + `--features threaded`) | **Pass** (13/13 local + 22/22 threaded) |
+| Codegen, FFI & multi-type optimization suites | `npm run test:codegen` (incl. `str-btree-map`, `staged-map-alter-st-and-cross-mono`, `floated-fusion-and-unboxed` `UnboxedMaybeRef` ADT borrow) | **Pass** (**326 / 326** in Rc + Arc) |
+| TAST end-to-end suite | `npm run test:tast` | **Pass** (**47 / 47** in Rc + Arc) |
+| CLI, daemon, native smoke & host identity | `npm run test:cli && npm run test:daemon && npm run test:native && npm run check:identity` | **Pass** (6/6 CLI, 7/7 daemon, 152 modules / 312 identical files native smoke, 7/7 JS vs native byte-for-byte identity + warm mtime preserved) |
+| Upstream passing fixtures (embedded `mu`) | `npm run test:passing -- --dev --jobs 2` | **Pass** (**309 / 309** passed, 0 failed, 59 skipped) |
+| Sibling `purust-*` library ecosystem | `npm run test:libraries` (incl. `purust-node-fs` `Drop` borrow fix and `purust-node-http` slow-sender `Stream.pipe` 2 MiB POST test) | **Pass** (**57 / 57** library suites passed, 0 failed) |
+| Packaging, CI tools, embed, launcher, install & Nix flake | `npm run check && npm run test:package && npm run test:ci-tools && npm run test:embed && npm run test:launcher && npm run test:install` + `nix flake show --all-systems --no-update-lock-file` | **Pass** (354 modules, CodeGen hub=729 lines, 46 docs, 30 packaged files, 27/27 CI tools, 1/1 embed, 4/4 launcher, 3/3 install, 3 Nix platforms) |
+| `polypurs` CI benchmark & runtime guardrail | `npm run check:bench-guard -- --skip-dev-run` (`AppWip`, 150 cases) | **Pass** (305 modules, `2011 ms` cold compile, `12079.4 KiB` emitted Rust, **150 / 150** exact oracles, `5.85 ms` runtime, `G(purust/C -O3) = 1.5391x`) |
+| `DagCompact` 10-graph interleaved A/B/C (`v1.2.0` vs `v1.3.0` vs `v1.4.0`, `vertices` mode, median of 3, exact digest parity) | `mem compact` across all 10 graphs + `mem round1` + `foldc tree2 1M` (with post-fold checks) | **-20.1% to -50.2%** fold time vs `v1.2.0` and **-20.6% to -49.5%** vs `v1.3.0` on all 10 `compact` graphs (`tree2 1M` `1.487 s -> 0.944 s` `-36.5%`, `dense32` `1.374 s -> 0.693 s` `-49.5%`, `chain 1M` `1.272 s -> 1.010 s` `-20.6%`); `round1` `-12.7%` to `-15.5%`; full `foldc tree2 1M` with post-fold checks `10.068 s -> 7.234 s` (**-28.1%** vs `v1.3.0`, **-22.4%** vs `v1.2.0`) |
+
+## 2026-12-27: Miri Soundness Integration & Post-`v1.3.1` Compilation Qualification
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchains**: stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`) + nightly Miri (`miri 0.1.0`, Stacked Borrows, Tree Borrows, `-Zmiri-strict-provenance`, leak and data-race checks)
+- **Node.js**: `v24.8.0` (V8)
+
+### Miri soundness & regression verification
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Full Miri soundness suite (`perceus_ptr` local/threaded + unmodified generated core `Rc`/`Arc` + real `purust-*` FFI `Rc`/`Arc`) | `npm run test:miri -- --require-libs` (Stacked Borrows + Tree Borrows + `-Zmiri-strict-provenance` + leak + data-race checks) | **Pass** (**12 / 12** suites, 0 UB, 0 provenance violations, 0 leaks, 0 data races; wired into `.github/workflows/ci.yml`) |
+| Soundness & codegen fixes uncovered during Miri qualification | `FuncNRepr` union provenance (`CompactFuncN`), `PursStringRepr` union strict provenance, `perceus_ptr` `Release`/`Acquire` slab drop ordering, `ShowRecord` `E0282`, `AutoGpuZip` `IntItemsRef::Numbers` `E0308` | **Fixed & covered** (`tests/miri.mjs`, `tests/codegen/show-record-unboxed-fields.mjs`, `tests/codegen/auto-gpu-zip.mjs`) |
+| `polypurs` CI benchmark & runtime guardrail | `npm run check:bench-guard -- --skip-dev-run` (`AppWip`, 150 cases) | **Pass** (305 modules, `1721 ms` cold compile, **150 / 150** exact oracles, `5.58 ms` runtime, `G(purust/C -O3) = 1.49x`) |
+| `polypurs` `Frontend` (`mu` Rust host, 5 scenarios) | `2026-12-27-frontend-mu-v130.json` (3 rounds, calm host) | `2.23 s ->` **`1.87 s`** (`0.03x /purs`); `b8x` cold `1.64 s ->` **`1.33 s`** |
+| `polypurs` `Focus on b8x` (2,711 modules, cold + 3 incremental edits) | `2026-12-27-purust-focus-b8x.json` (1 warmup + 3 rounds) | `mu` `1.98 s ->` **`1.66 s`** (`0.034x /JS`); `purust` Release `158.66 s ->` **`138.99 s`** (`2.88x /JS`, `-19.67 s`, 3 inc `44.39 s` = `1.99x /JS`); `purust --dev` `28.68 s ->` **`26.90 s`** (`0.56x /JS`, 3 inc `5.93 s`); `purust --dev --daemon` `27.51 s ->` **`26.63 s`** (`0.55x /JS`, warm no-op `7.50 ms`) |
+
+## 2026-12-27: v1.3.1 Patch Qualification (`mu` Scoped Type Vars & `TransitiveDctorExportError`, `Stream.pipe` FIFO Streaming Fix)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc` stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+
+### Key empirical fixes and regression suites verified for `v1.3.1`
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Embedded `mu` scoped type variables (`ST.run` / higher-rank shadowing) & `TransitiveDctorExportError` | `mu/scripts/test.sh` (Section 21: 27 parity tests vs `purs 0.15`) + 16 external typecheck probes | **70 / 70 Pass** (`mu` suite), **16 / 16 Pass** (100% parity with `purs 0.15`, 0 false rejections) |
+| `Stream.pipe` FIFO flowing drain & HTTP EOF queue ordering | `purust-node-streams/bin/test` (5 suites incl. `testPipeNoDuplicate`, `testPauseResumeOrder`) + `purust-node-http/bin/test` (incl. 2 MiB `testLargePipeEchoPost`) + 38x 5 MiB / 20 MiB random binary POST stress test across HTTP TCP, Unix socket, and `rustls` TLS | **Pass** (**38 / 38** byte-exact SHA-256 matches, 0/38 corruptions) |
+| `purust` CLI, package, runtime, codegen, docs & Nix flake | `npm run check && npm run test:package && npm run test:embed && npm run test:launcher && npm run test:install && npm run test:ci-tools && npm run test:codegen` + `nix flake show --all-systems --no-update-lock-file` | **Pass** |
+
+## 2026-12-26: v1.3.0 Release Qualification (`--lib` Mode, Lock-Free `FuncN`, `__TEXT` Compaction, `STCell`, `TaskArena`, Parametric `AdtMonomorph`)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc` stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+
+### Key empirical measurements and regression suites verified for `v1.3.0`
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Self-hosted Rust fixed point | `tools/build-native.sh --self-host` (658 modules) | **Pass** (**829 / 829** byte-identical `.rs` and `Cargo.toml` files; `210 MB` binary, `25.1 s` Stage 2 emit) |
+| `perceus_ptr` runtime (`STCell`, `PhaseArena::task_scope`, `is_unique_raw_u32`) | `npm run test:runtime` (local + `--features threaded`) | **Pass** (13/13 local + 20/20 threaded) |
+| Codegen, FFI & multi-type optimization suites | `npm run test:codegen` (incl. `starray-stcell-and-private-workers`, `text-compaction-and-record-descriptors`, `lockfree-func-and-borrowed-closures`, `vague4-task-arena-and-adt-monomorph`) | **Pass** (**322 / 322** in Rc + Arc) |
+| CLI, `--lib`, `--locked`, daemon & host identity | `npm run test:cli && npm run test:daemon && npm run test:native && npm run check:identity` | **Pass** (6/6 CLI, 7/7 daemon, 312/312 native smoke files, 7/7 JS vs native identity) |
+| Upstream passing fixtures (embedded `mu`) | `npm run test:passing` | **Pass** (**309 / 309** passed, 0 failed) |
+| Sibling `purust-*` library ecosystem | `npm run test:libraries` + `fetch-bootstrap.mjs --verify-libs ..` | **Pass** (**57 / 57** library suites passed, 57/57 pinned SHAs matched) |
+| `polypurs` 148 Stable in-process runtime parity | 3-pass calm-host A/B vs `v1.2.0` + `ArrayIndexing` | **Pass** (`5.232 ms` vs `5.282 ms` baseline = **`0.9905x`**, 0 regressions; `ArrayIndexing` `0.0435 ns/access`) |
+| Native compiler binary compaction & throughput (`mu`) | `mu-purust/bin/mu` (2,705-module cold compile, 3 runs) | `__TEXT` `29.84 MB -> 19.73 MB` (**-33.9%**), real `2.14 s -> 1.33 s` (**1.61x**), user `16.62 s -> 8.97 s` (**1.85x**), cycles **-48.4%**, RSS **-6.9%** |
+| Conventions, docs, sync & charts | `npm run check` | **Pass** (344/344 modules <= 800 lines, CodeGen hub=724 lines, 46 docs, 7 SVGs) |
+
+## 2026-12-26: v1.2.0 Release Qualification (O(n^2) Fixes, `mu` Typechecker Parity, Persistent Daemon, `rustls`, HTTP/1.1, IPC, POSIX Signals)
 
 - **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
 - **Rust toolchain**: `rustc` stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`)
@@ -25,7 +97,8 @@ Dated qualification snapshot for `purust` (`1.2.0`).
 | `rustls` HTTPS + HTTP/1.1 streaming & keep-alive | `purust-node-http/bin/test` (256 KB `Content-Length`, chunked, keep-alive, zero OpenSSL) | **Pass** (0 `native-tls` / OpenSSL links) |
 | Unix domain (IPC) sockets | `purust-node-net/bin/test` (`listenIpc`/`connectIpc`/`addressIpc`) | **Pass** |
 | POSIX OS signals (`sigaction` + self-pipe) | `purust-node-process/bin/test` (live `SIGUSR1` + `SIGTERM` interception) | **Pass** |
-| Conventions, docs, sync & charts | `npm run check` | **Pass** (339/339 modules <= 800 lines, CodeGen hub=744 lines, 46 docs, 7 SVGs) |
+| Persistent build daemon (`--daemon`, `PhaseArena::enter_process`) | `node --test tests/daemon.mjs` | **Pass** |
+| Conventions, docs, sync & charts | `npm run check` | **Pass** (340/340 modules <= 800 lines, CodeGen hub=744 lines, 46 docs, 7 SVGs) |
 
 ## 2026-12-17: v1.0.0 Major Release Qualification (151/151 Stable + Self-Hosted Fixed Point + 3-Platform CI)
 

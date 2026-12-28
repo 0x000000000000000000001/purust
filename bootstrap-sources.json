@@ -6,11 +6,11 @@
   },
   "frontend": {
     "url": "https://github.com/0x000000000000000000001/mu.git",
-    "rev": "a7e0bc55a7644191fd6434ded6fbe1f43acf4736"
+    "rev": "144d274f9ca125ff8005efb1918839c08190e6b6"
   },
   "optimizer": {
     "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
-    "rev": "faaa1e9280af479b57d0136ceee701d14494d18b"
+    "rev": "318e8044d77385f3ac7a6d85972236daf11d5d0f"
   },
   "kernel": {
     "url": "https://github.com/0x000000000000000000001/purwgsl.git",
@@ -26,13 +26,13 @@
   "benchmark": {
     "polypurs": {
       "url": "https://github.com/0x000000000000000000001/polypurs.git",
-      "rev": "bc2a248286672ca66bf793249fa33f97c67bdff7"
+      "rev": "8427cba7464d66de7a8bd07bc5b2a985c573dda1"
     }
   },
   "libraries": {
     "aff": {
       "url": "https://github.com/0x000000000000000000001/purust-aff.git",
-      "rev": "d48cf6d035c9871392c820f1fea86a934f426df3"
+      "rev": "0d7b098989af24ac32ef09437746eef62d9c59eb"
     },
     "argonaut-codecs": {
       "url": "https://github.com/0x000000000000000000001/purust-argonaut-codecs.git",
@@ -48,7 +48,7 @@
     },
     "arrays": {
       "url": "https://github.com/0x000000000000000000001/purust-arrays.git",
-      "rev": "11373102c5d5fc15be72b2ef5791b7cea83a387f"
+      "rev": "d45489a4869e28e6825d415b56caef7f4731b266"
     },
     "assert": {
       "url": "https://github.com/0x000000000000000000001/purust-assert.git",
@@ -72,7 +72,7 @@
     },
     "effect": {
       "url": "https://github.com/0x000000000000000000001/purust-effect.git",
-      "rev": "812e11f6d4e28477e6f1b9df220c549a9f5b1600"
+      "rev": "b81bad29d4ed3ee3525611112e6c6f8e72935cf8"
     },
     "enums": {
       "url": "https://github.com/0x000000000000000000001/purust-enums.git",
@@ -112,11 +112,11 @@
     },
     "js-bigints": {
       "url": "https://github.com/0x000000000000000000001/purust-js-bigints.git",
-      "rev": "b645b17aa1bf5d7f6b557446f5a2ea8324cb2014"
+      "rev": "9ab601698273921ebbfb867f0b9e174e669dda85"
     },
     "js-date": {
       "url": "https://github.com/0x000000000000000000001/purust-js-date.git",
-      "rev": "d25f1dcad8acf3523eca160053d9bdd092e62b09"
+      "rev": "f35a873e43aa29052b7184328a237249b740511c"
     },
     "js-promise": {
       "url": "https://github.com/0x000000000000000000001/purust-js-promise.git",
@@ -140,15 +140,15 @@
     },
     "node-event-emitter": {
       "url": "https://github.com/0x000000000000000000001/purust-node-event-emitter.git",
-      "rev": "b760b509b8d7a5e24362e97c26c8754119eda15c"
+      "rev": "578e7c0d204feb0b90a34b7607cb05bfb49f8e79"
     },
     "node-fs": {
       "url": "https://github.com/0x000000000000000000001/purust-node-fs.git",
-      "rev": "8a735733a62bbfc61cc3d479c0ec8cf15773c59c"
+      "rev": "965e53b193801d5a3ca0050580833858b4bfa5f0"
     },
     "node-http": {
       "url": "https://github.com/0x000000000000000000001/purust-node-http.git",
-      "rev": "56250572dd37e2a4b57589db5418dec5918725d3"
+      "rev": "468df3a6d00874254e68c2da32f771b3a15cc877"
     },
     "node-net": {
       "url": "https://github.com/0x000000000000000000001/purust-node-net.git",
@@ -168,11 +168,11 @@
     },
     "node-streams": {
       "url": "https://github.com/0x000000000000000000001/purust-node-streams.git",
-      "rev": "1f740489d9cc92c44b0a6024dcf5990756625077"
+      "rev": "632a147bc60ce4a3ca3b934d7d4638b0157ce39a"
     },
     "now": {
       "url": "https://github.com/0x000000000000000000001/purust-now.git",
-      "rev": "8550d6b034a4f0dc02163ce5e5ca6508590ae639"
+      "rev": "f70fbebf87e331f0d1905664a8a001b872fcdfbc"
     },
     "nullable": {
       "url": "https://github.com/0x000000000000000000001/purust-nullable.git",
@@ -228,7 +228,7 @@
     },
     "st": {
       "url": "https://github.com/0x000000000000000000001/purust-st.git",
-      "rev": "07bb49be528bc148aed1cbe962bee6bf09531c8c"
+      "rev": "6bc08f84b76c6a1b4cd2fd4dc8adda20a76a7a8f"
     },
     "strings": {
       "url": "https://github.com/0x000000000000000000001/purust-strings.git",

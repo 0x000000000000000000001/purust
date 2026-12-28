@@ -27,7 +27,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall)
-import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (extractLetRecAbs)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr (boundNames, localIdentOf, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, inlineJoinThunk, inlineLeadingJoins, isEffectNode, isUnboxedRecordScalarTy, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
@@ -149,7 +149,7 @@ collectTopLevelIntSliceParams
   -> NeutralExpr
   -> Array { varName :: String, sliceVar :: String }
 collectTopLevelIntSliceParams valueEnums currentMod paramPairs body =
-  if not (hasAnyLetRec body || hasArrayBindLoop currentMod body) then []
+  if not (exprSizeWithin 1200 body) || not (hasAnyLetRec body || hasArrayBindLoop currentMod body) then []
   else Array.take 2 $ Array.mapMaybe (\(Tuple pRaw pTy) ->
     let pSan = sanitizeIdent pRaw
     in if pSan /= "_"
@@ -214,7 +214,7 @@ collectTopLevelBoxedSliceParams
   -> NeutralExpr
   -> Array { varName :: String, sliceVar :: String }
 collectTopLevelBoxedSliceParams valueEnums currentMod paramPairs body =
-  if not (hasAnyLetRec body || hasArrayBindLoop currentMod body) then []
+  if not (exprSizeWithin 1200 body) || not (hasAnyLetRec body || hasArrayBindLoop currentMod body) then []
   else Array.take 1 $ Array.mapMaybe (\(Tuple pRaw pTy) ->
     let pSan = sanitizeIdent pRaw
         isBoxedArr = case unwrapType pTy of

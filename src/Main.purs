@@ -34,7 +34,7 @@ import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
-import Purust.Analysis.RecordLayouts (computeTypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Build (buildModulesInScopeWithProfile)
 import Purust.CLI (usageText)
 import Purust.Cache.Driver (runCachedBuildWithWarm)
@@ -197,7 +197,8 @@ runMainWithWarm mbWarmRef opts = do
           throwError (Exception.error errMsg)
       liftEffect $ logProgress ("[purust] built executable: " <> binPath)
     Nothing ->
-      liftEffect $ logProgress ("[purust] generated Rust workspace: " <> opts.outDir)
+      liftEffect $ logProgress
+        ((if opts.libMode then "[purust] generated Rust library crate: " else "[purust] generated Rust workspace: ") <> opts.outDir)
   pure (tPsEnd - tRunStart)
 
 runUncachedBuild :: Maybe (Ref DaemonWarmState) -> CliOptions -> Boolean -> Boolean -> (String -> Effect Unit) -> Number -> Aff Unit
@@ -224,6 +225,8 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
     , mainModule
     , sourceDir
     , outDir
+    , libMode
+    , libName
     , sources
     , explicitSpago
     , spagoTest
@@ -317,13 +320,25 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
             in String.contains (Pattern sn) allFfiContent
           ) knownRecordShapes
     let classStructs = Set.fromFoldable (map (\occ -> recordStructName fieldRenameMap (String.split (Pattern ",") occ.shape)) classShapeOccurrences)
-    let renamedStructs = Set.fromFoldable $ Array.mapMaybe (\shape ->
-          let labels = String.split (Pattern ",") shape
-          in if Array.any (\l -> fromMaybe l (Map.lookup l fieldRenameMap) /= l) labels
-             then Just (recordStructName fieldRenameMap labels)
-             else Nothing
-        ) (Array.fromFoldable knownRecordShapes)
-    let typedRecordLayouts = if devMode then Map.empty else computeTypedRecordLayouts (recordStructName fieldRenameMap) (Set.union classStructs renamedStructs) allFfiContent finalModulesArr
+    let collidingStructs =
+          (Array.foldl (\acc shape ->
+            let sn = recordStructName fieldRenameMap (String.split (Pattern ",") shape)
+            in if Set.member sn acc.seen
+                 then acc { dup = Set.insert sn acc.dup }
+                 else acc { seen = Set.insert sn acc.seen }
+          ) { seen: Set.empty, dup: Set.empty } (Array.fromFoldable knownRecordShapes)).dup
+    let knownStructNames = Set.fromFoldable (map (\shape -> recordStructName fieldRenameMap (String.split (Pattern ",") shape)) (Array.fromFoldable knownRecordShapes))
+    let ffiByMod = Map.fromFoldable (map (\(Tuple k inp) -> Tuple k inp.ffiContent) inputs)
+    let earlyAutoThreadedReason =
+          if threadedFlag || singleThreadedFlag then Nothing
+          else if libMode then Just "--lib"
+          else (computeValueReachability mainModule $ map (\mod@(Module m) ->
+            let dotted = unwrap m.name
+                ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
+            in extractModuleReachabilitySummary mod ffiContent
+          ) finalModulesArr).threadedReason
+    let earlyThreaded = threadedFlag || (not singleThreadedFlag && isJust earlyAutoThreadedReason)
+    let typedRecordLayouts = if devMode then emptyTypedRecordLayouts else computeTypedRecordLayoutsWith earlyThreaded ffiByMod knownStructNames (recordStructName fieldRenameMap) (Set.union classStructs collidingStructs) allFfiContent finalModulesArr
     let opaqueForeignTypes = Set.fromFoldable $ Array.concat $ MuHost.parMap
           (\(Tuple dotted input) ->
             let modName = String.replaceAll (Pattern ".") (Replacement "_") dotted
@@ -358,6 +373,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
   let
     autoThreadedReason =
       if threadedFlag || singleThreadedFlag then Nothing
+      else if libMode then Just "--lib"
       else (computeValueReachability mainModule $ map (\mod@(Module m) ->
         let dotted = unwrap m.name
             ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
@@ -446,7 +462,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
       Nothing -> pure unit
       Just r -> Ref.modify_ (\st -> st { resolvedFfiPaths = Array.fromFoldable (Map.values ffiPaths) }) r
     emitWorkspace
-      { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
+      { outDir, devMode, threaded, libMode, libName, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
       , allShapes: finalShapes, globalArities, finalModules, allModules
       }
     PboCache.beginPurmetaBuild

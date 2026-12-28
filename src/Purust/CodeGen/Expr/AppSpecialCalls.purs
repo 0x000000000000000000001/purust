@@ -46,6 +46,7 @@ type SpecialCallEnv =
   , globalClassFields :: Map.Map String (Array (Tuple String ExprType))
   , bound :: Map.Map String ExprType
   , alive :: Set.Set String
+  , invariantTcoVars :: Set.Set String
   , appTy :: ExprType
   , fn :: NeutralExpr
   , argsArray :: Array NeutralExpr
@@ -174,7 +175,7 @@ tryEmitHoParamVarCall { renames, valueEnums, modNameStr, reuseContext, globalCla
   let m = Array.length argsArray
   in case localVarName fn >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.hoParamVars) of
     Just (Tuple nm sig) | m == Array.length sig.argTys ->
-      let isI32Ho = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
+      let isI32Ho = not sig.isBorrowedDyn && Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
           boxedArgs = Array.mapWithIndex (\i argCode ->
             let conv = boxUnbox renames valueEnums globalClassFields modNameStr (fromMaybe Any (Array.index sig.argTys i)) (argTypeAt i) argCode
             in if isI32Ho then "(" <> conv <> ") as i32" else conv
@@ -184,7 +185,7 @@ tryEmitHoParamVarCall { renames, valueEnums, modNameStr, reuseContext, globalCla
     _ -> Nothing
 
 tryEmitDirectHoTopCall :: SpecialCallEnv -> Maybe String
-tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, lookupArity } =
+tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, invariantTcoVars, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, lookupArity } =
   let m = Array.length argsArray
   in case targetUnboxed, stripCodegenWrappers fn of
     Nothing, NeutralExpr (Var (Qualified mbMod (Ident name))) ->
@@ -201,8 +202,10 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           [ reuseContext.borrowedStrVars, reuseContext.stackStrVars, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedRefValVars, reuseContext.borrowedFuncVars
           , activeInt32Vars reuseContext mbLoop, Map.keys reuseContext.linearLoopMaps, Map.keys reuseContext.stackListParams
           , Map.keys reuseContext.twoListQueues, Map.keys reuseContext.intRefVars, Map.keys reuseContext.valRefVars, Map.keys reuseContext.intSTArrVars
-          , Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.scalarizedRecExitVars
-          , Map.keys reuseContext.flatMapVars
+          , Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.boxedArraySliceVars
+          , reuseContext.sliceOnlyIntVars, Map.keys reuseContext.scalarizedRecExitVars, Map.keys reuseContext.unboxedRecStateVars
+          , Map.keys reuseContext.directRecPtrVars, Map.keys reuseContext.ownedDirectRecVars, Map.keys reuseContext.deferredDirectEffVars
+          , Map.keys reuseContext.flatMapVars, Map.keys reuseContext.localDirectFns
           ]
         tyStr t = codegenExprTypeWithValueEnums valueEnums modNameStr true t
         sigMatches s1 s2 =
@@ -213,12 +216,15 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           Just nm -> Map.member nm reuseContext.hoParamVars
           Nothing -> case stripCodegenWrappers argExpr of
             NeutralExpr (Abs _ _) -> true
-            NeutralExpr (App pFn _) -> isJust (directCallName modNameStr pFn)
+            NeutralExpr (App pFn pArgsNe)
+              | Just pNm <- directCallName modNameStr pFn
+              , Just pFnTy <- Map.lookup pNm aritiesMap
+              , NonEmptyArray.length pArgsNe < Array.length (extractAllArgTypes pFnTy) -> true
             NeutralExpr (Var _) -> true
             _ -> false
-        emitHoClosureArg depth sig argExpr argAlive fallbackBoxed =
+        emitHoClosureArg allowDyn depth sig argExpr argAlive laterArgsFree fallbackBoxed =
           let nSig = Array.length sig.argTys
-              isI32Ho = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
+              isI32Ho = not allowDyn && Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
               hoTyStr t = if isI32Ho && unwrapType t == Int then "i32" else tyStr t
               etaNames = Array.mapWithIndex (\j _ -> "__ho_a_" <> show depth <> "_" <> show j) sig.argTys
               etaDecls = String.joinWith ", " (Array.zipWith (\en et -> "mut " <> en <> ": " <> hoTyStr et) etaNames sig.argTys)
@@ -228,10 +234,14 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                   "{ let __ho_f = " <> fallbackBoxed <> "; move |" <> etaDecls <> "| -> i32 { ((__ho_f).invoke(" <> String.joinWith ", " (map (\en -> "(" <> en <> " as i64)") etaNames) <> ")) as i32 } }"
                 else
                   "{ let __ho_f = " <> fallbackBoxed <> "; move |" <> etaDecls <> "| -> " <> retTyStr <> " { (__ho_f).invoke(" <> String.joinWith ", " etaNames <> ") } }"
-          in if depth > 4 then wrapFallback
+          in if depth > 4 then { isAlreadyRef: false, code: wrapFallback }
              else case localVarName argExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.hoParamVars) of
                Just (Tuple nm vSig) | sigMatches vSig sig ->
-                 if Set.member nm argAlive then nm <> ".clone()" else nm
+                 if allowDyn then
+                   if vSig.isBorrowedDyn then { isAlreadyRef: true, code: nm }
+                   else { isAlreadyRef: true, code: "&" <> nm }
+                 else if vSig.isBorrowedDyn then { isAlreadyRef: false, code: wrapFallback }
+                 else { isAlreadyRef: false, code: if Set.member nm argAlive then nm <> ".clone()" else nm }
                _ -> case extractAbsParams nSig argExpr of
                  Just (Tuple absPs absBody)
                    | dedupAbs <- dedupArgs absPs
@@ -239,15 +249,17 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                    , Array.all (_ /= "_") dedupAbs
                    , absFvs <- Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity) && not (Array.elem v dedupAbs)) (Array.fromFoldable (expandLocalFnCaptures reuseContext.localDirectFns (freeVariables absBody)))
                    , Array.all (\v -> not (Set.member v blockedHoVars)) absFvs ->
-                       let outClones = String.joinWith "" (Array.mapMaybe (\v -> if Set.member v argAlive then Just ("let mut " <> v <> " = " <> v <> ".clone(); ") else Nothing) absFvs)
+                       let needMoveForLater = not allowDyn || Array.any (\v -> Set.member v laterArgsFree) absFvs
+                           outClones = if not needMoveForLater then "" else String.joinWith "" (Array.mapMaybe (\v -> if Set.member v argAlive then Just ("let mut " <> v <> " = " <> v <> ".clone(); ") else Nothing) absFvs)
                            inClones = String.joinWith "" (map (\v -> "let mut " <> v <> " = " <> v <> ".clone(); ") absFvs)
                            absBound = Array.foldl (\b (Tuple p t) -> Map.insert p t b) bound (Array.zip dedupAbs sig.argTys)
                            absReuse = reuseContext { hoParamVars = Array.foldl (\mp p -> Map.delete p mp) reuseContext.hoParamVars dedupAbs }
+                           closKw = if needMoveForLater then "move |" else "|"
                        in if isI32Ho && Array.all (\p -> not (Set.member p (unsafeInt32Vars modNameStr "" absBody))) dedupAbs then
                             let i32Ctx = Just { name: "", params: [], view: Nothing, tco: false, impl: Nothing, captures: [], int32Vars: Set.fromFoldable dedupAbs }
                                 i32Body = emitInt32Expr emitExpr renames valueEnums modNameStr allZeroArity absReuse i32Ctx aritiesMap globalClassFields absBound Set.empty absBody
                                 paramDecls = String.joinWith ", " (map (\p -> "mut " <> p <> ": i32") dedupAbs)
-                            in "{ " <> outClones <> "move |" <> paramDecls <> "| -> i32 { " <> inClones <> i32Body <> " } }"
+                            in { isAlreadyRef: false, code: "{ " <> outClones <> "move |" <> paramDecls <> "| -> i32 { " <> inClones <> i32Body <> " } }" }
                           else
                             let rawBody = emitExpr renames valueEnums modNameStr allZeroArity absReuse Nothing aritiesMap globalClassFields absBound Set.empty false absBody
                                 bodyTy = inferTypeExpr modNameStr aritiesMap globalClassFields absBound absBody
@@ -255,10 +267,13 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                             in if isI32Ho then
                                  let pDecls = String.joinWith ", " (Array.mapWithIndex (\j _ -> "mut __ho_i_" <> show j <> ": i32") dedupAbs)
                                      pWiden = String.joinWith "" (Array.mapWithIndex (\j p -> "let mut " <> p <> ": i64 = __ho_i_" <> show j <> " as i64; ") dedupAbs)
-                                 in "{ " <> outClones <> "move |" <> pDecls <> "| -> i32 { " <> inClones <> pWiden <> "(" <> convBody <> ") as i32 } }"
+                                 in { isAlreadyRef: false, code: "{ " <> outClones <> "move |" <> pDecls <> "| -> i32 { " <> inClones <> pWiden <> "(" <> convBody <> ") as i32 } }" }
                                else
                                  let paramDecls = String.joinWith ", " (Array.zipWith (\p t -> "mut " <> p <> ": " <> tyStr t) dedupAbs sig.argTys)
-                                 in "{ " <> outClones <> "move |" <> paramDecls <> "| -> " <> retTyStr <> " { " <> inClones <> convBody <> " } }"
+                                 in if needMoveForLater then
+                                      { isAlreadyRef: false, code: "{ " <> outClones <> closKw <> paramDecls <> "| -> " <> retTyStr <> " { " <> inClones <> convBody <> " } }" }
+                                    else
+                                      { isAlreadyRef: false, code: closKw <> paramDecls <> "| -> " <> retTyStr <> " { " <> inClones <> convBody <> " }" }
                  _ -> case stripCodegenWrappers argExpr of
                    NeutralExpr (App pFn pArgsNe)
                      | Just pNm <- directCallName modNameStr pFn
@@ -273,7 +288,8 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                      , not (Map.member pNm reuseContext.unboxedRetFns) ->
                          let pArgsFree = map (expandLocalFnCaptures reuseContext.localDirectFns <<< freeVariables) pArgs
                              mbPHo = case Map.lookup pNm reuseContext.hoSpecFns of
-                               Just pHo | Array.all (\k -> k < pLen) (Array.fromFoldable (Map.keys pHo.hoParams))
+                               Just pHo | not pHo.isBorrowedDyn
+                                        , Array.all (\k -> k < pLen) (Array.fromFoldable (Map.keys pHo.hoParams))
                                         , Array.all (\k -> case Array.index pArgs k of
                                             Just pa -> Set.isEmpty (Set.intersection (expandLocalFnCaptures reuseContext.localDirectFns (freeVariables pa)) blockedHoVars)
                                             Nothing -> false) (Array.fromFoldable (Map.keys pHo.hoParams)) -> Just pHo
@@ -281,14 +297,15 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                              evalVars = Array.mapWithIndex (\k _ -> "__ho_e_" <> show depth <> "_" <> show k) pArgs
                              evalDecls = String.joinWith "" (Array.mapWithIndex (\k pa ->
                                let subF = Array.drop (k + 1) pArgsFree
-                                   paAlive = Set.union argAlive (Array.foldl Set.union Set.empty subF)
+                                   paLater = Array.foldl Set.union Set.empty subF
+                                   paAlive = Set.union argAlive paLater
                                    expPTy = fromMaybe Any (Array.index pArgTys k)
                                    plainCode =
                                      let r = emitExpr renames valueEnums modNameStr allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound paAlive false pa
                                          t = inferTypeExpr modNameStr aritiesMap globalClassFields bound pa
                                      in boxUnbox renames valueEnums globalClassFields modNameStr expPTy t r
                                    valCode = case mbPHo >>= \pHo -> Map.lookup k pHo.hoParams of
-                                     Just pSig -> emitHoClosureArg (depth + 1) pSig pa paAlive plainCode
+                                     Just pSig -> (emitHoClosureArg false (depth + 1) pSig pa paAlive paLater plainCode).code
                                      Nothing -> plainCode
                                in "let mut __ho_e_" <> show depth <> "_" <> show k <> " = " <> valCode <> "; "
                              ) pArgs)
@@ -303,8 +320,8 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                              callExpr = calleeSym <> "(" <> String.joinWith ", " (evalVars <> etaConvArgs) <> ")"
                              convRetRaw = boxUnbox renames valueEnums globalClassFields modNameStr sig.retTy pRetTy callExpr
                              convRet = if isI32Ho then "(" <> convRetRaw <> ") as i32" else convRetRaw
-                         in "{ " <> evalDecls <> "move |" <> etaDecls <> "| -> " <> retTyStr <> " { " <> inClones <> convRet <> " } }"
-                   _ -> wrapFallback
+                         in { isAlreadyRef: false, code: "{ " <> evalDecls <> "move |" <> etaDecls <> "| -> " <> retTyStr <> " { " <> inClones <> convRet <> " } }" }
+                   _ -> { isAlreadyRef: false, code: wrapFallback }
       in case Map.lookup fullName reuseContext.hoSpecFns of
         Just hoInfo
           | not isTopTco && n > 0 && m == n
@@ -317,15 +334,51 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
               Nothing -> false) hoIdxs ->
               let fnTy = fromMaybe Any (Map.lookup (if fullName == "main" then "main" else fullName) aritiesMap)
                   expectedArgTys = extractAllArgTypes fnTy
-                  hoCallArgs = Array.mapWithIndex (\i argCode ->
-                    let bArg = boxUnbox renames valueEnums globalClassFields modNameStr (fromMaybe Any (Array.index expectedArgTys i)) (argTypeAt i) argCode
-                    in case Map.lookup i hoInfo.hoParams, Array.index argsArray i of
-                      Just sig, Just argExpr ->
-                        let aAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
-                        in emitHoClosureArg 0 sig argExpr aAlive bArg
-                      _, _ -> bArg
-                  ) argsCodeArray
-              in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__ho(" <> String.joinWith ", " hoCallArgs <> ")"))
+                  resolveArg i argCode =
+                    let expTy = fromMaybe Any (Array.index expectedArgTys i)
+                        Tuple actualTy actualCode =
+                          if argCode == "" then
+                            case Array.index argsArray i of
+                              Just aExpr ->
+                                let laterF = Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree)
+                                    aAlive = Set.union invariantTcoVars (Set.union alive laterF)
+                                    aTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound aExpr
+                                    aCode = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aAlive false aExpr
+                                in Tuple aTy aCode
+                              Nothing -> Tuple (argTypeAt i) argCode
+                          else Tuple (argTypeAt i) argCode
+                    in boxUnbox renames valueEnums globalClassFields modNameStr expTy actualTy actualCode
+              in if hoInfo.isBorrowedDyn then
+                   let argItems = Array.mapWithIndex (\i argCode ->
+                         let bArg = resolveArg i argCode
+                             bindNm = "__ho_arg_" <> show i
+                         in case Map.lookup i hoInfo.hoParams, Array.index argsArray i of
+                           Just sig, Just argExpr ->
+                             let laterF = Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree)
+                                 aAlive = Set.union invariantTcoVars (Set.union alive laterF)
+                                 res = emitHoClosureArg true 0 sig argExpr aAlive laterF bArg
+                             in if res.isAlreadyRef then
+                                  { decl: "", pass: res.code }
+                                else
+                                  { decl: "let " <> bindNm <> " = " <> res.code <> "; ", pass: "&" <> bindNm }
+                           _, _ ->
+                             { decl: "let " <> bindNm <> " = " <> bArg <> "; ", pass: bindNm }
+                       ) argsCodeArray
+                       allDecls = String.joinWith "" (map _.decl argItems)
+                       allPasses = String.joinWith ", " (map _.pass argItems)
+                       callBlock = if allDecls == "" then fullName <> "__ho(" <> allPasses <> ")" else "{ " <> allDecls <> fullName <> "__ho(" <> allPasses <> ") }"
+                   in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) callBlock)
+                 else
+                   let hoCallArgs = Array.mapWithIndex (\i argCode ->
+                         let bArg = resolveArg i argCode
+                         in case Map.lookup i hoInfo.hoParams, Array.index argsArray i of
+                           Just sig, Just argExpr ->
+                             let laterF = Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree)
+                                 aAlive = Set.union invariantTcoVars (Set.union alive laterF)
+                             in (emitHoClosureArg false 0 sig argExpr aAlive laterF bArg).code
+                           _, _ -> bArg
+                       ) argsCodeArray
+                   in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__ho(" <> String.joinWith ", " hoCallArgs <> ")"))
         _ -> Nothing
     _, _ -> Nothing
 

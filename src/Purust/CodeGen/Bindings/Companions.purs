@@ -267,6 +267,8 @@ type HoCompanionInput =
   , globalClassFields :: Map.Map String (Array (Tuple String ExprType))
   , bound :: Map.Map String ExprType
   , identName :: String
+  , isSelfRecursive :: Boolean
+  , mbLoop :: Maybe LoopContext
   , expr :: NeutralExpr
   , deduped :: Array String
   , argTypes :: Array ExprType
@@ -277,26 +279,33 @@ type HoCompanionInput =
   }
 
 buildHoCompanion :: HoCompanionInput -> String
-buildHoCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, bound, identName, expr, deduped, argTypes, paramPairs, retType, extracted, hasBorrowComp } =
-  if hasBorrowComp then ""
-  else case Map.lookup identName reuseContext.hoSpecFns of
+buildHoCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, bound, identName, isSelfRecursive, mbLoop, expr, deduped, argTypes, paramPairs, retType, extracted, hasBorrowComp } =
+  case Map.lookup identName reuseContext.hoSpecFns of
     Nothing -> ""
+    Just hoInfo | hasBorrowComp && not hoInfo.isBorrowedDyn -> ""
     Just hoInfo ->
       let tyStr t = codegenExprTypeWithValueEnums valueEnums modNameStr true t
-          isIntHoSig sig = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
-          genDecls = Array.mapMaybe (\i ->
-            map (\sig ->
-              if isIntHoSig sig then
-                "__F" <> show i <> ": Fn(" <> String.joinWith ", " (map (const "i32") sig.argTys) <> ") -> i32 + Clone + 'static"
-              else
-                "__F" <> show i <> ": Fn(" <> String.joinWith ", " (map tyStr sig.argTys) <> ") -> " <> tyStr sig.retTy <> " + Clone + 'static"
-            ) (Map.lookup i hoInfo.hoParams)
-          ) (Array.range 0 (Array.length argTypes - 1))
+          isBorrowed = hoInfo.isBorrowedDyn
+          isIntHoSig sig = not isBorrowed && Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
+          dynFnTy sig = "&dyn Fn(" <> String.joinWith ", " (map tyStr sig.argTys) <> ") -> " <> tyStr sig.retTy
+          genDecls =
+            if isBorrowed then []
+            else Array.mapMaybe (\i ->
+              map (\sig ->
+                if isIntHoSig sig then
+                  "__F" <> show i <> ": Fn(" <> String.joinWith ", " (map (const "i32") sig.argTys) <> ") -> i32 + Clone + 'static"
+                else
+                  "__F" <> show i <> ": Fn(" <> String.joinWith ", " (map tyStr sig.argTys) <> ") -> " <> tyStr sig.retTy <> " + Clone + 'static"
+              ) (Map.lookup i hoInfo.hoParams)
+            ) (Array.range 0 (Array.length argTypes - 1))
           hoPCode = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
             let p = sanitizeIdent pName
-                tS = if Map.member i hoInfo.hoParams then "__F" <> show i else tyStr ty
+                tS = case Map.lookup i hoInfo.hoParams of
+                  Just sig -> if isBorrowed then dynFnTy sig else "__F" <> show i
+                  Nothing -> tyStr ty
             in (if p == "_" then "" else "mut ") <> p <> ": " <> tS) paramPairs
           hoRetStr = tyStr retType
+          mkVarSig sig = { argTys: sig.argTys, retTy: sig.retTy, isBorrowedDyn: isBorrowed }
           hoBodyMb =
             if hoInfo.isCountedIter then
               case deduped of
@@ -310,14 +319,18 @@ buildHoCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
             else case extracted of
               Just (Tuple _ body) ->
                 let hoVarMap = Map.fromFoldable (Array.mapMaybe (\(Tuple i pNm) ->
-                      map (\sig -> Tuple (sanitizeIdent pNm) sig) (Map.lookup i hoInfo.hoParams)) (Array.mapWithIndex Tuple deduped))
+                      map (\sig -> Tuple (sanitizeIdent pNm) (mkVarSig sig)) (Map.lookup i hoInfo.hoParams)) (Array.mapWithIndex Tuple deduped))
                     hoReuse = reuseContext { hoParamVars = hoVarMap }
-                    hoRaw = emitExpr renames valueEnums modNameStr allZeroArity hoReuse Nothing mergedArities globalClassFields bound Set.empty false body
+                    hoHasTail = isBorrowed && isSelfRecursive && hasTailSelfCall modNameStr mbLoop body
+                    hoLoop = if hoHasTail then mbLoop else Nothing
+                    hoRaw = emitExpr renames valueEnums modNameStr allZeroArity hoReuse hoLoop mergedArities globalClassFields bound Set.empty false body
                     hoTy = inferTypeExpr modNameStr mergedArities globalClassFields bound body
-                in Just (boxUnbox renames valueEnums globalClassFields modNameStr retType hoTy hoRaw)
+                    hoConv = if continuesLoop modNameStr hoLoop body then hoRaw
+                             else boxUnbox renames valueEnums globalClassFields modNameStr retType hoTy hoRaw
+                in Just (if hoHasTail then tcoLoopHead identName hoConv <> "\n    break " <> hoConv <> ";\n}" else hoConv)
               Nothing ->
                 let prefixArity = leadingAbsArity expr
-                in if prefixArity > 0 && prefixArity < Array.length argTypes then
+                in if not isBorrowed && prefixArity > 0 && prefixArity < Array.length argTypes then
                   case extractAbsParams prefixArity expr of
                     Just (Tuple prefixParams body) ->
                       let prefixTypes = Array.take prefixArity argTypes
@@ -325,7 +338,7 @@ buildHoCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                           prefixBound = Map.fromFoldable (Array.filter (\(Tuple nm _) -> nm /= "_") (Array.zip prefixParams prefixTypes))
                           argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) remTypes
                           allHoNames = Array.mapWithIndex (\i nm -> Tuple i (sanitizeIdent nm)) prefixParams <> Array.mapWithIndex (\i nm -> Tuple (prefixArity + i) nm) argNames
-                          hoVarMap = Map.fromFoldable (Array.mapMaybe (\(Tuple idx nm) -> map (\sig -> Tuple nm sig) (Map.lookup idx hoInfo.hoParams)) allHoNames)
+                          hoVarMap = Map.fromFoldable (Array.mapMaybe (\(Tuple idx nm) -> map (\sig -> Tuple nm (mkVarSig sig)) (Map.lookup idx hoInfo.hoParams)) allHoNames)
                           hoReuse = reuseContext { hoParamVars = hoVarMap }
                       in case betaApplyTopLetRec modNameStr mergedArities globalClassFields prefixBound retType argNames remTypes body of
                         Just applied ->
@@ -342,6 +355,8 @@ buildHoCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                     Nothing -> Nothing
                 else Nothing
       in case hoBodyMb of
+        Just hb | isBorrowed && not (Map.isEmpty hoInfo.hoParams) ->
+          "fn " <> identName <> "__ho(" <> hoPCode <> ")" <> (if hoRetStr == "" then "" else " -> " <> hoRetStr) <> " {\n" <> hb <> "\n}\n\n"
         Just hb | not (Array.null genDecls) ->
           "#[inline(always)]\nfn " <> identName <> "__ho<" <> String.joinWith ", " genDecls <> ">(" <> hoPCode <> ")" <> (if hoRetStr == "" then "" else " -> " <> hoRetStr) <> " {\n" <> hb <> "\n}\n\n"
         _ -> ""
@@ -470,8 +485,7 @@ emitUncurriedBinding { emitExpr, threaded, renames, valueEnums, modNameStr, allZ
         wrapperBody =
           if allAnySig then dynWrapperBody
           else
-            "purust_core::Value::mk_typed_func::<" <> typedFuncTyStr <> ">(" <> dynWrapperBody <>
-            ", purust_core::Func" <> show n <> "::Static(" <> fnCompanionName <> " as fn(" <> String.joinWith ", " typedArgStrs <> ") -> " <> companionRetStr <> "))"
+            "purust_core::Value::mk_typed_func_lazy::<" <> typedFuncTyStr <> ", _>(purust_core::Func" <> show n <> "::Static(" <> fnCompanionName <> " as fn(" <> String.joinWith ", " typedArgStrs <> ") -> " <> companionRetStr <> "), |_: " <> typedFuncTyStr <> "| " <> dynWrapperBody <> ")"
       in
         companionFn <>
         "pub fn " <> identName <> "() -> " <> retCode <> " {\n" <>

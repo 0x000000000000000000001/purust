@@ -79,9 +79,184 @@ test("CLI rejects conflicting flags and invalid --rewrite-limit", () => {
       assert.notEqual(badLimit.status, 0);
       assert.match(badLimit.stderr, /\[purust\] error:.*--rewrite-limit/);
 
+      const libBin = run(launcher, ["--lib", "-o", "app"], work, host.env);
+      assert.notEqual(libBin.status, 0);
+      assert.match(libBin.stderr, /\[purust\] error:.*--lib cannot be used with/);
+
+      const libBuild = run(launcher, ["--lib", "--build"], work, host.env);
+      assert.notEqual(libBuild.status, 0);
+      assert.match(libBuild.stderr, /\[purust\] error:.*--lib cannot be used with/);
+
+      const badLibName = run(launcher, ["--lib-name", "123bad"], work, host.env);
+      assert.notEqual(badLibName.status, 0);
+      assert.match(badLibName.stderr, /\[purust\] error:.*--lib-name/);
+
       const emptyDir = run(launcher, ["--main", "Main"], work, host.env);
       assert.notEqual(emptyDir.status, 0);
       assert.match(emptyDir.stderr, /\[purust\] error:.*purust init/);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("CLI --lib emits an embeddable thread-safe Rust library crate across types without main() or mimalloc", () => {
+  const work = mkdtempSync(join(tmpdir(), "purust-cli-lib-"));
+  try {
+    const psDir = join(work, "ps");
+    const srcDir = join(psDir, "src");
+    mkdirSync(srcDir, { recursive: true });
+    writeFileSync(join(srcDir, "LibDemo.purs"), [
+      "module LibDemo where",
+      "",
+      "data Color = Red | Green | Blue",
+      "data Shape = Circle Number | Rect Number Number",
+      "newtype Tag = Tag String",
+      "",
+      "foreign import addInts :: Int -> Int -> Int",
+      "foreign import addNums :: Number -> Number -> Number",
+      "foreign import concatStr :: String -> String -> String",
+      "foreign import sumRange :: Int -> Int",
+      "",
+      "isRed :: Color -> Boolean",
+      "isRed Red = true",
+      "isRed _ = false",
+      "",
+      "shapeMetric :: Shape -> Number",
+      "shapeMetric (Circle r) = addNums r r",
+      "shapeMetric (Rect w h) = addNums w h",
+      "",
+      "unwrapTag :: Tag -> String",
+      "unwrapTag (Tag s) = s",
+      "",
+      "greet :: String -> String",
+      "greet who = concatStr \"Hello, \" who",
+      "",
+    ].join("\n"));
+    writeFileSync(join(srcDir, "LibDemo.rs"), [
+      "pub fn addInts(a: i64, b: i64) -> i64 { a.wrapping_add(b) }",
+      "pub fn addNums(a: f64, b: f64) -> f64 { a + b }",
+      "pub fn concatStr(a: &str, b: &str) -> String { format!(\"{a}{b}\") }",
+      "pub fn sumRange(n: i64) -> i64 { (0..=n).sum() }",
+      "",
+    ].join("\n"));
+
+    const primary = hosts[hosts.length - 1];
+    const libOut = join(work, "rust-lib");
+
+    // 1. Emit library crate (implies --lib via --lib-name, auto-enables --threaded)
+    const genRes = run(
+      launcher,
+      ["--sources", "src/LibDemo.purs", "--main", "LibDemo", "--lib-name", "demo_ps_lib", "--out", libOut],
+      psDir,
+      primary.env,
+    );
+    assert.equal(genRes.status, 0, genRes.stdout + genRes.stderr);
+    assert.ok(existsSync(join(libOut, "src/lib.rs")), "expected src/lib.rs");
+    assert.ok(!existsSync(join(libOut, "src/main.rs")), "src/main.rs must not exist in --lib mode");
+
+    const cargoToml = readFileSync(join(libOut, "Cargo.toml"), "utf8");
+    assert.match(cargoToml, /name = "demo_ps_lib"/);
+    assert.ok(!cargoToml.includes("mimalloc"), "library Cargo.toml must not depend on mimalloc");
+    assert.match(cargoToml, /features = \["threaded"\]/);
+
+    const libRs = readFileSync(join(libOut, "src/lib.rs"), "utf8");
+    assert.ok(!libRs.includes("#[global_allocator]"), "library src/lib.rs must not set #[global_allocator]");
+    assert.match(libRs, /pub fn purust_init\(\)/);
+    assert.match(libRs, /pub fn purust_run</);
+    assert.match(libRs, /pub fn purust_run_with_stack</);
+
+    // 2. Link and run from an external multi-threaded Rust host crate
+    const hostDir = join(work, "host");
+    mkdirSync(join(hostDir, "src"), { recursive: true });
+    writeFileSync(join(hostDir, "Cargo.toml"), [
+      "[package]",
+      "name = \"lib_host\"",
+      "version = \"0.1.0\"",
+      "edition = \"2021\"",
+      "",
+      "[dependencies]",
+      "demo_ps_lib = { path = \"../rust-lib\" }",
+      "",
+    ].join("\n"));
+    writeFileSync(join(hostDir, "src/main.rs"), [
+      "fn main() {",
+      "    demo_ps_lib::purust_init();",
+      "    demo_ps_lib::purust_init();",
+      "    assert_eq!(demo_ps_lib::LibDemo_addInts(20, 22), 42);",
+      "    assert!(demo_ps_lib::LibDemo_isRed(demo_ps_lib::Color::Red));",
+      "    assert!(!demo_ps_lib::LibDemo_isRed(demo_ps_lib::Color::Green));",
+      "    assert_eq!(demo_ps_lib::LibDemo_greet(\"Tauri\".into()).as_str(), \"Hello, Tauri\");",
+      "    assert_eq!(demo_ps_lib::LibDemo_unwrapTag(\"v1\".into()).as_str(), \"v1\");",
+      "    assert!(demo_ps_lib::LibDemo_addNums(f64::NAN, 1.0).is_nan());",
+      "    let nz = demo_ps_lib::LibDemo_addNums(-0.0, -0.0);",
+      "    assert!(nz == 0.0 && nz.is_sign_negative());",
+      "    assert!(demo_ps_lib::LibDemo_addNums(f64::INFINITY, 1.0).is_infinite());",
+      "    let handles: Vec<_> = (0..4).map(|tid| {",
+      "        std::thread::spawn(move || {",
+      "            demo_ps_lib::purust_run(|| {",
+      "                let s = demo_ps_lib::LibDemo_greet(format!(\"W{tid}\").into());",
+      "                assert_eq!(s.as_str(), format!(\"Hello, W{tid}\"));",
+      "                demo_ps_lib::LibDemo_addInts(tid, 10)",
+      "            })",
+      "        })",
+      "    }).collect();",
+      "    let out: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();",
+      "    assert_eq!(out, vec![10, 11, 12, 13]);",
+      "    let sum = demo_ps_lib::purust_run_with_stack(4 * 1024 * 1024, || demo_ps_lib::LibDemo_sumRange(100));",
+      "    assert_eq!(sum, 5050);",
+      "    println!(\"ok\");",
+      "}",
+      "",
+    ].join("\n"));
+    const hostRun = run("cargo", ["run", "--quiet", "--manifest-path", join(hostDir, "Cargo.toml")], hostDir);
+    assert.equal(hostRun.status, 0, hostRun.stdout + hostRun.stderr);
+    assert.equal(hostRun.stdout.trim(), "ok");
+
+    // 3. --lib --single-threaded honors Rc single-threaded mode (no threaded feature, no stack-thread helper)
+    const stOut = join(work, "rust-lib-st");
+    const stGen = run(
+      launcher,
+      ["--sources", "src/LibDemo.purs", "--main", "LibDemo", "--lib", "--single-threaded", "--out", stOut],
+      psDir,
+      primary.env,
+    );
+    assert.equal(stGen.status, 0, stGen.stderr);
+    const stCargo = readFileSync(join(stOut, "Cargo.toml"), "utf8");
+    assert.ok(!stCargo.includes('features = ["threaded"]'), "--single-threaded should omit threaded feature");
+    const stLibRs = readFileSync(join(stOut, "src/lib.rs"), "utf8");
+    assert.ok(!stLibRs.includes("purust_run_with_stack"), "--single-threaded should omit thread-spawning helper");
+
+    // 4. Switching the same --out from --lib to executable removes stale src/lib.rs (and vice versa)
+    const toExe = run(
+      launcher,
+      ["--sources", "src/LibDemo.purs", "--main", "LibDemo", "--out", libOut],
+      psDir,
+      primary.env,
+    );
+    assert.equal(toExe.status, 0, toExe.stderr);
+    assert.ok(existsSync(join(libOut, "src/main.rs")), "switching to exe mode must emit src/main.rs");
+    assert.ok(!existsSync(join(libOut, "src/lib.rs")), "switching to exe mode must remove stale src/lib.rs");
+
+    const backToLib = run(
+      launcher,
+      ["--sources", "src/LibDemo.purs", "--main", "LibDemo", "--lib", "--lib-name", "demo_ps_lib", "--out", libOut],
+      psDir,
+      primary.env,
+    );
+    assert.equal(backToLib.status, 0, backToLib.stderr);
+    assert.ok(existsSync(join(libOut, "src/lib.rs")), "switching back to --lib must emit src/lib.rs");
+    assert.ok(!existsSync(join(libOut, "src/main.rs")), "switching back to --lib must remove stale src/main.rs");
+
+    // 5. JS vs native parity in --lib mode
+    if (hosts.length > 1) {
+      const jsLib = join(work, "js-lib");
+      const natLib = join(work, "nat-lib");
+      const rJs = run(launcher, ["--sources", "src/LibDemo.purs", "--main", "LibDemo", "--lib", "--lib-name", "parity_lib", "--out", jsLib], psDir, hosts[0].env);
+      assert.equal(rJs.status, 0, rJs.stderr);
+      const rNat = run(launcher, ["--sources", "src/LibDemo.purs", "--main", "LibDemo", "--lib", "--lib-name", "parity_lib", "--out", natLib], psDir, hosts[1].env);
+      assert.equal(rNat.status, 0, rNat.stderr);
+      assert.deepEqual(generatedFiles(jsLib), generatedFiles(natLib), "JS and native hosts must emit identical --lib Rust crates");
     }
   } finally {
     rmSync(work, { recursive: true, force: true });

@@ -34,6 +34,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, maybe)
+import Purust.Analysis.RecordLayouts (emptyTypedRecordLayouts)
 import Purust.CodeGen.Types (ActiveArenaSpec, CountedAffineIdx(..), ReuseContext)
 import Purust.CodeGen.Loop.SliceBceAnalysis (shadowSliceBce)
 import Purust.CodeGen.TypeRepr (stripCodegenWrappers, freeVariables, localIdentOf, sanitizeIdent)
@@ -601,7 +602,7 @@ emptyReuseContext =
   , stackStrVars: Set.empty
   , packedStr7Vars: Map.empty
   , knownRecordShapes: Set.empty
-  , typedRecordLayouts: Map.empty
+  , typedRecordLayouts: emptyTypedRecordLayouts
   , strBorrowFns: Map.empty
   , ffiPborrowFns: Map.empty
   , exportedPborrowFns: Set.empty

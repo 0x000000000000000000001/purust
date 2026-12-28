@@ -19,7 +19,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), DataConstructor, DataDecl, Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Meta(..), Module(..), Prop(..), ProperName(..), Qualified(..), emptySpan)
 import PureScript.Backend.Optimizer.CoreFn.Usage (invalidateSourceUsageModule)
 import PureScript.Backend.Optimizer.FfiSupport (hashString)
-import Purust.Opt.AdtMonomorph.Collect (ExternalRefs, InstKey, MonoInfo, PolyAdtInfo, ScanState, adtKeyOf, binderNames, bindingDeclType, bindingHasNonGroundPolyAdt, emptyScan, finalReturnType, hasNonGroundPolyAdt, hasTypeVars, instKeyOf, isExcludedAdt, isGroundType, isIntrinsicStdlibModule, peelTypeApps, showTypeKey, substituteTypeVars, typeModules)
+import Purust.Opt.AdtMonomorph.Collect (ExternalRefs, InstKey, MonoInfo, PolyAdtInfo, ScanState, adtKeyOf, binderNames, bindingDeclType, bindingHasNonGroundPolyAdt, emptyScan, finalReturnType, hasNonGroundPolyAdt, hasTypeVars, instKeyOf, isExcludedAdt, isGroundType, isIntrinsicStdlibModule, peelTypeApps, rustReferencedTypeModules, showTypeKey, substituteTypeVars)
 
 monomorphizeModule
   :: Map String PolyAdtInfo
@@ -35,8 +35,50 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
     if isIntrinsicStdlibModule modName then mod
     else
       let
+        baseImportMods = Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)
+        reExportInternalMods = Set.fromFoldable $ Array.concatMap (\im -> case im of
+          "Data.Map" -> [ "Data.Map.Internal" ]
+          "Data.Set" -> [ "Data.Map.Internal" ]
+          "Data.List" -> [ "Data.List.Types" ]
+          "Data.Array.NonEmpty" -> [ "Data.Array.NonEmpty.Internal" ]
+          _ -> []
+        ) (Array.fromFoldable baseImportMods)
         allowedMods = Set.insert modName $ Set.insert "Prim" $
-          Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)
+          Set.union baseImportMods reExportInternalMods
+
+        -- Module-private polymorphic ADTs defined in `modName` that never appear
+        -- in any external module's types or value references. External polymorphic
+        -- functions (e.g. `Either.Right`, `Control.Bind.bind`, `Foldable.foldl`,
+        -- `Array.snoc`) can only pass values of these ADTs opaquely as boxed `Value`
+        -- without ever naming or unboxing their concrete Rust enum type.
+        privatePolyKeys :: Set String
+        privatePolyKeys = Set.fromFoldable $ Array.mapMaybe (\decl ->
+          let k = modName <> "." <> decl.name
+          in if Map.member k polyDecls
+                && not (Set.member k ext.typeRefs)
+                && not (Array.any (\c -> Set.member (modName <> "." <> c.name) ext.valRefs) decl.constructors)
+             then Just k
+             else Nothing
+        ) m.dataDecls
+
+        isUnsafeExternalMod :: String -> Boolean
+        isUnsafeExternalMod tm =
+          Array.elem tm
+            [ "Unsafe.Coerce"
+            , "Foreign"
+            , "Effect.Unsafe"
+            , "Effect.Ref"
+            , "Effect.Aff"
+            , "Control.Monad.ST"
+            , "Control.Monad.ST.Internal"
+            , "Data.Exists"
+            , "Data.Variant"
+            , "Data.Functor.Variant"
+            , "Control.Monad.Free"
+            , "Debug"
+            ]
+            || Array.any (\p -> String.indexOf (Pattern p) tm == Just 0)
+                 [ "Foreign.", "Effect.Aff.", "Control.Monad.ST.", "Data.Variant.", "Data.Functor.Variant.", "Debug." ]
 
         allBindings = Array.concatMap (\b -> case b of
           NonRec x -> [ x ]
@@ -108,6 +150,47 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
             markTypeEscaped body (Array.foldl (\s (Tuple _ as) -> Array.foldl (flip markTypeEscaped) s as) st cs)
           _ -> st
 
+        -- Variant of `markTypeEscaped` for safe parametric external calls:
+        -- strictly module-private polymorphic ADTs in `privatePolyKeys` are
+        -- passed opaquely as boxed `Value` across polymorphic stdlib/external
+        -- boundaries (e.g. `Either`, `Maybe`, `Array`, `Foldable.foldl`, `bind`),
+        -- so ground instantiations are recorded as candidates rather than escaped.
+        markNonPrivateEscaped :: ExprType -> ScanState -> ScanState
+        markNonPrivateEscaped ty st = case ty of
+          ADT nm fqn args ->
+            let
+              k = adtKeyOf nm fqn
+              st1 = case Map.lookup k polyDecls of
+                Just info ->
+                  if Set.member k privatePolyKeys then
+                    recordCandidate k args st
+                  else if Array.length args == Array.length info.decl.vars && Array.all isGroundType args
+                    then st { escapedInsts = Set.insert (instKeyOf k args) st.escapedInsts }
+                    else st { escapedKeys = Set.insert k st.escapedKeys }
+                Nothing -> st
+            in
+              Array.foldl (flip markNonPrivateEscaped) st1 args
+          TypeApp c args ->
+            let
+              st1 = case c of
+                ADT nm fqn _ | Map.member (adtKeyOf nm fqn) polyDecls ->
+                  st { escapedKeys = Set.insert (adtKeyOf nm fqn) st.escapedKeys }
+                _ -> st
+            in
+              Array.foldl (flip markNonPrivateEscaped) (markNonPrivateEscaped c st1) args
+          Array t -> markNonPrivateEscaped t st
+          Func args ret -> markNonPrivateEscaped ret (Array.foldl (flip markNonPrivateEscaped) st args)
+          Record row -> markNonPrivateEscaped row st
+          Row props tail ->
+            let st1 = Array.foldl (\s (Tuple _ t) -> markNonPrivateEscaped t s) st props
+            in case tail of
+              Just t -> markNonPrivateEscaped t st1
+              Nothing -> st1
+          ForAll _ body -> markNonPrivateEscaped body st
+          ConstrainedType cs body ->
+            markNonPrivateEscaped body (Array.foldl (\s (Tuple _ as) -> Array.foldl (flip markNonPrivateEscaped) s as) st cs)
+          _ -> st
+
         recordCandidate :: String -> Array ExprType -> ScanState -> ScanState
         recordCandidate k args st = case Map.lookup k polyDecls of
           Nothing -> st
@@ -116,7 +199,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
               let
                 varSubst = Map.fromFoldable (Array.zip info.decl.vars args)
                 subFields = Array.concatMap (\c -> map (substituteTypeVars varSubst) c.fields) info.decl.constructors
-                modsOk = Array.all (\fTy -> Set.subset (typeModules fTy) allowedMods) subFields
+                modsOk = Array.all (\fTy -> Set.subset (rustReferencedTypeModules fTy) allowedMods) subFields
               in
                 if modsOk then st { candidates = Set.insert (instKeyOf k args) st.candidates }
                 else st { escapedInsts = Set.insert (instKeyOf k args) st.escapedInsts }
@@ -257,18 +340,27 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
                   else
                     -- External call, foreign import, or untouched polymorphic binding: boundary!
                     let
-                      st1 = Array.foldl (flip markTypeEscaped) st tyArgs
+                      isSafeParametricExternal =
+                        targetMod /= modName
+                          && not (Map.member (Ident nm) m.foreign)
+                          && not (isUnsafeExternalMod targetMod)
+                          && not (Set.isEmpty privatePolyKeys)
+                          && case Map.lookup fqnKey globalTypes of
+                               Just gTy -> hasTypeVars gTy
+                               Nothing -> false
+                      markFn = if isSafeParametricExternal then markNonPrivateEscaped else markTypeEscaped
+                      st1 = Array.foldl (flip markFn) st tyArgs
                     in case outerAnn.type of
                       Just Any -> case Map.lookup fqnKey globalTypes of
                         Just gTy ->
                           if hasTypeVars gTy then st1 { abortModule = true }
-                          else markTypeEscaped gTy st1
+                          else markFn gTy st1
                         Nothing -> st1 { abortModule = true }
-                      Just ty -> markTypeEscaped ty st1
+                      Just ty -> markFn ty st1
                       Nothing -> case Map.lookup fqnKey globalTypes of
                         Just gTy ->
                           if hasTypeVars gTy then st1 { abortModule = true }
-                          else markTypeEscaped gTy st1
+                          else markFn gTy st1
                         Nothing -> st1 { abortModule = true }
 
         rewritableBindingTypes :: Map String (Maybe ExprType)

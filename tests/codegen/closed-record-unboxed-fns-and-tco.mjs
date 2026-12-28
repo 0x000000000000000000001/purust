@@ -30,7 +30,7 @@ import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import {
   FieldBoolean, FieldChar, FieldInt, FieldNumber, FieldRecord, FieldValueEnum,
-  isAllCopyRecord, isInlineCopyRecord, isStackEligibleRecord, recordStackBytes,
+  fromCopyLayouts, isAllCopyRecord, isInlineCopyRecord, isStackEligibleRecord, recordStackBytes,
 } from '../../output/Purust.Analysis.RecordLayouts/index.js';
 import {
   ADT, Any, Boolean as Bool, Char, Func, Int, LitBoolean, LitChar, LitInt, LitNumber,
@@ -536,16 +536,17 @@ const rustCode = codegenModuleWithLayouts(typedLayouts)({
 
 test('structural assertions: physical bounds, nested FieldRecord, FlatRecFns, TCO, and >2048B fallback', () => {
   // Physical size & eligibility predicates
-  assert.equal(recordStackBytes(typedLayouts)(recName(laneKeys))(laneKeys), 8);
-  assert.equal(isInlineCopyRecord(typedLayouts)(recName(laneKeys))(laneKeys), true);
-  assert.equal(recordStackBytes(typedLayouts)(recName(st25Keys))(st25Keys), 200);
-  assert.equal(isAllCopyRecord(typedLayouts)(recName(st25Keys))(st25Keys), true);
-  assert.equal(isStackEligibleRecord(typedLayouts)(recName(st25Keys))(st25Keys), true);
-  assert.equal(isInlineCopyRecord(typedLayouts)(recName(st25Keys))(st25Keys), false);
-  assert.equal(recordStackBytes(typedLayouts)(recName(wide64Keys))(wide64Keys), 256);
-  assert.equal(isStackEligibleRecord(typedLayouts)(recName(wide64Keys))(wide64Keys), true);
-  assert.equal(recordStackBytes(typedLayouts)(recName(huge65Keys))(huge65Keys), 2080);
-  assert.equal(isStackEligibleRecord(typedLayouts)(recName(huge65Keys))(huge65Keys), false);
+  const wrappedLayouts = fromCopyLayouts(typedLayouts);
+  assert.equal(recordStackBytes(wrappedLayouts)(recName(laneKeys))(laneKeys), 8);
+  assert.equal(isInlineCopyRecord(wrappedLayouts)(recName(laneKeys))(laneKeys), true);
+  assert.equal(recordStackBytes(wrappedLayouts)(recName(st25Keys))(st25Keys), 200);
+  assert.equal(isAllCopyRecord(wrappedLayouts)(recName(st25Keys))(st25Keys), true);
+  assert.equal(isStackEligibleRecord(wrappedLayouts)(recName(st25Keys))(st25Keys), true);
+  assert.equal(isInlineCopyRecord(wrappedLayouts)(recName(st25Keys))(st25Keys), false);
+  assert.equal(recordStackBytes(wrappedLayouts)(recName(wide64Keys))(wide64Keys), 256);
+  assert.equal(isStackEligibleRecord(wrappedLayouts)(recName(wide64Keys))(wide64Keys), true);
+  assert.equal(recordStackBytes(wrappedLayouts)(recName(huge65Keys))(huge65Keys), 2080);
+  assert.equal(isStackEligibleRecord(wrappedLayouts)(recName(huge65Keys))(huge65Keys), false);
 
   const preludeSample = codegenPreludeWithRenamesAndLayouts(emptyMap)(typedLayouts)(shapesArr);
   assert.match(preludeSample, /pub l00: Record_hi_lo,/, 'State25 must embed Lane directly');

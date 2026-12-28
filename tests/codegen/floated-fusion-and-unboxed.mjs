@@ -21,7 +21,7 @@ import {
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import {
   Abs, Accessor, App, Branch, CtorSaturated, EffectBind, EffectDefer, EffectPure, Fail,
-  GetCtorField, Let, LetRec, Lit, Local, Op1, Op2, OpAdd, OpEq, OpGt, OpIntBitAnd, OpIntNum,
+  GetCtorField, GetProp, Let, LetRec, Lit, Local, Op1, Op2, OpAdd, OpEq, OpGt, OpIntBitAnd, OpIntNum,
   OpIntOrd, OpIsTag, OpLt, OpSubtract, Pair, PrimOp, Typed, UncurriedApp, UncurriedEffectApp, Var,
 } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
@@ -35,6 +35,10 @@ const uTy = Unit.value;
 const anyTy = Any.value;
 
 const listTy = new ADT('List', [M, 'List'], [anyTy]);
+const nodeTy = new ADT('Node', [M, 'Node'], []);
+const recKVTy = new Record(new Row([new Tuple('k', iTy), new Tuple('v', nTy)], Nothing.value));
+const arrNodeTy = new ArrTy(nodeTy);
+const maybeNodeTy = new ADT('Maybe', ['Data', 'Maybe', 'Maybe'], [nodeTy]);
 const maybeTy = new ADT('Maybe', ['Data', 'Maybe', 'Maybe'], [anyTy]);
 const maybeIntTy = new ADT('Maybe', ['Data', 'Maybe', 'Maybe'], [iTy]);
 const maybeNumTy = new ADT('Maybe', ['Data', 'Maybe', 'Maybe'], [nTy]);
@@ -273,6 +277,76 @@ const peekForwardAny = (() => {
     typed(maybeTy, new App(new Var(q('run', 'Control.Monad.ST.Internal')), [stBody]))));
 })();
 
+// 5. UnboxedMaybeRef borrowing an ADT payload (`&crate::Node` via `borrowedAdtVars`,
+//    never `&crate::UnknownType` in `borrowedRefValVars`).
+//    Using two adjacent index calls keeps both `Maybe Node` locals in `UnboxedMaybeRef`
+//    (the exact shape produced by pairwise array comparisons / zips over ADTs).
+const sumIndexedNodesTy = new Func([arrNodeTy, arrNodeTy, iTy], iTy);
+const sumIndexedNodes = (() => {
+  const goTy = new Func([iTy, iTy], iTy);
+  const idxCallA = typed(maybeNodeTy, new UncurriedApp(new Var(q('indexImpl', 'Data.Array')), [
+    new Var(q('Just', 'Data.Maybe')),
+    new Var(q('Nothing', 'Data.Maybe')),
+    loc(arrNodeTy, 'arrA', 0),
+    loc(iTy, 'i', 4),
+  ]));
+  const idxCallB = typed(maybeNodeTy, new UncurriedApp(new Var(q('indexImpl', 'Data.Array')), [
+    new Var(q('Just', 'Data.Maybe')),
+    new Var(q('Nothing', 'Data.Maybe')),
+    loc(arrNodeTy, 'arrB', 1),
+    loc(iTy, 'i', 4),
+  ]));
+  const scoreOf = (nodeLoc, innerLvl) => {
+    const innerScore = typed(iTy, new Branch([
+      new Pair(isTag('LeafInt', loc(nodeTy, 'inner', innerLvl)),
+        binI(OpAdd.value,
+          getCtorField(iTy, loc(nodeTy, 'inner', innerLvl), 'Node', 'LeafInt', 'value0', 0),
+          getCtorField(iTy, nodeLoc, 'Node', 'Branch', 'value1', 1))),
+    ], getCtorField(iTy, nodeLoc, 'Node', 'Branch', 'value1', 1)));
+    return typed(iTy, new Branch([
+      new Pair(isTag('LeafInt', nodeLoc),
+        getCtorField(iTy, nodeLoc, 'Node', 'LeafInt', 'value0', 0)),
+      new Pair(isTag('LeafStr', nodeLoc),
+        typed(iTy, new App(new Var(q('length', 'Data.String.CodeUnits')), [
+          getCtorField(sTy, nodeLoc, 'Node', 'LeafStr', 'value0', 0),
+        ]))),
+      new Pair(isTag('LeafRec', nodeLoc),
+        typed(iTy, new Accessor(
+          getCtorField(recKVTy, nodeLoc, 'Node', 'LeafRec', 'value0', 0),
+          new GetProp('k')))),
+      new Pair(isTag('Branch', nodeLoc),
+        typed(iTy, new Let(new Just('inner'), innerLvl,
+          getCtorField(nodeTy, nodeLoc, 'Node', 'Branch', 'value0', 0),
+          innerScore))),
+    ], litI(0)));
+  };
+  const stepCall = typed(iTy, new App(loc(goTy, 'go', 3), [
+    binI(OpAdd.value, loc(iTy, 'i', 4), litI(1)),
+    binI(OpAdd.value, loc(iTy, 'acc', 5),
+      binI(OpAdd.value, scoreOf(loc(nodeTy, 'nodeA', 8), 10), scoreOf(loc(nodeTy, 'nodeB', 9), 11))),
+  ]));
+  const mbBBranch = typed(iTy, new Branch([
+    new Pair(isTag('Just', loc(maybeNodeTy, 'mbB', 7), 'Data.Maybe'),
+      typed(iTy, new Let(new Just('nodeA'), 8,
+        getCtorField(nodeTy, loc(maybeNodeTy, 'mbA', 6), 'Maybe', 'Just', 'value0', 0, 'Data.Maybe'),
+        typed(iTy, new Let(new Just('nodeB'), 9,
+          getCtorField(nodeTy, loc(maybeNodeTy, 'mbB', 7), 'Maybe', 'Just', 'value0', 0, 'Data.Maybe'),
+          stepCall))))),
+  ], loc(iTy, 'acc', 5)));
+  const mbABranch = typed(iTy, new Branch([
+    new Pair(isTag('Just', loc(maybeNodeTy, 'mbA', 6), 'Data.Maybe'), mbBBranch),
+  ], loc(iTy, 'acc', 5)));
+  const goBody = typed(iTy, new Branch([
+    new Pair(ordI(OpLt.value, loc(iTy, 'i', 4), loc(iTy, 'n', 2)),
+      typed(iTy, new Let(new Just('mbA'), 6, idxCallA,
+        typed(iTy, new Let(new Just('mbB'), 7, idxCallB, mbABranch))))),
+  ], loc(iTy, 'acc', 5)));
+  const goFn = typed(goTy, new Abs([p('i', 4), p('acc', 5)], goBody));
+  return typed(sumIndexedNodesTy, new Abs([p('arrA', 0), p('arrB', 1), p('n', 2)],
+    typed(iTy, new LetRec(3, [new Tuple('go', goFn)],
+      typed(iTy, new App(loc(goTy, 'go', 3), [litI(0), litI(0)]))))));
+})();
+
 const core = {
   name: M,
   classDecls: [],
@@ -285,12 +359,27 @@ const core = {
         { name: 'Cons', fields: [anyTy, listTy] },
       ],
     },
+    {
+      name: 'Node',
+      vars: [],
+      constructors: [
+        { name: 'LeafInt', fields: [iTy] },
+        { name: 'LeafStr', fields: [sTy] },
+        { name: 'LeafRec', fields: [recKVTy] },
+        { name: 'Branch', fields: [nodeTy, iTy] },
+      ],
+    },
   ],
 };
 const valueEnums = valueEnumsForModule(core);
 const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_Nil`, listTy),
   new Tuple(`${M}_Cons`, new Func([anyTy, listTy], listTy)),
+  new Tuple(`${M}_LeafInt`, new Func([iTy], nodeTy)),
+  new Tuple(`${M}_LeafStr`, new Func([sTy], nodeTy)),
+  new Tuple(`${M}_LeafRec`, new Func([recKVTy], nodeTy)),
+  new Tuple(`${M}_Branch`, new Func([nodeTy, iTy], nodeTy)),
+  new Tuple(`${M}_sumIndexedNodes`, sumIndexedNodesTy),
   new Tuple(`${M}_foldl`, listFoldlTy),
   new Tuple(`${M}_floatedListSum`, floatedListSumTy),
   new Tuple(`${M}_foreignObjFromSTSum`, foreignObjFromSTSumTy),
@@ -350,6 +439,7 @@ const modCode = codegenModuleWithLayouts(typedLayouts)({
         new Tuple('peekForwardInt', peekForwardInt),
         new Tuple('peekForwardNum', peekForwardNum),
         new Tuple('peekForwardAny', peekForwardAny),
+        new Tuple('sumIndexedNodes', sumIndexedNodes),
       ],
     },
   ],
@@ -379,6 +469,11 @@ test('structural codegen assertions for floated ListFusion, Foreign.Object runST
 
   const peekNumFn = modCode.slice(modCode.indexOf(`pub fn ${M}_peekForwardNum`), modCode.indexOf(`pub fn ${M}_peekForwardAny`));
   assert.doesNotMatch(peekNumFn, /Purs_Data_Maybe::Maybe::Just/, 'peekForwardNum must keep forwarded STArray.peek unboxed as Option<f64>');
+
+  const idxNodeFn = modCode.slice(modCode.indexOf(`pub fn ${M}_sumIndexedNodes`));
+  assert.match(idxNodeFn, /let purs_local_\d+: &crate::Node = match/, 'sumIndexedNodes must borrow UnboxedMaybeRef ADT payload as &crate::Node via borrowedAdtVars');
+  assert.match(idxNodeFn, /\.unwrap_class::<crate::Node>\(\)/, 'sumIndexedNodes must unwrap borrowed Value ref directly to &crate::Node');
+  assert.doesNotMatch(idxNodeFn, /let purs_local_\d+: &crate::UnknownType/, 'sumIndexedNodes must not misclassify ADT payload as &crate::UnknownType');
 });
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -508,6 +603,26 @@ fn main() {
         }
         _ => panic!("expected Just(record)"),
     }
+
+    // 5. UnboxedMaybeRef ADT borrow across Int, String, Record(Number), nested ADT, and out-of-bounds
+    let node_rec = Record_k_v::into_value(Record_k_v { k: Some(mk_int(17)), v: Some(mk_number(-0.0)) });
+    let leaf_inner = ${rc}::new(Node::LeafInt(11));
+    let nodes_a = mk_array(vec![
+        Value::box_shared(${rc}::new(Node::LeafInt(10))),
+        Value::box_shared(${rc}::new(Node::LeafStr(purust_string_from_utf8("🚀ab").into()))), // UTF-16 len = 4
+        Value::box_shared(${rc}::new(Node::LeafRec(node_rec.clone()))),                        // k = 17
+        Value::box_shared(${rc}::new(Node::Branch(leaf_inner, 5))),                            // 11 + 5 = 16
+        Value::box_shared(${rc}::new(Node::Branch(${rc}::new(Node::LeafStr("x".into())), 3))), // fallback bonus = 3
+    ]);
+    let nodes_b = mk_array(vec![
+        Value::box_shared(${rc}::new(Node::LeafInt(1))),
+        Value::box_shared(${rc}::new(Node::LeafStr("hi".into()))),                             // len = 2
+        Value::box_shared(${rc}::new(Node::LeafRec(node_rec))),                                // k = 17
+        Value::box_shared(${rc}::new(Node::LeafInt(4))),
+    ]);
+    assert_eq!(${M}_sumIndexedNodes(nodes_a.clone(), nodes_b.clone(), 0), 0);
+    assert_eq!(${M}_sumIndexedNodes(nodes_a.clone(), nodes_b.clone(), 4), (10 + 4 + 17 + 16) + (1 + 2 + 17 + 4));
+    assert_eq!(${M}_sumIndexedNodes(nodes_a, nodes_b, 10), (10 + 4 + 17 + 16) + (1 + 2 + 17 + 4)); // stops cleanly on Nothing in arrB
 }
 `;
   const dir = mkdtempSync(join(tmpdir(), `purust-floated-ub-${threaded ? 'arc' : 'rc'}-`));

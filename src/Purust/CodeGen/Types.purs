@@ -468,12 +468,12 @@ type ReuseContext =
   , targetUnboxedRet :: Maybe UnboxedRetKind
   , targetUnboxedEffScalar :: Maybe ExprType
   , localTakeDummies :: Map String String
-  , hoSpecFns :: Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean }
-  , hoParamVars :: Map String { argTys :: Array ExprType, retTy :: ExprType }
+  , hoSpecFns :: Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean, isBorrowedDyn :: Boolean }
+  , hoParamVars :: Map String { argTys :: Array ExprType, retTy :: ExprType, isBorrowedDyn :: Boolean }
   , lazySelfVars :: Map String String
   , directEffFns :: Map String DirectEffFnInfo
   , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
-  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, numSliceCaps :: Set String, f32SliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, borrowedFuncCaps :: Set String, directRecParams :: Map Int { structName :: String, fieldSet :: Set String }, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, numSliceCaps :: Set String, f32SliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, borrowedFuncCaps :: Set String, directRecParams :: Map Int { structName :: String, fieldSet :: Set String }, borrowedRcParams :: Map Int String, borrowedRefParams :: Set Int, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
   , tailLocalFnCaps :: Map String (Set String)
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String

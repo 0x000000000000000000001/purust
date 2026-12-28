@@ -21,7 +21,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Expr.LetMapAlter (MapLookupInfo, tryEmitFusedInPlaceMapUpdate)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractTupleCtorArgs)
@@ -140,7 +140,15 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         | Just bNm <- localVarName recBase
         , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
         , Set.member k dr.fieldSet
-        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+        , lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k == Just FieldPerceus ->
+            Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix <> "Map>().unwrap()")
+      NeutralExpr (Accessor recBase (GetProp k))
+        | Just bNm <- localVarName recBase
+        , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+        , Set.member k dr.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
             Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()")
       NeutralExpr (Accessor recBase (GetProp k))
         | Just bNm <- localVarName recBase
@@ -150,9 +158,72 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         , Just bTy <- Map.lookup bNm bound
         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
-        , Set.member k rec.fieldSet ->
+        , Set.member k rec.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+        , lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k == Just FieldPerceus ->
+            let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+            in Tuple ("let __mk_m_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __mk_m_mref: &" <> mapPrefix <> "Map = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix <> "Map>().unwrap() } else { __mk_m_fb_cow = __rb.__purust_dyn_borrow_slow(" <> show k <> "); __mk_m_fb_cow.unwrap_class::<" <> mapPrefix <> "Map>() } }; ") "__mk_m_mref"
+      NeutralExpr (Accessor recBase (GetProp k))
+        | Just bNm <- localVarName recBase
+        , not (Map.member bNm reuseContext.unboxedVars)
+        , not (Map.member bNm reuseContext.unboxedRecStateVars)
+        , not (Map.member bNm reuseContext.directRecPtrVars)
+        , Just bTy <- Map.lookup bNm bound
+        , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
+        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
+        , Set.member k rec.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
             in Tuple ("let __mk_m_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ") } }; ") ("__mk_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
+      NeutralExpr (Accessor recBase (GetProp kInner))
+        | NeutralExpr (Accessor outerBase (GetProp kOuter)) <- stripCodegenWrappers recBase
+        , Just bNm <- localVarName outerBase
+        , not (Map.member bNm reuseContext.unboxedVars)
+        , not (Map.member bNm reuseContext.unboxedRecStateVars)
+        , not (Map.member bNm reuseContext.directRecPtrVars)
+        , not (Map.member bNm reuseContext.borrowedTupleVars)
+        , outerTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound outerBase
+        , codegenExprTypeWithValueEnums valueEnums currentMod false outerTy == "crate::UnknownType"
+        , Just outerRec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes outerTy
+        , Set.member kOuter outerRec.fieldSet
+        , innerTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+        , codegenExprTypeWithValueEnums valueEnums currentMod false innerTy == "crate::UnknownType"
+        , Just innerRec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes innerTy
+        , Set.member kInner innerRec.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts innerRec.structName kInner) ->
+            let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+                fOuter = recordFieldIdent renames kOuter
+                fInner = recordFieldIdent renames kInner
+                innerRefK = lookupRecordRefFieldKind reuseContext.typedRecordLayouts innerRec.structName kInner
+                innerReadExpr baseExpr = case innerRefK of
+                  Just FieldPerceus -> Just (baseExpr <> "." <> fInner <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix <> "Map>().unwrap()")
+                  Nothing -> Just (baseExpr <> "." <> fInner <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()")
+                  _ -> Nothing
+            in case lookupRecordFieldKind reuseContext.typedRecordLayouts outerRec.structName kOuter, lookupRecordRefFieldKind reuseContext.typedRecordLayouts outerRec.structName kOuter of
+              Nothing, Nothing -> case innerRefK of
+                Nothing ->
+                  Tuple
+                    ( "let __mk_m_cow0: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> outerRec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fOuter <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show kOuter <> ") } }; "
+                    <> "let __mk_m_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = __mk_m_cow0.as_ref(); if let std::option::Option::Some(__rr) = purust_core::" <> innerRec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fInner <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show kInner <> ") } }; "
+                    )
+                    ("__mk_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
+                Just FieldPerceus ->
+                  Tuple
+                    ( "let __mk_m_cow0: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> outerRec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fOuter <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show kOuter <> ") } }; "
+                    <> "let __mk_m_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __mk_m_mref: &" <> mapPrefix <> "Map = { let __rb = __mk_m_cow0.as_ref(); if let std::option::Option::Some(__rr) = purust_core::" <> innerRec.structName <> "::borrow_from_value(__rb) { __rr." <> fInner <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix <> "Map>().unwrap() } else { __mk_m_fb_cow = __rb.__purust_dyn_borrow_slow(" <> show kInner <> "); __mk_m_fb_cow.unwrap_class::<" <> mapPrefix <> "Map>() } }; "
+                    )
+                    "__mk_m_mref"
+                _ -> Tuple ("let __mk_m = " <> emitBoxed mapTy argAlive e <> "; ") "__mk_m.as_ref()"
+              Nothing, Just (FieldBoxedRecord childSn) | childSn == innerRec.structName, Just rd <- innerReadExpr ("__rr." <> fOuter <> ".as_deref().unwrap()") ->
+                Tuple
+                  ("let __mk_m_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __mk_m_mref: &" <> mapPrefix <> "Map = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> outerRec.structName <> "::borrow_from_value(__rb) { " <> rd <> " } else { __mk_m_fb_cow = std::borrow::Cow::Owned(__rb.__purust_dyn_borrow_slow(" <> show kOuter <> ").__purust_dyn_get_slow(" <> show kInner <> ")); __mk_m_fb_cow.unwrap_class::<" <> mapPrefix <> "Map>() } }; ")
+                  "__mk_m_mref"
+              Just (FieldRecord childSn _ _), _ | childSn == innerRec.structName, Just rd <- innerReadExpr ("__rr." <> fOuter) ->
+                Tuple
+                  ("let __mk_m_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __mk_m_mref: &" <> mapPrefix <> "Map = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> outerRec.structName <> "::borrow_from_value(__rb) { " <> rd <> " } else { __mk_m_fb_cow = std::borrow::Cow::Owned(__rb.__purust_dyn_borrow_slow(" <> show kOuter <> ").__purust_dyn_get_slow(" <> show kInner <> ")); __mk_m_fb_cow.unwrap_class::<" <> mapPrefix <> "Map>() } }; ")
+                  "__mk_m_mref"
+              _, _ -> Tuple ("let __mk_m = " <> emitBoxed mapTy argAlive e <> "; ") "__mk_m.as_ref()"
       _ -> Tuple ("let __mk_m = " <> emitBoxed mapTy argAlive e <> "; ") "__mk_m.as_ref()"
     emitBorrowedStr argAlive e =
       let actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound e
@@ -168,6 +239,34 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
              else if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
              else if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == "crate::UnknownType" then Tuple "" (nSan <> ".unwrap_string_ref()")
              else Tuple ("let __mk_ks = " <> emitBoxed String argAlive e <> "; ") "__mk_ks.as_str()"
+        NeutralExpr (Accessor recBase (GetProp k))
+          | not reuseContext.devMode
+          , Just bNm <- localVarName recBase
+          , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+          , Set.member k dr.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+          , lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k == Just FieldString ->
+              Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_str()")
+        NeutralExpr (Accessor recBase (GetProp k))
+          | not reuseContext.devMode
+          , Just bNm <- localVarName recBase
+          , not (Map.member bNm reuseContext.unboxedVars)
+          , not (Map.member bNm reuseContext.unboxedRecStateVars)
+          , not (Map.member bNm reuseContext.directRecPtrVars)
+          , not (Map.member bNm reuseContext.borrowedTupleVars)
+          , not (Set.member bNm reuseContext.borrowedAdtVars)
+          , not (Set.member bNm reuseContext.borrowedRcAdtVars)
+          , not (Set.member bNm reuseContext.borrowedStrVars)
+          , not (Set.member bNm reuseContext.stackStrVars)
+          , not (Array.elem k [ "", "unwrap", "clone", "as_ref", "vals", "call" ])
+          , recTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+          , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType"
+          , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy
+          , Set.member k rec.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+          , lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k == Just FieldString ->
+              let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+              in Tuple ("let __mk_ks_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __mk_ks_ref: &str = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_str() } else { __mk_ks_fb_cow = __rb.__purust_dyn_borrow_slow(" <> show k <> "); __mk_ks_fb_cow.unwrap_string_ref() } }; ") "__mk_ks_ref"
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName _) (Ident ctorName) _ fieldIdx))
           | Just bNm <- localVarName base
           , Just tv <- Map.lookup bNm reuseContext.borrowedTupleVars
@@ -207,21 +306,21 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
     afterKeyAlive = Set.union aliveAfterLookup (freeVariables info.mp)
     kc = case info.keyKind of
       Just OrdInt ->
-        { bind: "let __mk_k: i64 = " <> emitBoxed Int afterKeyAlive info.key <> "; ", cmpExpr: "|__k: &i64, __mk: &crate::UnknownType| __k.cmp(&__mk.unwrap_int())", keyRef: "&__mk_k" }
+        { bind: "let __mk_k: i64 = " <> emitBoxed Int afterKeyAlive info.key <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_int", keyRef: "&__mk_k" }
       Just OrdString ->
         let Tuple kBind kRef = emitBorrowedStr afterKeyAlive info.key
-        in { bind: kBind, cmpExpr: "|__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref())", keyRef: kRef }
+        in { bind: kBind, cmpExpr: mapPrefix <> "__purust_cmp_key_str", keyRef: kRef }
       Just OrdNumber ->
-        { bind: "let __mk_k: f64 = " <> emitBoxed Number afterKeyAlive info.key <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k" }
+        { bind: "let __mk_k: f64 = " <> emitBoxed Number afterKeyAlive info.key <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_num", keyRef: "&__mk_k" }
       Just (OrdTuple ka kb) -> case extractTupleCtorArgs currentMod info.key of
         Just (Tuple e0 e1) ->
           let part0 = emitStackTupleKeyPart tupleRust emitBoxed ka "__mk_k0" "__k.0" "__b0" (Set.union afterKeyAlive (freeVariables e1)) e0
               part1 = emitStackTupleKeyPart tupleRust emitBoxed kb "__mk_k1" "__k.1" "__b1" afterKeyAlive e1
-              cmpS = "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
+              cmpS = if ka == OrdInt && kb == OrdInt then mapPrefix <> "__purust_cmp_key_pair_int" else "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
           in { bind: part0.bind <> part1.bind <> "let __mk_kt = (__mk_k0, __mk_k1); ", cmpExpr: cmpS, keyRef: "&__mk_kt" }
         Nothing -> case ka, kb, localVarName info.key >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
           OrdInt, OrdInt, Just (Tuple nm (UnboxedTuple Int Int)) ->
-            { bind: "", cmpExpr: "|__k: &(i64, i64), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __k.0.cmp(&__b0.unwrap_int()).then_with(|| __k.1.cmp(&__b1.unwrap_int())) }", keyRef: "&" <> nm }
+            { bind: "", cmpExpr: mapPrefix <> "__purust_cmp_key_pair_int", keyRef: "&" <> nm }
           _, _, _ ->
             let cmpS = "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| " <> keyOrdTupleRefCmpBody tupleRust ka kb "__k" "__mk"
             in case localVarName info.key of

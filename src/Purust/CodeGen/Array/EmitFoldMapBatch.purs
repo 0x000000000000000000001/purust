@@ -24,7 +24,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Purust.Analysis.RecordLayouts (resolveSpecializedRecordStruct)
+import Purust.Analysis.RecordLayouts (copyLayoutsOf, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (clearValueTargets, inferTypeExpr, shadowReuseVars)
@@ -82,7 +82,7 @@ inferLinearStrMapScalarRec renames currentMod reuseContext aritiesMap globalClas
               propTys = map (\(Prop k pv) -> Tuple k (unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields loopBound pv))) props
               sn = resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseSn propTys
           in if baseSn /= "Record_a" && Array.length labels == Array.length props && Set.member shapeKey reuseContext.knownRecordShapes then
-               case Map.lookup sn reuseContext.typedRecordLayouts of
+               case Map.lookup sn (copyLayoutsOf reuseContext.typedRecordLayouts) of
                  Just fldMap | Array.all (\k -> Map.member k fldMap) ks ->
                    Just { structName: sn, fieldSet: Set.fromFoldable ks }
                  _ -> Nothing
@@ -91,7 +91,7 @@ inferLinearStrMapScalarRec renames currentMod reuseContext aritiesMap globalClas
           let bTy = inferTypeExpr currentMod aritiesMap globalClassFields loopBound base
           in case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy of
             Just rec | rec.structName /= "Record_a" ->
-              case Map.lookup rec.structName reuseContext.typedRecordLayouts of
+              case Map.lookup rec.structName (copyLayoutsOf reuseContext.typedRecordLayouts) of
                 Just fldMap | Array.all (\k -> Map.member k fldMap) (Array.fromFoldable rec.fieldSet) ->
                   Just rec
                 _ -> Nothing

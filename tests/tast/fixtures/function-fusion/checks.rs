@@ -41,7 +41,7 @@ fn main() {
 
     assert_eq!(FunctionFusion_byTwo(6, Func1::Static(|x| x + 1), 0), 3);
     assert_eq!(FunctionFusion_nonIdentity(6, Func1::Static(|x| x + 1), 0), 7);
-    assert_eq!(FunctionFusion_withCounter(3, Func1::Static(|x| 2 * x), 0), 22);
+    assert_eq!(FunctionFusion_withCounter(3).invoke(Func1::Static(|x| 2 * x), 0), 22);
 
     std::panic::set_hook(Box::new(|_| {}));
     calls.set(0);

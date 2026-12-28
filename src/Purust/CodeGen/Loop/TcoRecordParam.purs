@@ -13,7 +13,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..), Qualified(..))
 import Data.String as String
 import Data.String.CodeUnits as SCU
@@ -346,7 +346,9 @@ analyzeTcoScalarRecordParam typedLayouts renames currentMod knownRecordShapes ar
                                       Just fk ->
                                         if fieldKindMatchesType fk f.ty then fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames f.prop)
                                         else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames f.prop) <> "." <> unwrapOf f.ty
-                                      Nothing -> "__rr." <> recordFieldIdent renames f.prop <> ".as_ref().unwrap()." <> unwrapOf f.ty
+                                      Nothing -> case lookupRecordRefFieldKind typedLayouts sn f.prop of
+                                        Just rk -> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames f.prop) <> "." <> unwrapOf f.ty
+                                        Nothing -> "__rr." <> recordFieldIdent renames f.prop <> ".as_ref().unwrap()." <> unwrapOf f.ty
                                 in "{ let __rb = " <> pRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> sn <> "::borrow_from_value(__rb) { " <> directVal <> " } else { (__rb.__purust_borrow_" <> fieldBase renames f.prop <> "_slow())." <> unwrapOf f.ty <> " } }"
                               Nothing -> "((" <> pRef <> ").__purust_borrow_" <> fieldBase renames f.prop <> "())." <> unwrapOf f.ty
                         in "let " <> mutKw <> f.varName <> ": " <> rustTyOf f.ty <> " = " <> readExpr <> ";\n    "

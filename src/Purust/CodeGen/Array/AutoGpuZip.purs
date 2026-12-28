@@ -363,7 +363,7 @@ tryEmitZipFoldVirtual c
                  <> "                let __zf_idx_sl = &__zf_an[..__zf_n];\n"
                  <> "                let __zf_b_sl = &__zf_bn[..__zf_n];\n"
                  <> "                __fl_acc = purust_core::purust_par::par_foldl_i32_slice(__zf_idx_sl, __fl_acc as i32, " <> show fp.plan.minChunk <> "usize, |__zf_i, &__zf_x| {\n"
-                 <> "                    let __zf_y: i64 = __zf_b_sl[__zf_i];\n"
+                 <> "                    let __zf_y: f64 = __zf_b_sl[__zf_i];\n"
                  <> fp.mkParStep bindP0Num bindP1Num <> "\n"
                  <> "                }, " <> comb <> ") as i64;\n"
                  <> "            } else {\n" <> seqNum <> "\n            }"

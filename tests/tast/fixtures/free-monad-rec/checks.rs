@@ -14,11 +14,11 @@ fn loop_and_done_through_pure_and_suspended_free() {
 
 #[test]
 fn done_preserves_payloads_and_shared_free_is_replayable() {
-    let array = Rc::new(vec![mk_int(42)]);
+    let array = PerceusPtr::new(vec![mk_int(42)]);
     let computation = FreeMonadRecProbe_payload(Value::Array(array.clone()));
     for _ in 0..2 {
         let returned = FreeMonadRecProbe_run(computation.clone()).unwrap_array();
-        assert!(Rc::ptr_eq(&array, &returned));
+        assert!(PerceusPtr::ptr_eq(&array, &returned));
     }
     let value = FreeMonadRecProbe_run(FreeMonadRecProbe_payload(mk_string("done")));
     assert_eq!(value.unwrap_string(), "done");
@@ -65,10 +65,7 @@ fn function_payload_is_returned_without_execution() {
     let computation = FreeMonadRecProbe_payload(Value::Func1(action.clone()));
     let returned = FreeMonadRecProbe_run(computation).unwrap_func1();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    match (&action, &returned) {
-        (Func1::Shared(a), Func1::Shared(b)) => assert!(Rc::ptr_eq(a, b)),
-        _ => panic!("Done replaced the function payload"),
-    }
+    assert!(action.ptr_eq(&returned), "Done replaced the function payload");
     assert_eq!(returned(Value::Unit).unwrap_int(), 42);
     assert_eq!(returned(Value::Unit).unwrap_int(), 42);
     assert_eq!(calls.load(Ordering::SeqCst), 2);

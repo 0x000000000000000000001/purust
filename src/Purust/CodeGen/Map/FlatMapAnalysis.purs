@@ -237,11 +237,17 @@ matchFlatMapLet currentMod reuseContext aritiesMap name val body =
                           go kf ffl init && go kf ffl arr && go kf ffl sBody
                         _ -> false
                       _ -> false
-                    checkMapFold = if targetKind == FlatIntHashMap || targetKind == FlatStrHashMap || targetKind == FlatStrBorrowedHashMap || targetKind == FlatStrIntBorrowedHashMap || targetKind == FlatTupleHashMap || targetKind == FlatTupleBorrowedIntHashMap || targetKind == FlatForeignObject then false else
+                    isFlatHashFoldKind =
+                      targetKind == FlatStrHashMap
+                        || targetKind == FlatStrBorrowedHashMap
+                        || targetKind == FlatStrIntBorrowedHashMap
+                        || targetKind == FlatTupleHashMap
+                        || targetKind == FlatTupleBorrowedIntHashMap
+                    checkMapFold = if targetKind == FlatIntHashMap || targetKind == FlatForeignObject then false else
                       let checkMapFoldParts isWithIdx stepFn initExpr srcExpr =
                             let stOk = case if isWithIdx then extractDirectAbsParams 3 stepFn else extractDirectAbsParams 2 stepFn of
                                   Just (Tuple ps sBody) | not (Array.elem targetName ps) -> go kf ffl sBody
-                                  _ -> false
+                                  _ -> not (exprMentionsVar targetName stepFn) && go kf ffl stepFn
                                 stream = MapIntrinsics.matchMapStream currentMod reuseContext.localOrdKinds hasMapAdt true srcExpr
                                 sameFlat x = case localVarName x of
                                   Just nm -> Map.lookup nm kf == Just targetKind
@@ -249,11 +255,11 @@ matchFlatMapLet currentMod reuseContext aritiesMap name val body =
                                 srcOk = case stream of
                                   StreamLeaf mExpr -> localVarName mExpr == Just targetName
                                   StreamIntersection { keyKind, left: StreamLeaf l, right: StreamLeaf r } ->
-                                    sameFlat l && sameFlat r && (targetKind == FlatSortedMap || keyKind == Just OrdInt)
+                                    not isFlatHashFoldKind && sameFlat l && sameFlat r && (targetKind == FlatSortedMap || keyKind == Just OrdInt)
                                   StreamDifference { keyKind, left: StreamLeaf l, right: StreamLeaf r } ->
-                                    sameFlat l && sameFlat r && (targetKind == FlatSortedMap || keyKind == Just OrdInt)
+                                    not isFlatHashFoldKind && sameFlat l && sameFlat r && (targetKind == FlatSortedMap || keyKind == Just OrdInt)
                                   StreamUnsafeDifference { keyKind, left: StreamLeaf l, right: StreamLeaf r } ->
-                                    sameFlat l && sameFlat r && (targetKind == FlatSortedMap || keyKind == Just OrdInt)
+                                    not isFlatHashFoldKind && sameFlat l && sameFlat r && (targetKind == FlatSortedMap || keyKind == Just OrdInt)
                                   _ -> false
                             in stOk && srcOk && go kf ffl initExpr
                       in case stripCodegenWrappers f, as of
@@ -265,7 +271,7 @@ matchFlatMapLet currentMod reuseContext aritiesMap name val body =
                           | (directCallName currentMod f == Just "Data_Foldable_foldl" && (directCallName currentMod foldDict == Just "Data_Set_foldableSet" || directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap"))
                             || (directCallName currentMod f == Just "Data_FoldableWithIndex_foldlWithIndex" && directCallName currentMod foldDict == Just "Data_Map_Internal_foldableWithIndexMap") ->
                               checkMapFoldParts (directCallName currentMod f == Just "Data_FoldableWithIndex_foldlWithIndex") stepFn initExpr srcExpr
-                        _, _ -> case ListIntrinsics.matchListIntrinsicCall currentMod true true f as of
+                        _, _ -> if isFlatHashFoldKind then false else case ListIntrinsics.matchListIntrinsicCall currentMod true true f as of
                           Just (ListFoldl { foldFn: stepFn, init: initExpr, list })
                             | Just { mapExpr: srcExpr, fieldIdx } <- extractMapKeysOrValsExpr hasMapAdt list
                             , (fieldIdx == 2 || targetKind == FlatSortedMap) ->

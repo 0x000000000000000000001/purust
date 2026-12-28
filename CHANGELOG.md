@@ -6,10 +6,213 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-25
+## [1.4.0] - 2026-12-27
 
 ### Added
 
+- **Compact inline CoW prefix-keyed string B-tree (`StrBTree` for `Map String a`)**:
+  - Added a persistent copy-on-write string B-tree representation (`Purust.MapIntrinsics.StrBTree`)
+    with inline keys/values/children (zero per-node `Vec` heap allocations), 8-byte
+    big-endian prefix scans, ordered `lookupGE`/`lookupGT`/`lookupLE`/`lookupLT`,
+    `update`, `alter`, `filterWithKey`, `union`, `intersection`, and `difference`
+    intrinsics preserving exact PureScript `Ord String` semantics across `Rc` and
+    `--threaded` `Arc` modes.
+- **Miri soundness, strict-provenance, and leak verification in CI (`npm run test:miri`)**:
+  - Added `tests/miri.mjs` and wired the `miri` job into `.github/workflows/ci.yml`
+    to run 12 Miri suites (`perceus_ptr` local/threaded, unmodified generated core
+    runtime `Rc`/`Arc`, and real `purust-*` library FFI `Rc`/`Arc`) under both
+    Stacked Borrows and Tree Borrows with `-Zmiri-strict-provenance`, leak, and
+    data-race checks.
+- **Cross-module acyclic typeclass monomorphization (`Purust.Opt.Monomorphization`, `Purust.Cache.Driver`)**:
+  - Extended typeclass specialization across acyclic module boundaries with
+    sound incremental cache invalidation in `Purust.Cache.Driver`, eliminating
+    polymorphic dictionary dispatch on hot traversals and deferred combinators.
+
+### Changed
+
+- **Generalized `Map.alter`, `ST`/`STFnN` inference, staged closures, and typed record fields**:
+  - Added inline overlapping trailing-`u64`/`u32`/`u16` big-endian comparisons in
+    `cmp_str_fast` (`PursStringTraits`) for short SSO and shared strings.
+  - Generalized `Map.alter` 1-argument lambda lowering (`EmitAlterOps`, `AvlAlter`
+    generic `A` + `M: ?Sized` `#[inline]`) to pass `Option<Value>` directly without
+    `Func1::Shared` or `&dyn Fn` overhead.
+  - Added 2-argument `ST r t` unwrapping (`unwrapEffectResultTy`) and
+    `STFnN`/`EffectFnN` return-type inference (`TypeInfer`), unlocking unboxed
+    `i64` `STRef` scalarization inside `ST.while` / `ST.for` loops and deferred
+    `ST` loop lowering (`AppSpecial`).
+  - Added `EffectBind` associativity and pure-bind flattening (`Effects`) while
+    preserving discarded scalar bindings and forwarded `UnboxedMaybe` locals.
+  - Fixed `stageCoreFnFuncType` (`ModuleMetadata`) and `stageNeutralFuncType`
+    (`ExprUtils`) so `ExprCase`/`Branch` expressions with non-trivial scrutinees
+    or arm staging `Let` bindings preserve call-by-value staging instead of
+    over-eta-expanding.
+  - Added `FieldBoxedArray` typed record field layout specialization with full
+    `--threaded` and `PurustFreeze` support, and extended flat-map `foldl` /
+    `foldlWithIndex` lowering (`FlatMapAnalysis`, `EmitStreams`) to cover
+    `FlatStr*` and `FlatTuple*` maps with both inline lambdas and pattern-matching
+    or named callbacks.
+  - Preserved `FromFoldableMapValuesArray` (`HashMap` build fusion) priority over
+    generic `MapValuesToArray` for `Array.fromFoldable` on inline `Map` folds,
+    while retaining zero-clone borrowed reads for non-fold maps.
+
+### Fixed
+
+- **Strict-provenance, Stacked Borrows, and concurrency soundness fixes**:
+  - Fixed `FuncNRepr` (`CompactFuncN`) and `PursStringRepr` union provenance,
+    `perceus_ptr` `Release`/`Acquire` slab drop ordering, and all 17 overlapping
+    `std::ptr::copy` sites in `StrBTree`, `CowMaps`, and `LetOptBranch` to derive
+    source and destination from a single `as_mut_ptr()`.
+- **Codegen and workspace correctness fixes**:
+  - Filtered synthetic `Record.Unsafe` class dependencies in `Workspace` to
+    reachable modules so unreachable modules never emit dangling Cargo crate
+    dependencies.
+  - Hoisted `.borrow_class_shared::<T>().as_ref()` to the outermost expression in
+    `AppBorrowArgs` (`emitChainRoot`) to eliminate `E0716` temporary-dropped errors
+    on nested ADT constructor borrows.
+  - Updated `scanPurustCoreUsageRaw` (`Threading.{js,rs,go}`) to mark
+    `::try_unique_mut_in_value(` record updates (excluding read-only move-out
+    accessors) as mutated so mutated closed records stay off the phase arena.
+  - Fixed `DecoderSchemas` to construct `Value::Array` / `Value::IntArray` with
+    `PerceusPtr::new`, and fixed `FnBody` (`tryPartialEta`, `emitGeneralEta`) to
+    unbox returns when generating `__unboxed` companions.
+  - Fixed `ShowRecord` type inference (`E0282`) on unboxed record fields and
+    `AutoGpuZip` `IntItemsRef::Numbers` type matching (`E0308`).
+  - Fixed `LetUnboxed` (`tryEmitBorrowedRefOrAdtLet`) to borrow `UnboxedMaybeRef`
+    ADT payloads via `borrowedAdtVars` (`&InnerAdt` via `unwrap_class`) instead
+    of misclassifying them as `&Value` in `borrowedRefValVars` (`E0599`), and
+    guarded `EmitTailRecStep` `mbBorrowedRefJust` on `crate::UnknownType`.
+  - Fixed `Purust.Cache.Driver`, `Purust.Cache.ModuleSummary`, and
+    `Purust.Opt.Monomorphization` so incremental Release builds invalidate and
+    re-emit cached defining modules whenever cross-module typeclass
+    specializations are added, changed, or removed, while preserving cache hits
+    and file mtimes on no-op rebuilds.
+  - Fixed `perceus_ptr` `stack_tid_bits()` to Fibonacci-hash hardware thread
+    pointers (`tpidrro_el0` on `darwin-arm64`, `tpidr_el0` on `linux-arm64`,
+    `fs:[0]` on `linux-amd64`) so power-of-two thread stack strides never alias
+    onto the same 5-bit owner tag.
+- **`impl Drop for Value` compatibility and `Stream.pipe` slow-sender coverage (`purust-arrays`, `purust-node-fs`, `purust-node-http`)**:
+  - Updated `purust-arrays` (`Data_Array_ST_unsafeFreeze_now`) and `purust-node-fs`
+    (`wants_string`) to avoid `E0509` moves out of `Value` when `Value`
+    implements `Drop`.
+  - Added a 2 MiB rate-limited slow-sender `Stream.pipe` HTTP POST regression
+    test in `purust-node-http`.
+
+### Dependencies
+
+- Pinned updated revisions in `bootstrap-sources.json`:
+  `purust-arrays` (`d45489a4869e`), `purust-node-fs` (`965e53b19380`), and
+  `purust-node-http` (`468df3a6d008`).
+
+## [1.3.1] - 2026-12-27
+
+### Fixed
+
+- **Embedded `mu` scoped type-variable shadowing and partial constructor exports (`mu`)**:
+  - Stopped inserting fresh skolems from implicit higher-rank expected `TForall`
+    types (such as `ST.run`'s `forall r. ST r a` or higher-rank callback
+    parameters) into lexical `scopedTyVars`, preventing false `TypesDoNotUnify`
+    rejections when an outer `forall r.` shares a variable name with an inner
+    higher-rank quantifier. Explicit `ExprTyped` annotations (`(e :: forall r. ...)`)
+    still bind and shadow their own scoped type variables with full skolem-escape
+    checks, matching `purs 0.15`.
+  - Added `TransitiveDctorExportError` when a module exports a subset of a local
+    data type's constructors (for example `module M (Shape(Circle))` without its
+    sibling constructors), matching `purs 0.15`.
+- **`Stream.pipe` duplicate prefix on large HTTP bodies and EOF ordering (`purust-node-streams`, `purust-node-http`)**:
+  - Fixed `purust_stream_push` and `purust_stream_pipe` in `purust-node-streams`
+    so chunks pushed onto an active flowing pipe emit directly without also
+    buffering into `state.source`, while pre-pipe buffered chunks and post-pipe
+    pushes drain in strict FIFO order without replaying a duplicated prefix.
+    Guarded deferred `schedule_end` so `end` is never emitted ahead of pending
+    buffered bytes or an active flowing drain.
+  - Queued socket EOF (`purust_stream_end`) through the HTTP event queue in
+    `purust-node-http` for both client responses and server requests so EOF
+    never overtakes queued body chunks.
+
+### Dependencies
+
+- Pinned updated revisions in `bootstrap-sources.json` and `flake.nix`:
+  `mu` (`144d274f9ca1`), `purust-node-streams` (`632a147bc60c`), and
+  `purust-node-http` (`26ea908f3db2`).
+
+## [1.3.0] - 2026-12-26
+
+### Added
+
+- **Embeddable Rust library output mode (`--lib`, `--lib-name`, `Purust.Workspace.Library`)**:
+  - Added `--lib` and `--lib-name <name>` to emit a thread-safe, embeddable
+    Rust library crate (`lib.rs` with typed re-exports, zero `main()`, and
+    zero global `mimalloc` allocator override) consumable directly from
+    external Rust applications and Cargo workspaces.
+- **Scoped task-local phase arena (`perceus_ptr::PhaseArena::task_scope`)**:
+  - Added lock-free `PhaseArena::task_scope()` with O(1) slab recycling across
+    bounded task scopes, plus automatic `PauseArenaGuard` protection around
+    `LazyCell`, `LazyThunk`, and `Effect.Unsafe.unsafePerformEffect`.
+- **Dedicated `STCell<T>` and owned `PurustSTBuf` storage (`perceus_ptr`, `purust-arrays`, `purust-st`)**:
+  - Added `STCell<T>` (zero-atomic `UnsafeCell` in local mode with debug
+    re-entrancy checks; thread-safe `CellLock` in `--threaded` mode to preserve
+    soundness for `Control.Monad.ST.Global.toEffect` across worker threads).
+  - Updated `PurustSTBuf` to own its `Vec<T>` directly without
+    `PerceusPtr::make_mut` overhead on every `push`/`poke`, and extended
+    `STWorkerAnalysis` and `LocalSTArrayOpt` to unbox `&mut Vec<T>` across
+    private helper functions and `ST.for`/`ST.while` loops.
+
+### Changed
+
+- **Lock-free 16-byte `struct FuncN` representation and non-escaping `&dyn Fn` companions (`Prelude`, `Companions`, `ClosureDefunc`)**:
+  - Replaced `enum Func1..12` and the global 64-shard `RwLock<HashMap>`
+    `__purust_func_adapters` registry with a compact 16-byte `#[repr(C)]`
+    `FuncN` representation backed by lock-free `AdaptedNodeN` /
+    `AdaptedVTableN` nodes (`ptr_eq`, `identity_addr`), eliminating adapter
+    lock contention on large multi-threaded native binaries (1.6x to 2.1x less
+    user CPU on large self-hosted/compiler workloads).
+  - Added escape-analyzed `&dyn Fn` `__ho` companions with full TCO loop
+    lowering for self-recursive higher-order combinators, non-tail
+    `__purust_outline` guards, and `ClosureDefunc` support for `Record`/`Array`
+    captures.
+- **Native binary `__TEXT` compaction (-30% to -39%) with zero runtime regression**:
+  - Added private companion dead-code pruning (`CompanionPruning`), eliminated
+    exponential `2^k` duplication in `LetUnboxed`, introduced data-driven
+    `RecordFieldDesc` record vtables (`RecordDescRuntime`) with fast
+    `is_unique_raw_u32` CoW writes and direct closed-record `ShowRecord`
+    access (`RecordPrimEmit`), unified boxed array fold/map helpers
+    (`BoxedArrayOps`, `__purust_boxed_slice_cow`), and kept `Value::clone_heap`
+    / `drop_heap` outlined while retaining inline scalar `is_copy_value` fast
+    paths.
+- **Parametric ADT monomorphization (`AdtMonomorph`)**:
+  - Extended `AdtMonomorph` to propagate monomorphic private ADTs across
+    standard polymorphic containers (`Either`, `Maybe`) while preserving
+    conservative escape barriers (such as `unsafeCoerce`).
+
+### Fixed
+
+- **Parallel `Aff` runtime initialization (`purust-aff`)**:
+  - Isolated `LazyAffInitScope` with a thread-local override (`LOCAL_LAZY_AFF_INIT`)
+    and `Arc::ptr_eq`-guarded global cleanup so parallel `cargo test` threads
+    no longer race on shared `Aff` runtime initialization.
+- **Windows MSVC time FFI compatibility (`purust-js-date`, `purust-now`)**:
+  - Pinned updated `purust-js-date` and `purust-now` revisions using MSVC
+    `_localtime64_s` / `_mktime64` / `_mkgmtime64`.
+
+### Dependencies
+
+- Pinned updated revisions in `bootstrap-sources.json` and `flake.nix`:
+  `purust-aff` (`0d7b098989af`), `purust-arrays` (`35b28e197a37`), `purust-st`
+  (`6bc08f84b76c`), `purust-effect` (`b81bad29d4ed`),
+  `purust-node-event-emitter` (`578e7c0d204f`), `purust-js-date`
+  (`f35a873e43aa`), `purust-now` (`f70fbebf87e3`), and `polypurs`
+  (`8427cba7464d`).
+
+## [1.2.0] - 2026-12-26
+
+### Added
+
+- **Opt-in persistent build daemon (`Purust.Daemon`, `--daemon`, `purust daemon`)**:
+  - Added an opt-in background build daemon over a private (`0600`) Unix socket
+    that keeps Spago discovery, `mu` `WarmMuCache` interfaces, PBO metadata,
+    and workspace file snapshots warm in RAM across incremental builds (with
+    transparent local fallback, 30-minute idle shutdown, and daemon-safe
+    `PhaseArena::enter_process()` / `exit_process()` slab lifecycle).
 - **Reproducible Cargo lockfile enforcement (`--locked`)**:
   - Added the `--locked` CLI flag across all compiler hosts (JS, Rust, Go) to
     pass `--locked` directly to `cargo build`, and synchronized root
@@ -72,8 +275,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Dependencies
 
-- Pinned embedded `mu` (`a7e0bc55a764`), `purescript-backend-optimizer`
-  (`faaa1e9280af`), `purust-node-http` (`56250572dd37`), `purust-node-net`
+- Pinned embedded `mu` (`93cebc1e6840`), `purescript-backend-optimizer`
+  (`318e8044d773`), `purust-node-http` (`56250572dd37`), `purust-node-net`
   (`f090b25c358f`), and `purust-node-process` (`0e13b15d604a`) in
   `bootstrap-sources.json` and `flake.nix`.
 

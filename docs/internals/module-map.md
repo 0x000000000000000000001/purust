@@ -73,6 +73,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Analysis.LocalNames`<br>`src/Purust/Analysis/LocalNames.purs` | Prepare | Assigns deterministic collision-free local Rust variable names across nested scopes. |
 | `Purust.Analysis.ModuleMetadata`<br>`src/Purust/Analysis/ModuleMetadata.purs` | Prepare | Builds global arities, class field tables, and record shape inventories across modules. |
 | `Purust.Analysis.RecordLayouts`<br>`src/Purust/Analysis/RecordLayouts.purs` | Prepare | Whole-program uniform-scalar layout analysis for closed PureScript records with `DynamicRecord` widening fallback. |
+| `Purust.Analysis.RecordLayoutKinds`<br>`src/Purust/Analysis/RecordLayoutKinds.purs` | Prepare | Field-kind types, physical layout bounds, and Rust boxing/unboxing templates for closed record layouts. |
 
 ## Optimization and Specialization Rewrites
 
@@ -143,6 +144,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | Module | Phase | Responsibility |
 | --- | --- | --- |
 | `Purust.CodeGen`<br>`src/Purust/CodeGen.purs` | Emit | Thin top-level orchestrator emitting module headers, ADT/class definitions, bindings, and worker exports. |
+| `Purust.CodeGen.CompanionPruning`<br>`src/Purust/CodeGen/CompanionPruning.purs` | Emit | ASCII string-op relevance fixpoint and transitive dead private companion pruning for module emission. |
 | `Purust.CodeGen.Types`<br>`src/Purust/CodeGen/Types.purs` | Emit | Shared codegen options, module/expression contexts (`ExprCtx`), and the `EmitExprFn` callback type. |
 | `Purust.CodeGen.TypeRepr`<br>`src/Purust/CodeGen/TypeRepr.purs` | Emit | Public facade and host-accelerated naming FFI re-exporting `TypeRepr.*` modules. |
 | `Purust.CodeGen.TypeRepr.Names`<br>`src/Purust/CodeGen/TypeRepr/Names.purs` | Emit | Identifier sanitization, Rust keyword escaping, crate/module path resolution, and record struct naming. |
@@ -272,7 +274,9 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.List.TrmcEmit`<br>`src/Purust/CodeGen/List/TrmcEmit.purs` | Emit | Emits tail-recursion-modulo-cons (TRMC) iterative builders for linear recursive ADT and list constructors. |
 | `Purust.CodeGen.Map.Emit`<br>`src/Purust/CodeGen/Map/Emit.purs` | Emit | Facade re-exporting `Map`/`Set` intrinsic, string-map chain, scalarized fold-record, and flat-map emitters. |
 | `Purust.CodeGen.Map.EmitStreams`<br>`src/Purust/CodeGen/Map/EmitStreams.purs` | Emit | `Map` key/comparator lowering, stream-to-`Vec`/`HashMap` emission, and map fold-call fusion helpers. |
+| `Purust.CodeGen.Map.EmitBorrows`<br>`src/Purust/CodeGen/Map/EmitBorrows.purs` | Emit | Borrowed `Map` and borrowed `&str` projection helpers for `Data.Map` intrinsic emission. |
 | `Purust.CodeGen.Map.EmitCalls`<br>`src/Purust/CodeGen/Map/EmitCalls.purs` | Emit | Dispatches specialized `Data.Map` and `Data.Set` intrinsic calls across CoW, flat, and linear map representations. |
+| `Purust.CodeGen.Map.EmitAlterOps`<br>`src/Purust/CodeGen/Map/EmitAlterOps.purs` | Emit | Emits `Data.Map`/`Data.Set` `alter`, set-algebra, bulk construction, `pop`, and equality intrinsics. |
 | `Purust.CodeGen.Map.EmitStringChain`<br>`src/Purust/CodeGen/Map/EmitStringChain.purs` | Emit | Linear string-keyed map key encoding, chained update loops, and fused leaf emitters. |
 | `Purust.CodeGen.Map.EmitFoldRec`<br>`src/Purust/CodeGen/Map/EmitFoldRec.purs` | Emit | Emits scalarized record-accumulator folds over arrays with in-place map and collection fields. |
 | `Purust.CodeGen.Map.EmitFlatMap`<br>`src/Purust/CodeGen/Map/EmitFlatMap.purs` | Emit | Emits flat `HashMap`/`HashSet` producer expressions for read-only map let bindings. |
@@ -295,15 +299,18 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Expr.Ctors`<br>`src/Purust/CodeGen/Expr/Ctors.purs` | Emit | Expression-level ADT constructor emission, nullary singleton sharing, and Perceus reuse-cell placement. |
 | `Purust.CodeGen.Expr.Helpers`<br>`src/Purust/CodeGen/Expr/Helpers.purs` | Emit | Shared helpers for expression boxing, cloning, borrowing, and branch emission. |
 | `Purust.CodeGen.Expr.Apps`<br>`src/Purust/CodeGen/Expr/Apps.purs` | Emit | Expression-level application, constructor saturation, and record/array projection emitters. |
+| `Purust.CodeGen.Expr.AppSpecial`<br>`src/Purust/CodeGen/Expr/AppSpecial.purs` | Emit | Specialized `Data.Lazy` (`defer`/`force`) and inline/deferred `ST`/`Effect` loop application emitters. |
 | `Purust.CodeGen.Expr.UncurriedApps`<br>`src/Purust/CodeGen/Expr/UncurriedApps.purs` | Emit | Expression-level `FnN` and `EffectFnN` uncurried application emission and arity specialization. |
 | `Purust.CodeGen.Expr.Effects`<br>`src/Purust/CodeGen/Expr/Effects.purs` | Emit | Expression-level `EffectBind`, `EffectPure`, and `EffectDefer` dispatch. |
+| `Purust.CodeGen.Expr.EffectRefs`<br>`src/Purust/CodeGen/Expr/EffectRefs.purs` | Emit | Expression-level primitive `STRef` `new`/`read`/`write` effect emission. |
 | `Purust.CodeGen.Expr.Let`<br>`src/Purust/CodeGen/Expr/Let.purs` | Emit | Flat `Let`-binding dispatcher coordinating fused lookup, branch, chain, and unboxed let lowering. |
 | `Purust.CodeGen.Expr.LetFlatChain`<br>`src/Purust/CodeGen/Expr/LetFlatChain.purs` | Emit | Flat let-chain collapsing and fused flat-map, list-fold, two-list queue pop, and alt-join TCO let emitters. |
 | `Purust.CodeGen.Expr.LetScope`<br>`src/Purust/CodeGen/Expr/LetScope.purs` | Emit | Scope-preserving `Let` floating and narrowing transformations for direct lambda lowering and Perceus reuse. |
 | `Purust.CodeGen.Expr.LetTailJoin`<br>`src/Purust/CodeGen/Expr/LetTailJoin.purs` | Emit | Zero-cost labeled-block lowering for tail-only unit join-point thunks emitted for pattern guards. |
 | `Purust.CodeGen.Expr.LetMapLookup`<br>`src/Purust/CodeGen/Expr/LetMapLookup.purs` | Emit | Fused `Map.lookup` let-branch recognition and emission across borrowed, linear, flat, and alter paths. |
 | `Purust.CodeGen.Expr.LetMapAlter`<br>`src/Purust/CodeGen/Expr/LetMapAlter.purs` | Emit | Single-traversal in-place `Map` update fusion (Pattern A, B-Urec, B, and B2) for fused `Map.lookup` lets. |
-| `Purust.CodeGen.Expr.LetUnboxed`<br>`src/Purust/CodeGen/Expr/LetUnboxed.purs` | Emit | Let-binding reuse shadowing and linear, queue, string-slice, unboxed, borrowed-ADT, and direct-record lowering. |
+| `Purust.CodeGen.Expr.LetUnboxed`<br>`src/Purust/CodeGen/Expr/LetUnboxed.purs` | Emit | String-slice, unboxed, borrowed-ADT, and direct-record let-binding lowering. |
+| `Purust.CodeGen.Expr.LetUnboxedPrep`<br>`src/Purust/CodeGen/Expr/LetUnboxedPrep.purs` | Emit | Let-binding reuse shadowing, dead-cell ownership transfers, and linear-map/queue let lowering. |
 | `Purust.CodeGen.Expr.LetOptBranch`<br>`src/Purust/CodeGen/Expr/LetOptBranch.purs` | Emit | Expression-level `Let` fast-path emission for unboxed `Maybe`/`Either` bindings, borrowed `Foreign.Object` lookups, and scalar unwrapping. |
 | `Purust.CodeGen.Expr.LetFusedBranches`<br>`src/Purust/CodeGen/Expr/LetFusedBranches.purs` | Emit | Expression-level `Let` branch emission for fused collection folds, inline string loops, and read-only map lookups. |
 | `Purust.CodeGen.Expr.LetRec`<br>`src/Purust/CodeGen/Expr/LetRec.purs` | Emit | Expression-level local `LetRec` dispatcher for singleton/group loops and general recursive bindings. |
@@ -311,6 +318,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Expr.LetRecFoldEmit`<br>`src/Purust/CodeGen/Expr/LetRecFoldEmit.purs` | Emit | Specialized map-fold worker and direct entry call emission for local `LetRec` loops. |
 | `Purust.CodeGen.Expr.LetRecGeneral`<br>`src/Purust/CodeGen/Expr/LetRecGeneral.purs` | Emit | General thunk-based `LetRec` emission and inlined `Map.mapValues` `LetRec` emitter. |
 | `Purust.CodeGen.Expr.LetRecGroup`<br>`src/Purust/CodeGen/Expr/LetRecGroup.purs` | Emit | Expression-level direct mutually recursive `LetRec` group emission and worker lifting. |
+| `Purust.CodeGen.Expr.LetRecStWorker`<br>`src/Purust/CodeGen/Expr/LetRecStWorker.purs` | Emit | `STArray` worker companion emission for direct local `LetRec` groups. |
 | `Purust.CodeGen.Expr.Ops`<br>`src/Purust/CodeGen/Expr/Ops.purs` | Emit | Facade re-exporting record update, branch, and unary/binary primitive operator emitters. |
 | `Purust.CodeGen.Expr.Update`<br>`src/Purust/CodeGen/Expr/Update.purs` | Emit | Record update arm emission (unboxed record state and in-place closed-record reuse). |
 | `Purust.CodeGen.Expr.Branch`<br>`src/Purust/CodeGen/Expr/Branch.purs` | Emit | Conditional branch and boxed ADT switch emission. |
@@ -320,8 +328,9 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Emission`<br>`src/Purust/Emission.purs` | Emit | Parallel per-module Rust emission harness across compiler hosts. |
 | `Purust.PerceusLowering`<br>`src/Purust/PerceusLowering.purs` | Emit | Computes which generated ADTs and dictionaries can safely use `PerceusPtr` in threaded workspaces while preserving FFI `Arc` compatibility. |
 | `Purust.Threading`<br>`src/Purust/Threading.purs` | Emit | Detects reachable async/threaded modules or FFI and rewrites emitted Rust and prelude sources between `Rc`, `PerceusPtr`, and `Arc` / Tokio. |
-| `Purust.Workspace`<br>`src/Purust/Workspace.purs` | Emit | Emits the standalone Cargo workspace manifest, crate files, FFI wiring, and `main.rs`. |
+| `Purust.Workspace`<br>`src/Purust/Workspace.purs` | Emit | Emits the standalone Cargo workspace manifest, crate files, FFI wiring, and `main.rs` or `lib.rs`. |
 | `Purust.Workspace.Grouping`<br>`src/Purust/Workspace/Grouping.purs` | Emit | Partitions large module DAGs into shallow acyclic Cargo crate groups with persistent incremental stability and zero-rewrite submodule headers. |
+| `Purust.Workspace.Library`<br>`src/Purust/Workspace/Library.purs` | Emit | Renders the root `Cargo.toml` and `src/lib.rs` entry crate for embeddable `--lib` workspaces without `main()` or a global allocator. |
 
 ## Runtime and Collection Intrinsics
 
@@ -329,13 +338,17 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | --- | --- | --- |
 | `Purust.CodeGen.Prelude`<br>`src/Purust/CodeGen/Prelude.purs` | Runtime | Top-level `purust_core` crate assembler combining `Prelude.*` runtime template sections. |
 | `Purust.CodeGen.Prelude.Arena`<br>`src/Purust/CodeGen/Prelude/Arena.purs` | Runtime | Emits the chunked scoped `TypedArena<T>` bump allocator into `purust_core`. |
-| `Purust.CodeGen.Prelude.Records`<br>`src/Purust/CodeGen/Prelude/Records.purs` | Runtime | Generates typed `Record_*` structs, `Func1`..`Func10` closures, and `RecordA` dynamic-record helpers in `purust_core`. |
+| `Purust.CodeGen.Prelude.Records`<br>`src/Purust/CodeGen/Prelude/Records.purs` | Runtime | Generates typed `Record_*` structs, `Func1`..`Func12` closures, and `RecordA` dynamic-record helpers in `purust_core`. |
+| `Purust.CodeGen.Prelude.RecordSetMat`<br>`src/Purust/CodeGen/Prelude/RecordSetMat.purs` | Runtime | Generates record `materialize` and `set_*` methods for `purust_core::Value`. |
+| `Purust.CodeGen.Prelude.RecordDescRuntime`<br>`src/Purust/CodeGen/Prelude/RecordDescRuntime.purs` | Runtime | Generates data-driven `RecordFieldDesc` vtable and materialization runtime helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ValueImpl`<br>`src/Purust/CodeGen/Prelude/ValueImpl.purs` | Runtime | Generates the core `Value` enum, unwrapper methods, `Debug`/`PartialEq`/`Display`, and `Thunk` helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.FastExn`<br>`src/Purust/CodeGen/Prelude/FastExn.purs` | Runtime | Generates fast exception (`fast_exn`) and Church-dispatch (`church_dispatch`) runtime helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ArrayShow`<br>`src/Purust/CodeGen/Prelude/ArrayShow.purs` | Runtime | Generates typed `Int32Array`/`NumberArray` runtime helpers and `Show` formatting kernels in `purust_core`. |
 | `Purust.CodeGen.Prelude.PerceusAdt`<br>`src/Purust/CodeGen/Prelude/PerceusAdt.purs` | Runtime | Generates `PurustPerceus`, `PurustFreeze`, `PurustBoxedType`, and `PurustBoxable` runtime glue inside `purust_core`. |
 | `Purust.CodeGen.Prelude.Primitives`<br>`src/Purust/CodeGen/Prelude/Primitives.purs` | Runtime | Generates low-level numeric, string, formatting, and slice primitives inside `purust_core`. |
+| `Purust.CodeGen.Prelude.BoxedArrayOps`<br>`src/Purust/CodeGen/Prelude/BoxedArrayOps.purs` | Runtime | Generates shared non-generic boxed array map, filter, foreach, any, and all helpers inside `purust_core`. |
 | `Purust.CodeGen.Prelude.PursString`<br>`src/Purust/CodeGen/Prelude/PursString.purs` | Runtime | Generates the 16-byte immutable `PursString` runtime (SSO, static literals, O(1) zero-copy slicing, cached ASCII/unshifted flags, and COW append) inside `purust_core`. |
+| `Purust.CodeGen.Prelude.PursStringTraits`<br>`src/Purust/CodeGen/Prelude/PursStringTraits.purs` | Runtime | Trait implementations (`Eq`, `Ord`, `Hash`, `Display`, `From`), fast lexicographical comparison, and ASCII helpers for `PursString`. |
 | `Purust.CodeGen.Prelude.StackStrings`<br>`src/Purust/CodeGen/Prelude/StackStrings.purs` | Runtime | Generates stack-allocated `StackStr` and `PackedStr7` compact string types inside `purust_core`. |
 | `Purust.CodeGen.Prelude.FfiRuntime`<br>`src/Purust/CodeGen/Prelude/FfiRuntime.purs` | Runtime | Generates Level-B idiomatic FFI primitives in `purust_core` (`PurustExceptionError`, `Value` helpers, `CancelToken`, `purust_core::aff`). |
 | `Purust.CodeGen.Prelude.StringSearch`<br>`src/Purust/CodeGen/Prelude/StringSearch.purs` | Runtime | Static Rust runtime helpers for UTF-16 string search (`indexOf`, `indexOf'`, `lastIndexOf`, `lastIndexOf'`). |
@@ -372,6 +385,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.MapIntrinsics.LinearStringMaps`<br>`src/Purust/MapIntrinsics/LinearStringMaps.purs` | Emit | Emits open-addressed inline-key linear string map/set helpers for loop lowering. |
 | `Purust.MapIntrinsics.RoStrHashMap`<br>`src/Purust/MapIntrinsics/RoStrHashMap.purs` | Emit | Emits the adaptive read-only string hash map (`__PurustRoStrHashMap`) for loop-invariant lookups. |
 | `Purust.MapIntrinsics.ScopedMaps`<br>`src/Purust/MapIntrinsics/ScopedMaps.purs` | Emit | Emits stack-trailed scoped map environment runtime types (`__PurustScopedStrScalarEnv`, `__PurustScopedStrEnv`, `__PurustScopedIntScalarEnv`, `__PurustScopedIntEnv`). |
+| `Purust.MapIntrinsics.StrBTree`<br>`src/Purust/MapIntrinsics/StrBTree.purs` | Emit | Emits the compact inline CoW prefix-keyed string B-tree (`StrBTree`) backing persistent `Map String a` operations. |
 | `Purust.ModuleValues`<br>`src/Purust/ModuleValues.purs` | Runtime | Identifies eligible zero-arity module values and emits thread-local memoization cells. |
 | `Purust.NativeArrays`<br>`src/Purust/NativeArrays.purs` | Runtime | Embedded Rust runtime helpers for native `Array` operations. |
 | `Purust.RecordFields`<br>`src/Purust/RecordFields.purs` | Runtime | Embedded `RecordFields` and `SharedRecord` runtime backing dynamic records and `Foreign.Object`. |

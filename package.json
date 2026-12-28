@@ -1,6 +1,6 @@
 {
   "name": "purust",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "description": "Autonomous PureScript-to-Rust compiler",
   "license": "MIT",
   "type": "module",
@@ -86,6 +86,7 @@
     "test:install": "node --test tests/install-script.mjs",
     "test:launcher": "node --test tests/launcher.mjs",
     "test:libraries": "node tools/test-libraries.mjs",
+    "test:miri": "node tests/miri.mjs",
     "test:package": "node tools/check-package.mjs",
     "test:passing": "node tools/test-passing.mjs",
     "test:smoke": "node tools/release/release-smoke.mjs",

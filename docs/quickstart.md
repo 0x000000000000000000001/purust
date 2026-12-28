@@ -101,7 +101,7 @@ cd ..
 git clone https://github.com/0x000000000000000000001/purust-prelude.git
 git -C purust-prelude checkout --detach 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
 git clone https://github.com/0x000000000000000000001/purust-effect.git
-git -C purust-effect checkout --detach 812e11f6d4e28477e6f1b9df220c549a9f5b1600
+git -C purust-effect checkout --detach b81bad29d4ed3ee3525611112e6c6f8e72935cf8
 git clone https://github.com/0x000000000000000000001/purust-console.git
 git -C purust-console checkout --detach ae4f0510649d5ff41372a7ec8ff174338a274309
 cd hello
@@ -180,7 +180,7 @@ workspace:
       ref: 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
     effect:
       git: https://github.com/0x000000000000000000001/purust-effect.git
-      ref: 812e11f6d4e28477e6f1b9df220c549a9f5b1600
+      ref: b81bad29d4ed3ee3525611112e6c6f8e72935cf8
     console:
       git: https://github.com/0x000000000000000000001/purust-console.git
       ref: ae4f0510649d5ff41372a7ec8ff174338a274309

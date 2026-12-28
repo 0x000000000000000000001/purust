@@ -1,6 +1,8 @@
 -- | Top-level binding group emission (workers, unboxed/borrowed/HO companions, module values).
 module Purust.CodeGen.Bindings
-  ( codegenBindingGroup
+  ( PrivateCompanion
+  , codegenBindingGroup
+  , codegenBindingGroupSplit
   ) where
 
 import Prelude
@@ -51,6 +53,11 @@ type BindingOptions =
   , externalStrBorrowFns :: Map.Map String (Set.Set Int)
   }
 
+type PrivateCompanion =
+  { names :: Array String
+  , code :: String
+  }
+
 type EmittedBinding =
   { paramsCode :: String
   , retCode :: String
@@ -59,6 +66,7 @@ type EmittedBinding =
   , alreadyWrappedLoop :: Boolean
   , borrowCompanion :: Maybe BorrowCompanionSpec
   , hoCompanion :: String
+  , privateCompanions :: Array PrivateCompanion
   , effCompanion :: String
   }
 
@@ -74,8 +82,24 @@ codegenBindingGroup
   -> Map.Map String (Array (Tuple String ExprType))
   -> BackendBindingGroup Ident NeutralExpr
   -> { code :: String, arities :: Map.Map String ExprType }
-codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseContext aritiesMap globalClassFields group =
-  if Array.null group.bindings then { code: "", arities: aritiesMap }
+codegenBindingGroup emitExpr options valueEnums modName modNameStr allZeroArity reuseContext aritiesMap globalClassFields group =
+  let res = codegenBindingGroupSplit emitExpr options valueEnums modName modNameStr allZeroArity reuseContext aritiesMap globalClassFields group
+  in { code: foldMap _.code res.privateCompanions <> res.code, arities: res.arities }
+
+codegenBindingGroupSplit
+  :: EmitExprFn
+  -> BindingOptions
+  -> ValueEnums
+  -> ModuleName
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> BackendBindingGroup Ident NeutralExpr
+  -> { code :: String, privateCompanions :: Array PrivateCompanion, arities :: Map.Map String ExprType }
+codegenBindingGroupSplit emitExpr options valueEnums _ modNameStr allZeroArity reuseContext aritiesMap globalClassFields group =
+  if Array.null group.bindings then { code: "", privateCompanions: [], arities: aritiesMap }
   else
     let
       renames = options.fieldRenames
@@ -177,16 +201,23 @@ codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseC
               ModuleValues.memoizedBody options.threaded identName emitted.retCode bodyCodeWithLoop
             else bodyCodeWithLoop
           staticSliceComp = case Map.lookup identName reuseContext.constStaticSliceCafs of
-            Just cs -> "#[inline]\nfn " <> identName <> "__static_slice() -> &'static [" <> cs.elemRustTy <> "] {\n    " <> cs.staticLit <> "\n}\n\n"
-            Nothing -> ""
-          emittedWithSlice = if staticSliceComp == "" then emitted else emitted { hoCompanion = emitted.hoCompanion <> staticSliceComp }
+            Just cs -> [ { names: [ identName <> "__static_slice" ], code: "#[inline]\nfn " <> identName <> "__static_slice() -> &'static [" <> cs.elemRustTy <> "] {\n    " <> cs.staticLit <> "\n}\n\n" } ]
+            Nothing -> []
+          allPrivateComps = emitted.privateCompanions <> staticSliceComp
+          emittedRoot = emitted { privateCompanions = [] }
         in case emitted.isFunc, Map.lookup identName reuseContext.uncurriedFns of
           false, Just sig ->
-            emitUncurriedBinding { emitExpr, threaded: options.threaded, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, rawIdentName, identName, retCode: emitted.retCode, bodyCodeFinal, rawBodyCode: bodyCodeWithLoop, memoizeCaf: isMemoizedUncurriedCaf, expr, sig }
+            { code: emitUncurriedBinding { emitExpr, threaded: options.threaded, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, rawIdentName, identName, retCode: emitted.retCode, bodyCodeFinal, rawBodyCode: bodyCodeWithLoop, memoizeCaf: isMemoizedUncurriedCaf, expr, sig }
+            , privateCompanions: allPrivateComps
+            }
           _, _ ->
-            renderBindingRust group.recursive isSelfRecursive isConstInlineRecCaf reuseContext globalClassFields rawIdentName identName inferredType expr emittedWithSlice bodyCodeFinal
-      code = foldMap emitOne group.bindings
-    in { code, arities: mergedArities }
+            { code: renderBindingRust group.recursive isSelfRecursive isConstInlineRecCaf reuseContext globalClassFields rawIdentName identName inferredType expr emittedRoot bodyCodeFinal
+            , privateCompanions: allPrivateComps
+            }
+      emittedList = map emitOne group.bindings
+      code = foldMap _.code emittedList
+      privateCompanions = Array.concatMap _.privateCompanions emittedList
+    in { code, privateCompanions, arities: mergedArities }
 
 emitFuncBinding
   :: EmitExprFn -> Boolean -> Boolean -> Boolean -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
@@ -212,6 +243,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
     bound = Map.fromFoldable (map (\(Tuple k v) -> Tuple (if k == "_" then "_" else sanitizeIdent k) v) paramPairs)
     nativeOverride =
       if reuseContext.hasStandardMap then MapIntrinsics.overrideMapBinding rawIdentName deduped
+      else if modNameStr == "Data_Map" && Map.member "Data_Map_Internal_Node" mergedArities then MapIntrinsics.overrideDataMapBinding rawIdentName deduped
       else if reuseContext.hasStandardListTypes then ListIntrinsics.overrideListTypesBinding rawIdentName deduped
       else if reuseContext.hasStandardListMod then ListIntrinsics.overrideListBinding rawIdentName deduped
       else if modNameStr == "Data_String_CodePoints" then
@@ -382,7 +414,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
       }
     hoComp = buildHoCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, bound
-      , identName, expr, deduped, argTypes, paramPairs, retType, extracted, hasBorrowComp: isJust comp
+      , identName, isSelfRecursive, mbLoop, expr, deduped, argTypes, paramPairs, retType, extracted, hasBorrowComp: isJust comp
       }
     roStrMapComp = emitRoStrMapCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, bound, identName, isSelfRecursive
@@ -394,17 +426,26 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
       _ -> ""
     urecComp = case Map.lookup identName reuseContext.unboxedRecStateFns, extracted of
       Just urecSpec, Just (Tuple _ urecBody) | isNothing nativeOverride && isNothing mbDirectEff ->
-        emitUnboxedRecStateCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields identName isSelfRecursive paramPairs urecBody urecSpec
-      _, _ -> ""
+        let c = emitUnboxedRecStateCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields identName isSelfRecursive paramPairs urecBody urecSpec
+        in if c == "" then [] else [ { names: [ urecSpec.urecName ], code: c } ]
+      _, _ -> []
     recValComp = case Map.lookup identName reuseContext.tcoRecValFns, extracted of
       Just rvInfo, Just (Tuple _ rvBody) | isNothing nativeOverride && isNothing mbDirectEff ->
-        emitTcoRecValCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext: fnReuseContext, mergedArities, globalClassFields, bound, identName, deduped, argTypes, paramPairs, retType, body: rvBody, rvInfo }
-      _, _ -> ""
+        let c = emitTcoRecValCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext: fnReuseContext, mergedArities, globalClassFields, bound, identName, deduped, argTypes, paramPairs, retType, body: rvBody, rvInfo }
+        in if c == "" then [] else [ { names: [ identName <> "__rec_val" ], code: c } ]
+      _, _ -> []
+    strIntoPubComp = case extracted of
+      Just (Tuple _ siBody) | isNothing nativeOverride && isNothing mbDirectEff && map _.isPublic (Map.lookup identName reuseContext.stringIntoFns) == Just true ->
+        emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName isSelfRecursive paramPairs siBody
+      _ -> ""
     strIntoComp = case extracted of
       Just (Tuple _ siBody) | isNothing nativeOverride && isNothing mbDirectEff ->
-        emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName isSelfRecursive paramPairs siBody
-          <> emitOptStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName paramPairs siBody
-      _ -> ""
+        let cPriv = if map _.isPublic (Map.lookup identName reuseContext.stringIntoFns) == Just true then ""
+                    else emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName isSelfRecursive paramPairs siBody
+            cOpt = emitOptStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName paramPairs siBody
+        in (if cPriv == "" then [] else [ { names: [ identName <> "__into" ], code: cPriv } ])
+            <> (if cOpt == "" then [] else [ { names: [ identName <> "__opt_into" ], code: cOpt } ])
+      _ -> []
     flatRecComp = case Map.lookup identName reuseContext.flatRecFns of
       Just frSpec | isNothing nativeOverride && isNothing mbDirectEff ->
         let frExt = case extracted of
@@ -412,9 +453,10 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
               Nothing -> extractFlatRecAbs modNameStr mergedArities globalClassFields isSelfRecursive argTypes retType expr
         in case frExt of
           Just (Tuple frRawParams frBody) ->
-            emitFlatRecCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, identName, deduped: dedupArgs frRawParams, argTypes, body: frBody, spec: frSpec }
-          Nothing -> ""
-      _ -> ""
+            let c = emitFlatRecCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, identName, deduped: dedupArgs frRawParams, argTypes, body: frBody, spec: frSpec }
+            in if c == "" then [] else [ { names: [ identName <> "__flatrec" ], code: c } ]
+          Nothing -> []
+      _ -> []
     slComp = case Map.lookup identName reuseContext.sliceForwardFns, extracted, mbValBorrow of
       Just slParams, Just _, Just _ | isNothing nativeOverride && isNothing mbDirectEff ->
         let slReuse = Array.foldl (\r (Tuple k sp) ->
@@ -450,8 +492,14 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
               Nothing -> codegenExprTypeWithValueEnums valueEnums modNameStr true retType
             slNonRec = not (String.contains (Pattern (identName <> "__sl(")) slBody) && not (String.contains (Pattern (identName <> "(")) slBody)
             slInline = if not isMutRec && slNonRec && String.length slBody <= 25000 then "#[inline]\n" else ""
-        in slInline <> "fn " <> identName <> "__sl" <> slGenStr <> "(" <> slParamsCode <> ")" <> (if slRetCode == "" then "" else " -> " <> slRetCode) <> " {\n" <> slBody <> "\n}\n\n"
-      _, _, _ -> ""
+            c = slInline <> "fn " <> identName <> "__sl" <> slGenStr <> "(" <> slParamsCode <> ")" <> (if slRetCode == "" then "" else " -> " <> slRetCode) <> " {\n" <> slBody <> "\n}\n\n"
+        in [ { names: [ identName <> "__sl" ], code: c } ]
+      _, _, _ -> []
+    privCompList =
+      (if hoComp == "" then [] else [ { names: [ identName <> "__ho" ], code: hoComp } ])
+      <> (if roStrMapComp == "" then [] else [ { names: [ identName <> "__ro_strmap" ], code: roStrMapComp } ])
+      <> (if spineComp == "" then [] else [ { names: [ identName <> "__into_spine", identName <> "__with_spine" ], code: spineComp } ])
+      <> urecComp <> recValComp <> strIntoComp <> flatRecComp <> slComp
     effComp = emitEffCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound, identName, isSelfRecursive, deduped, paramPairs, pCode, mbDirectEff }
     finalParamsCode = case mbDirectEff of
@@ -464,7 +512,8 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
     , isFunc: true
     , alreadyWrappedLoop: topWrappedLoop
     , borrowCompanion: comp
-    , hoCompanion: hoComp <> scopedComp <> roStrMapComp <> spineComp <> urecComp <> recValComp <> strIntoComp <> flatRecComp <> slComp
+    , hoCompanion: scopedComp <> strIntoPubComp
+    , privateCompanions: privCompList
     , effCompanion: effComp
     }
 
@@ -488,7 +537,7 @@ emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reu
             in (if p == "_" then "" else "mut ") <> p <> ": " <> ptStr) deduped
           retCode = codegenExprTypeWithValueEnums valueEnums modNameStr true (extractFinalRetType inferredType)
           genResult = genAbs emitExpr renames valueEnums modNameStr allZeroArity reuseContext mbLoop mergedArities globalClassFields Map.empty Set.empty deduped inferredType body
-      in { paramsCode: pCode, retCode, bodyCode: genResult, isFunc: true, alreadyWrappedLoop: false, borrowCompanion: Nothing, hoCompanion: "", effCompanion: "" }
+      in { paramsCode: pCode, retCode, bodyCode: genResult, isFunc: true, alreadyWrappedLoop: false, borrowCompanion: Nothing, hoCompanion: "", privateCompanions: [], effCompanion: "" }
     _ ->
       let eqCompanionAndBody = buildEqCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields identName
           bodyCodeFinalVal = case eqCompanionAndBody of
@@ -507,6 +556,7 @@ emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reu
         , alreadyWrappedLoop: false
         , borrowCompanion: Nothing
         , hoCompanion: fromMaybe "" (map _.comp eqCompanionAndBody)
+        , privateCompanions: []
         , effCompanion: ""
         }
 
@@ -528,23 +578,23 @@ renderBindingRust isGroupRec isSelfRecursive isConstInlineRecCaf reuseContext gl
       && not (String.contains (Pattern (identName <> "__aborrow(")) bodyCodeFinal)
       && not (String.contains (Pattern (identName <> "__pborrow(")) bodyCodeFinal)
       && not (String.contains (Pattern (identName <> "__vborrow(")) bodyCodeFinal)
-    bodySmallForInline = String.length bodyCodeFinal <= 3500
+    bodySmallForInline = String.length bodyCodeFinal <= 1000
     shouldInline = not reuseContext.devMode && rawIdentName /= "main"
       && (isConstInlineRecCaf || (isFunc && (Set.member identName reuseContext.functionIterators
           || isPureTcoSmall
           || (case Map.lookup identName reuseContext.unboxedRetFns of
-                Just (UnboxedRecord _) -> exprSizeWithin 120 expr && bodySmallForInline
-                Just UnboxedStrArray -> exprSizeWithin 140 expr && bodySmallForInline
-                Just (UnboxedTuple _ _) -> exprSizeWithin 80 expr && bodySmallForInline
-                Just (UnboxedEitherTuple _ _ _) -> exprSizeWithin 90 expr && bodySmallForInline
-                Just (UnboxedEither _ _) -> exprSizeWithin 80 expr && bodySmallForInline
-                Just (UnboxedMaybe _) -> exprSizeWithin 80 expr && bodySmallForInline
-                Just (UnboxedAdt _) -> exprSizeWithin 80 expr && bodySmallForInline
+                Just (UnboxedRecord _) -> exprSizeWithin 50 expr && bodySmallForInline
+                Just UnboxedStrArray -> exprSizeWithin 60 expr && bodySmallForInline
+                Just (UnboxedTuple _ _) -> exprSizeWithin 45 expr && bodySmallForInline
+                Just (UnboxedEitherTuple _ _ _) -> exprSizeWithin 45 expr && bodySmallForInline
+                Just (UnboxedEither _ _) -> exprSizeWithin 45 expr && bodySmallForInline
+                Just (UnboxedMaybe _) -> exprSizeWithin 45 expr && bodySmallForInline
+                Just (UnboxedAdt _) -> exprSizeWithin 45 expr && bodySmallForInline
                 _ -> false)
           || (not isSelfRecursive && not isGroupRec
-              && (exprSizeWithin 40 expr
-                  || (Map.member identName reuseContext.sborrowAsciiFns && exprSizeWithin 55 expr && bodySmallForInline)
-                  || (Array.any isDictOrFuncTy fnArgTypes && exprSizeWithin 120 expr && bodySmallForInline))))))
+              && ((exprSizeWithin 28 expr && bodySmallForInline)
+                  || (Map.member identName reuseContext.sborrowAsciiFns && exprSizeWithin 35 expr && bodySmallForInline)
+                  || (Array.any isDictOrFuncTy fnArgTypes && exprSizeWithin 50 expr && bodySmallForInline))))))
     inlineAttr = if shouldInline then "#[inline]\n" else ""
   in case borrowCompanion of
     Just bc ->

@@ -130,12 +130,26 @@ sumTags :: List Tag -> Int
 sumTags Nil = 0
 sumTags (Cons (Tag v) xs) = addInt v (sumTags xs)
 
+-- Top-level CAF holding an adapted closure inside a dictionary/record stored
+-- in thread-local module_values::Cell so TLS teardown exercises Guard::drop
+-- after __purust_func_adapters::TABLE destruction.
+newtype BoxFn = BoxFn (Int -> Int)
+
+mkBoxFn :: Int -> BoxFn
+mkBoxFn k = BoxFn (\\x -> addInt x k)
+
+cafBoxDict :: { apply :: Int -> Int }
+cafBoxDict =
+  let BoxFn f = mkBoxFn 10
+  in { apply: f }
+
 main :: Effect Unit
 main =
   let
     -- Large N=12000 tests O(n) scaling (O(n^2) took >1s at 12k)
     i1 = sumList (bind (mkList 12000) (\\x -> Cons x Nil))
     i2 = sumList2 (bind (mkList2 12000) (\\x -> Cons2 x Nil2))
+    cafV = cafBoxDict.apply 32
     -- Multi-type coverage: Number (NaN, -0.0, +/-Inf), String, Boolean, Record, ADT, newtype
     nums = Cons nanVal (Cons negZeroVal (Cons posInfVal (Cons negInfVal Nil)))
     numOut = joinNumBits (bind nums (\\x -> Cons x Nil))
@@ -152,6 +166,7 @@ main =
       <> ";" <> showInt (sumRecords recs)
       <> ";" <> showInt (sumPayloads adts)
       <> ";" <> showInt (sumTags tags)
+      <> ";" <> showInt cafV
   in seqEff (printLine summary) (printLine "ok")
 `);
 
@@ -188,6 +203,7 @@ pub fn negInfVal() -> f64 { f64::NEG_INFINITY }
       '10',
       '15',
       '13',
+      '42',
     ].join(';');
 
     for (const threaded of [false, true]) {

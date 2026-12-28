@@ -16,7 +16,7 @@ import Control.Alternative (guard)
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import Data.String as String
@@ -303,13 +303,17 @@ hoistUntouchedPropsForBoxedPoke typedLayouts renames valueEnums currentMod known
                                        Just fldKind ->
                                          if fieldKindMatchesType fldKind fieldTy then fieldKindReadExpr currentMod fldKind ("__rr." <> recordFieldIdent renames k)
                                          else fieldKindBoxExpr fldKind ("__rr." <> recordFieldIdent renames k) <> um
-                                       Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> um
+                                       Nothing -> case lookupRecordRefFieldKind typedLayouts rec.structName k of
+                                         Just rk -> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames k) <> um
+                                         Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> um
                                  in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&(" <> baseNm <> ")) { " <> directVal <> " } else { ((&(" <> baseNm <> ")).__purust_borrow_" <> fk <> "_slow())" <> um <> " }"
                                Just um, _ -> "(&(" <> baseNm <> ")).__purust_borrow_" <> fk <> "()" <> um
                                Nothing, Just rec | Set.member k rec.fieldSet ->
                                  let directVal = case lookupRecordFieldKind typedLayouts rec.structName k of
                                        Just fldKind -> fieldKindBoxExpr fldKind ("__rr." <> recordFieldIdent renames k)
-                                       Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()"
+                                       Nothing -> case lookupRecordRefFieldKind typedLayouts rec.structName k of
+                                         Just rk -> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames k)
+                                         Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()"
                                  in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&(" <> baseNm <> ")) { " <> directVal <> " } else { (&(" <> baseNm <> ")).__purust_dyn_get_slow(" <> show k <> ") }"
                                Nothing, _ -> "(" <> baseNm <> ").get_" <> fk <> "()"
                          in { vn, fieldTy, decl: "    let mut " <> vn <> " = " <> readExpr <> ";\n" }

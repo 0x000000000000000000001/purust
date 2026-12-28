@@ -22,7 +22,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Purust.Analysis.RecordLayouts (resolveSpecializedRecordStruct)
+import Purust.Analysis.RecordLayouts (copyLayoutsOf, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), LoopContext, PayloadGuess(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
@@ -133,7 +133,7 @@ matchMapValuesFold renames currentMod reuseContext aritiesMap mp =
                   propTys = map (\(Prop k pv) -> Tuple k (unwrapType (inferTypeExpr currentMod aritiesMap Map.empty Map.empty pv))) props
                   sn = resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseSn propTys
               in if baseSn /= "Record_a" && Set.member shapeKey reuseContext.knownRecordShapes then
-                   case Map.lookup sn reuseContext.typedRecordLayouts of
+                   case Map.lookup sn (copyLayoutsOf reuseContext.typedRecordLayouts) of
                      Just fldMap | Array.all (\k -> Map.member k fldMap) ks ->
                        Just { structName: sn, fieldSet: Set.fromFoldable ks }
                      _ -> Nothing
@@ -295,8 +295,14 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                 "}"
           in boxUnbox renames valueEnums globalClassFields currentMod appTy Any fusedCode
         Nothing ->
-          let mCode = boxToWithAlive mapTy bound alive mp
-          in boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ let __mv_m = " <> mCode <> "; " <> mapPfx <> "__purust_map_values_to_array(__mv_m.as_ref()) }")
+          case localVarName mp of
+            Just mNm | Set.member mNm reuseContext.borrowedAdtVars ->
+              boxUnbox renames valueEnums globalClassFields currentMod appTy Any (mapPfx <> "__purust_map_values_to_array(" <> mNm <> ")")
+            Just mNm | Set.member mNm reuseContext.borrowedRcAdtVars ->
+              boxUnbox renames valueEnums globalClassFields currentMod appTy Any (mapPfx <> "__purust_map_values_to_array(" <> mNm <> ".as_ref())")
+            _ ->
+              let mCode = boxToWithAlive mapTy bound alive mp
+              in boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ let __mv_m = " <> mCode <> "; " <> mapPfx <> "__purust_map_values_to_array(__mv_m.as_ref()) }")
 
     UnfoldrArray { step, init } ->
       case extractDirectAbsParams 1 step of

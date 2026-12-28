@@ -43,7 +43,7 @@ import PureScript.Backend.Optimizer.Semantics
   )
 import PureScript.Backend.Optimizer.Syntax (Level(..))
 import Purust.Analysis.ASTCollector (ShapeOccurrence)
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts(..), copyLayoutsOf, refLayoutsOf)
 import Purust.Cache.Bin
   ( BinBytes
   , BinReader
@@ -320,6 +320,25 @@ readRecordFieldKind r = readU8 r >>= case _ of
   _ -> do
     failReader r
     pure FieldInt
+
+writeRecordRefFieldKind :: BinWriter -> RecordRefFieldKind -> Effect Unit
+writeRecordRefFieldKind w = case _ of
+  FieldString -> writeU8 w 0
+  FieldBoxedRecord sn -> do
+    writeU8 w 1
+    writeStr w sn
+  FieldPerceus -> writeU8 w 2
+  FieldBoxedArray -> writeU8 w 3
+
+readRecordRefFieldKind :: BinReader -> Effect RecordRefFieldKind
+readRecordRefFieldKind r = readU8 r >>= case _ of
+  0 -> pure FieldString
+  1 -> FieldBoxedRecord <$> readStr r
+  2 -> pure FieldPerceus
+  3 -> pure FieldBoxedArray
+  _ -> do
+    failReader r
+    pure FieldString
 
 -- | Compute a deterministic SHA-256 fingerprint of a module's codegen-visible interface.
 writeUnboxedRetKind :: BinWriter -> UnboxedRetKind -> Effect Unit
@@ -605,7 +624,8 @@ encodeGlobalState st = do
   writeStr w st.contextKey
   writeMap w writeStr writeStr st.monoSigByMod
   writeMap w writeStr writeStr st.recordTypesByMod
-  writeMap w writeStr (\w' fm -> writeMap w' writeStr writeRecordFieldKind fm) st.typedRecordLayouts
+  writeMap w writeStr (\w' fm -> writeMap w' writeStr writeRecordFieldKind fm) (copyLayoutsOf st.typedRecordLayouts)
+  writeMap w writeStr (\w' fm -> writeMap w' writeStr writeRecordRefFieldKind fm) (refLayoutsOf st.typedRecordLayouts)
   finishWriter w
 
 decodeGlobalState :: BinBytes -> Effect (Maybe GlobalCacheState)
@@ -615,7 +635,9 @@ decodeGlobalState bytes = openWireReader bytes >>= case _ of
     contextKey <- readStr wr.r
     monoSigByMod <- readMap wr.r readStr readStr
     recordTypesByMod <- readMap wr.r readStr readStr
-    typedRecordLayouts <- readMap wr.r readStr (\r' -> readMap r' readStr readRecordFieldKind)
+    copyLayouts <- readMap wr.r readStr (\r' -> readMap r' readStr readRecordFieldKind)
+    refLayouts <- readMap wr.r readStr (\r' -> readMap r' readStr readRecordRefFieldKind)
+    let typedRecordLayouts = TypedRecordLayouts { copy: copyLayouts, ref: refLayouts }
     done <- wireReaderAtEnd wr
     pure $ if not done then Nothing else Just
       { contextKey, monoSigByMod, recordTypesByMod, typedRecordLayouts }

@@ -183,7 +183,7 @@ type FreshSaveInput =
 hashContext :: CacheContext -> String
 hashContext ctx =
   Bin.sha256Utf8 $ String.joinWith "\x00"
-    [ "purust/native-cache-v6"
+    [ "purust/native-cache-v7"
     , ctx.exeFingerprint
     , show ctx.devMode
     , show ctx.threadedFlag

@@ -377,15 +377,33 @@ emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity reuse
                 else
                   mkForLoop "        for __ct_el in __ct_arr.array_iter() {" bindElIter valCodeOwned
               useScalarFast = unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any
+              useCtClos = String.length valCodeOwned > 180
+                && not (String.contains (Pattern "return ") valCodeOwned)
+                && not (String.contains (Pattern "break '") valCodeOwned)
+                && not (String.contains (Pattern "continue '") valCodeOwned)
             in
-              if useScalarFast then
+              if useCtClos then
+                let idxArgDecl = if spec.withIndex then "__ct_i: usize, " else ""
+                    idxCall = if spec.withIndex then "__ct_i, " else ""
+                    iterSuffix = if spec.withIndex then ".enumerate()" else ""
+                    bindElClos =
+                      if canBorrowRefVal then if elParam /= "_" then "            let " <> elParam <> " = __ct_el;\n" else ""
+                      else if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__ct_el.clone()" <> ";\n" else ""
+                    vExpr = if canBorrowRefVal then valCodeBorrowed else valCodeOwned
+                in "    let mut __ct_step = |mut __ct_acc: " <> accTyStr <> ", " <> idxArgDecl <> "__ct_el: &crate::UnknownType| -> " <> accTyStr <> " {\n" <> bindIdx <> bindElClos <> "        " <> updateAcc vExpr <> "\n        __ct_acc\n    };\n" <>
+                   "    if let std::option::Option::Some(__ct_vals) = __ct_arr.boxed_array_slice_now() {\n" <>
+                   "        for " <> (if spec.withIndex then "(__ct_i, __ct_el)" else "__ct_el") <> " in __ct_vals.iter()" <> iterSuffix <> " { __ct_acc = __ct_step(__ct_acc, " <> idxCall <> "__ct_el); }\n" <>
+                   "    } else {\n" <>
+                   "        for " <> (if spec.withIndex then "(__ct_i, __ct_el)" else "__ct_el") <> " in __ct_arr.array_iter()" <> iterSuffix <> " { __ct_acc = __ct_step(__ct_acc, " <> idxCall <> "&__ct_el); }\n" <>
+                   "    }\n"
+              else if useScalarFast then
                 "    match purust_core::IntItemsRef::from(" <> arrRefArg <> ") {\n" <>
                 (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__ct_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__ct_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
                 (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__ct_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
                 "        purust_core::IntItemsRef::Boxed(__ct_vals) => {\n" <> sliceLoop <> "\n        }\n" <>
-                "        _ => purust_core::cold_call(|| {\n" <> iterLoop <> "\n        }),\n    }\n"
+                "        _ => {\n" <> iterLoop <> "\n        },\n    }\n"
               else
-                "    if let std::option::Option::Some(__ct_vals) = __ct_arr.boxed_array_slice_now() {\n" <> sliceLoop <> "\n    } else {\n        purust_core::cold_call(|| {\n" <> iterLoop <> "\n        });\n    }\n"
+                "    if let std::option::Option::Some(__ct_vals) = __ct_arr.boxed_array_slice_now() {\n" <> sliceLoop <> "\n    } else {\n" <> iterLoop <> "\n    }\n"
           Nothing ->
             let
               fnExpectedTy = if spec.withIndex then Func [ Int, Any ] accTy else Func [ Any ] accTy

@@ -259,6 +259,8 @@ collectHoistableLoopArraysMany
   -> Array NeutralExpr
   -> Array { varName :: String, kind :: String, isPoly :: Boolean, adtInner :: Maybe { innerAdt :: String, isScalarAdt :: Boolean } }
 collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots =
+  if not (Array.all (exprSizeWithin 1200) roots) then []
+  else
   let
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n

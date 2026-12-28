@@ -449,7 +449,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                         "            let __ip_next: usize = (" <> scSpec.idxParam <> " as usize) + 1;\n" <>
                         "            if " <> scSpec.writeVar <> " < __ip_next {\n" <>
                         "                let __ip_tail = " <> scSpec.vecVar <> ".len() - __ip_next;\n" <>
-                        "                unsafe { std::ptr::copy(" <> scSpec.vecVar <> ".as_ptr().add(__ip_next), " <> scSpec.vecVar <> ".as_mut_ptr().add(" <> scSpec.writeVar <> "), __ip_tail); " <> scSpec.vecVar <> ".set_len(" <> scSpec.writeVar <> " + __ip_tail); }\n" <>
+                        "                unsafe { let __ip_p = " <> scSpec.vecVar <> ".as_mut_ptr(); std::ptr::copy(__ip_p.add(__ip_next), __ip_p.add(" <> scSpec.writeVar <> "), __ip_tail); " <> scSpec.vecVar <> ".set_len(" <> scSpec.writeVar <> " + __ip_tail); }\n" <>
                         "            }\n" <>
                         "            " <> scSpec.writeVar <> " = " <> scSpec.vecVar <> ".len();\n" <>
                         "            " <> assignsCode <> "\n" <>

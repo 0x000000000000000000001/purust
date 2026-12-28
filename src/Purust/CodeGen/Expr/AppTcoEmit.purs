@@ -12,13 +12,14 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Set as Set
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
-import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedAdtArg, emitBorrowedStrArg)
+import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedAdtArg, emitBorrowedAdtArgWith, emitBorrowedRefValArg, emitBorrowedStrArg, emitDirectRecArg)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.List.Analysis (matchTwoListQueueUpdate, queueAliasesFor)
@@ -232,9 +233,12 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                else if isBorrowedAdtParam then
                  let mbAb = mbLoop >>= \l -> case Map.lookup l.name reuseContext.adtBorrowFns of
                        Just ab -> Just ab
-                       Nothing -> map (\a -> { paramIdx: a.paramIdx, adtRepr: a.adtRepr, innerAdt: a.innerAdt, rcBorrow: false }) (Map.lookup l.name reuseContext.localAdtBorrowLoops)
+                       Nothing -> case Map.lookup l.name reuseContext.localAdtBorrowLoops of
+                         Just a -> Just { paramIdx: a.paramIdx, adtRepr: a.adtRepr, innerAdt: a.innerAdt, rcBorrow: false }
+                         Nothing -> Map.lookup l.name reuseContext.localDirectFns >>= \lf ->
+                           map (\rcRepr -> { paramIdx: i, adtRepr: rcRepr, innerAdt: SCU.dropRight 1 (SCU.drop 12 rcRepr), rcBorrow: true }) (Map.lookup i lf.borrowedRcParams)
                  in case mbAb, argExprMb of
-                   Just ab, Just argExpr -> "        let _tco_temp_" <> show i <> " = " <> emitBorrowedAdtArg borrowEnv ab argExpr aliveForArg <> ";\n"
+                   Just ab, Just argExpr -> "        let _tco_temp_" <> show i <> " = " <> emitBorrowedAdtArgWith borrowEnv false ab argExpr aliveForArg <> ";\n"
                    _, _ -> "        let _tco_temp_" <> show i <> " = " <> argCode <> ";\n"
                else if isJust ownedClosedRecMb then case ownedClosedRecMb, argExprMb of
                  Just ocr, Just argExpr ->
@@ -385,37 +389,60 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
         localArenaMb = case reuseContext.activeArena, Map.lookup n reuseContext.localArenaRecLoops of
           Just ar, Just lr -> Just { ar, lr }
           _, _ -> Nothing
+        localDirectMb = Map.lookup n reuseContext.localDirectFns
         convertArg i =
           if Set.member i localStrIdxs then
             case Array.index argsArray i of
               Just argExpr ->
                 let subsequentArgsFree = Array.drop (i + 1) effectiveArgsFree
                     aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequentArgsFree)
-                in emitBorrowedStrArg borrowEnv true argExpr aliveForArg
-              Nothing -> ""
-          else case localArenaMb of
-            Just { ar, lr } | Set.member i lr.arenaParamIdxs -> case Array.index argsArray i of
+                in { preamble: "", expr: emitBorrowedStrArg borrowEnv true argExpr aliveForArg }
+              Nothing -> { preamble: "", expr: "" }
+          else case localDirectMb >>= \lf -> Map.lookup i lf.directRecParams of
+            Just rp -> case Array.index argsArray i of
               Just argExpr ->
                 let subsequentArgsFree = Array.drop (i + 1) effectiveArgsFree
                     aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequentArgsFree)
-                    paramTy = fromMaybe Any (Array.index implName.paramTypes i)
-                in emitArenaValueArg ar emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx mbLoop aritiesMap globalClassFields bound aliveForArg paramTy argExpr
-              Nothing -> ""
-            _ -> if map _.paramIdx localAdtMb == Just i then
-              case localAdtMb, Array.index argsArray i of
-                Just ab, Just argExpr ->
+                in emitDirectRecArg borrowEnv i rp.structName argExpr aliveForArg
+              Nothing -> { preamble: "", expr: "" }
+            Nothing -> case localDirectMb >>= \lf -> Map.lookup i lf.borrowedRcParams of
+              Just rcRepr -> case Array.index argsArray i of
+                Just argExpr ->
                   let subsequentArgsFree = Array.drop (i + 1) effectiveArgsFree
                       aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequentArgsFree)
-                  in emitBorrowedAdtArg borrowEnv { paramIdx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: ab.innerAdt, rcBorrow: false } argExpr aliveForArg
-                _, _ -> ""
-            else if map _.mapIdx localFlatMapIdxMb == Just i then
-              case localFlatMapIdxMb, Array.index argsArray i >>= localVarName of
-                Just fm, Just fmNm -> if fm.flatKind == FlatSortedMap then fmNm <> ".as_slice()" else "&" <> fmNm
-                _, _ -> ""
-            else
-              let argTy = argTypeAt i
-                  paramTy = fromMaybe argTy (Array.index implName.paramTypes i)
-              in boxUnbox renames valueEnums globalClassFields modNameStr paramTy argTy (fromMaybe "" (Array.index argsCodeArray i))
+                  in { preamble: "", expr: emitBorrowedAdtArgWith borrowEnv true { paramIdx: i, adtRepr: rcRepr, innerAdt: SCU.dropRight 1 (SCU.drop 12 rcRepr), rcBorrow: true } argExpr aliveForArg }
+                Nothing -> { preamble: "", expr: "" }
+              Nothing ->
+                if maybe false (\lf -> Set.member i lf.borrowedRefParams) localDirectMb then
+                  case Array.index argsArray i of
+                    Just argExpr ->
+                      let subsequentArgsFree = Array.drop (i + 1) effectiveArgsFree
+                          aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequentArgsFree)
+                      in { preamble: "", expr: emitBorrowedRefValArg borrowEnv argExpr aliveForArg }
+                    Nothing -> { preamble: "", expr: "" }
+                else case localArenaMb of
+                  Just { ar, lr } | Set.member i lr.arenaParamIdxs -> case Array.index argsArray i of
+                    Just argExpr ->
+                      let subsequentArgsFree = Array.drop (i + 1) effectiveArgsFree
+                          aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequentArgsFree)
+                          paramTy = fromMaybe Any (Array.index implName.paramTypes i)
+                      in { preamble: "", expr: emitArenaValueArg ar emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx mbLoop aritiesMap globalClassFields bound aliveForArg paramTy argExpr }
+                    Nothing -> { preamble: "", expr: "" }
+                  _ -> if map _.paramIdx localAdtMb == Just i then
+                    case localAdtMb, Array.index argsArray i of
+                      Just ab, Just argExpr ->
+                        let subsequentArgsFree = Array.drop (i + 1) effectiveArgsFree
+                            aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequentArgsFree)
+                        in { preamble: "", expr: emitBorrowedAdtArg borrowEnv { paramIdx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: ab.innerAdt, rcBorrow: false } argExpr aliveForArg }
+                      _, _ -> { preamble: "", expr: "" }
+                  else if map _.mapIdx localFlatMapIdxMb == Just i then
+                    case localFlatMapIdxMb, Array.index argsArray i >>= localVarName of
+                      Just fm, Just fmNm -> { preamble: "", expr: if fm.flatKind == FlatSortedMap then fmNm <> ".as_slice()" else "&" <> fmNm }
+                      _, _ -> { preamble: "", expr: "" }
+                  else
+                    let argTy = argTypeAt i
+                        paramTy = fromMaybe argTy (Array.index implName.paramTypes i)
+                    in { preamble: "", expr: boxUnbox renames valueEnums globalClassFields modNameStr paramTy argTy (fromMaybe "" (Array.index argsCodeArray i)) }
         capturedArgs = map (\c ->
           if Set.member c loop.int32Vars then "(" <> c <> " as i64)"
           else if Set.member c implName.borrowedStrCaps then
@@ -461,7 +488,9 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
             _ -> Nothing
         capAsciiArgs = map fastAsciiVar localCapAsciis
         isConstAsciiExpr s = s == "true" || s == "false" || String.indexOf (Pattern "__PURUST_ASCII_") s == Just 0
-        convertedArgs = Array.mapWithIndex (\i _ -> convertArg i) argsCodeArray
+        convertedParts = Array.mapWithIndex (\i _ -> convertArg i) argsCodeArray
+        convertedPreambles = String.joinWith "" (map _.preamble convertedParts)
+        convertedArgs = map _.expr convertedParts
         callWithAscii = case localCapAsciis, localAsciiIdxs of
           [ _ ], [] ->
             let baseArgs = arenaLead <> capturedArgs <> convertedArgs
@@ -504,5 +533,5 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                 finalArgs = arenaLead <> capturedArgs <> map _.arg bindAndPass <> capAsciiArgs <> ascArgs
             in if preCode == "" then implName.name <> "(" <> String.joinWith ", " finalArgs <> ")"
                else "{ " <> preCode <> implName.name <> "(" <> String.joinWith ", " finalArgs <> ") }"
-      in Just (Tuple resultTy callWithAscii)
+      in Just (Tuple resultTy (if convertedPreambles == "" then callWithAscii else "{ " <> convertedPreambles <> callWithAscii <> " }"))
     _, _ -> Nothing

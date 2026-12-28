@@ -6,7 +6,7 @@ module Purust.CodeGen.Map.Emit
   , module Purust.CodeGen.Map.EmitFlatMap
   ) where
 
-import Purust.CodeGen.Map.EmitCalls (emitMapIntrinsicCall, emitMapIntrinsicCallMode)
+import Purust.CodeGen.Map.EmitCalls (emitMapIntrinsicCall, emitMapIntrinsicCallMode, emitMapIntrinsicUnboxed)
 import Purust.CodeGen.Map.EmitFlatMap (emitFlatMapProducer)
 import Purust.CodeGen.Map.EmitFoldRec (emitScalarizedFoldRecordLet)
 import Purust.CodeGen.Map.EmitStringChain (emitLinearStringMapChain, emitLinearStringMapStandaloneLeaf, emitLinearStringMapStrKey, tryEmitFusedLetLeaf)

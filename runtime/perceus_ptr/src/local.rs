@@ -137,7 +137,10 @@ impl<F, T> LazyCell<F, T> {
                     }
                 }
                 let mut guard = Restore(&self.0, Some(callback));
-                let value = eval(guard.1.as_ref().unwrap());
+                let value = {
+                    let _pause = PauseArenaGuard::new();
+                    eval(guard.1.as_ref().unwrap())
+                };
                 let memo = value.clone();
                 *self.0.borrow_mut() = LocalLazyState::Ready(memo);
                 let cb = guard.1.take();
@@ -258,7 +261,10 @@ impl<T> LazyThunk<T> {
             let thunk_ptr = std::ptr::addr_of!((*self.payload.get()).thunk) as *const InlineThunk<T>;
             ((*thunk_ptr).call, (*thunk_ptr).storage.get() as *const u8)
         };
-        let value = unsafe { call(storage_ptr) };
+        let value = {
+            let _pause = PauseArenaGuard::new();
+            unsafe { call(storage_ptr) }
+        };
         let memo = value.clone();
         std::mem::forget(guard);
         self.state.set(LAZY_THUNK_EMPTY);
@@ -341,8 +347,21 @@ const ARENA_SLAB_SIZE: usize = 256 * 1024;
 const ARENA_SLAB_ALIGN: usize = 16;
 const ARENA_MAX_ALLOC_SIZE: usize = 64 * 1024;
 const ARENA_DROP_CHUNK_CAP: usize = 4096;
-const ARENA_DEFAULT_MAX_MB: usize = 256;
+#[inline]
+fn arena_disabled() -> bool {
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var_os("PURUST_PHASE_ARENA")
+            .as_deref()
+            .and_then(|v| v.to_str())
+            == Some("0")
+    })
+}
+
+const ARENA_DEFAULT_MAX_MB: usize = 8;
 const ARENA_HARD_CEILING_MB: usize = 1024;
+const TASK_ARENA_RETAIN_SLABS: usize = 16;
+const TASK_ARENA_MAX_SLABS: usize = 256;
 
 #[inline]
 fn arena_max_total_bytes() -> usize {
@@ -377,6 +396,12 @@ struct LocalArenaState {
     drop_ptr: *mut ArenaDropEntry,
     drop_idx: usize,
     drop_cap: usize,
+    task_depth: u32,
+    task_slabs: Vec<(*mut u8, Layout)>,
+    task_slab_idx: usize,
+    task_cur: *mut u8,
+    task_end: *mut u8,
+    task_drops: Vec<ArenaDropEntry>,
 }
 
 impl LocalArenaState {
@@ -395,7 +420,40 @@ impl LocalArenaState {
             drop_ptr: std::ptr::null_mut(),
             drop_idx: 0,
             drop_cap: 0,
+            task_depth: 0,
+            task_slabs: Vec::new(),
+            task_slab_idx: 0,
+            task_cur: std::ptr::null_mut(),
+            task_end: std::ptr::null_mut(),
+            task_drops: Vec::new(),
         }
+    }
+}
+
+impl Drop for LocalArenaState {
+    fn drop(&mut self) {
+        for (ptr, layout) in self.task_slabs.drain(..) {
+            unsafe {
+                dealloc(ptr, layout);
+            }
+        }
+    }
+}
+
+struct PauseArenaGuard;
+
+impl PauseArenaGuard {
+    #[inline(always)]
+    fn new() -> Self {
+        pause_phase_arena();
+        Self
+    }
+}
+
+impl Drop for PauseArenaGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        resume_phase_arena();
     }
 }
 
@@ -433,15 +491,15 @@ pub struct PhaseArenaGuard {
     no_drop: bool,
 }
 
+pub struct TaskArenaGuard {
+    owns: bool,
+}
+
 pub struct PhaseArena;
 
 impl PhaseArena {
     fn enter_inner(no_drop: bool) -> PhaseArenaGuard {
-        if std::env::var_os("PURUST_PHASE_ARENA")
-            .as_deref()
-            .and_then(|v| v.to_str())
-            == Some("0")
-        {
+        if arena_disabled() {
             return PhaseArenaGuard {
                 owns: false,
                 no_drop: false,
@@ -477,6 +535,47 @@ impl PhaseArena {
         Self::enter_inner(true)
     }
 
+    #[inline]
+    pub fn task_scope() -> TaskArenaGuard {
+        if arena_disabled() {
+            return TaskArenaGuard { owns: false };
+        }
+        let owns = LOCAL_ARENA
+            .try_with(|cell| {
+                let st = unsafe { &mut *cell.get() };
+                if st.task_depth > 0 || st.paused > 0 {
+                    false
+                } else {
+                    st.task_depth = 1;
+                    st.task_slab_idx = 0;
+                    if let Some(&(ptr, _)) = st.task_slabs.first() {
+                        st.task_cur = ptr;
+                        st.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                    } else {
+                        st.task_cur = std::ptr::null_mut();
+                        st.task_end = std::ptr::null_mut();
+                    }
+                    true
+                }
+            })
+            .unwrap_or(false);
+        TaskArenaGuard { owns }
+    }
+
+    #[inline]
+    pub fn task_scope_if_reclaimable() -> TaskArenaGuard {
+        let no_drop_active = LOCAL_ARENA
+            .try_with(|cell| {
+                let st = unsafe { &*cell.get() };
+                st.active && st.no_drop
+            })
+            .unwrap_or(false);
+        if no_drop_active {
+            return TaskArenaGuard { owns: false };
+        }
+        Self::task_scope()
+    }
+
     pub fn exit_process() {
         let _ = LOCAL_ARENA.try_with(|cell| {
             let st = unsafe { &mut *cell.get() };
@@ -491,6 +590,56 @@ impl PhaseArena {
                 st.pinned_slabs.extend(startup);
             }
         });
+    }
+}
+
+impl Drop for TaskArenaGuard {
+    fn drop(&mut self) {
+        if !self.owns {
+            return;
+        }
+        let mut drops = LOCAL_ARENA
+            .try_with(|cell| {
+                let st = unsafe { &mut *cell.get() };
+                st.task_depth = 0;
+                std::mem::take(&mut st.task_drops)
+            })
+            .unwrap_or_default();
+        {
+            let _pause = PauseArenaGuard::new();
+            for entry in drops.iter().rev() {
+                unsafe { (entry.drop_fn)(entry.ptr) };
+            }
+        }
+        drops.clear();
+        if drops.capacity() > 65536 {
+            drops.shrink_to(16384);
+        }
+        let excess: Vec<(*mut u8, Layout)> = LOCAL_ARENA
+            .try_with(|cell| {
+                let st = unsafe { &mut *cell.get() };
+                st.task_drops = drops;
+                st.task_slab_idx = 0;
+                let ex = if st.task_slabs.len() > TASK_ARENA_RETAIN_SLABS {
+                    st.task_slabs.split_off(TASK_ARENA_RETAIN_SLABS)
+                } else {
+                    Vec::new()
+                };
+                if let Some(&(ptr, _)) = st.task_slabs.first() {
+                    st.task_cur = ptr;
+                    st.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                } else {
+                    st.task_cur = std::ptr::null_mut();
+                    st.task_end = std::ptr::null_mut();
+                }
+                ex
+            })
+            .unwrap_or_default();
+        for (ptr, layout) in excess {
+            unsafe {
+                dealloc(ptr, layout);
+            }
+        }
     }
 }
 
@@ -702,6 +851,56 @@ pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
 
 /// Increment the refcount of a raw `PerceusPtr` payload pointer directly.
 ///
+/// Header values at or above this threshold are permanently immortal.
+pub const STICKY_HEADER_THRESHOLD: u32 = u32::MAX;
+
+/// Load the raw `u32` refcount header of a `PerceusPtr` payload pointer.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn load_header_raw_u32(ptr: *mut u8) -> u32 {
+    unsafe { *(ptr as *const u32) }
+}
+
+#[inline(always)]
+pub unsafe fn inc_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) {
+    unsafe {
+        *(ptr as *mut u32) = cur.saturating_add(1);
+    }
+}
+
+/// Out-of-line increment for a non-immortal (`cur < STICKY_HEADER_THRESHOLD`) raw `PerceusPtr`.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(never)]
+pub unsafe fn inc_non_immortal_raw_u32(ptr: *mut u8, cur: u32) {
+    unsafe { inc_non_immortal_raw_u32_inline(ptr, cur) }
+}
+
+#[inline(always)]
+pub unsafe fn dec_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) -> bool {
+    unsafe {
+        if cur > 1 {
+            *(ptr as *mut u32) = cur - 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Out-of-line decrement for a non-immortal (`cur < STICKY_HEADER_THRESHOLD`) raw `PerceusPtr`.
+/// Returns `true` if another owner remains, `false` if unique (`cur == 1`).
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(never)]
+pub unsafe fn dec_non_immortal_raw_u32(ptr: *mut u8, cur: u32) -> bool {
+    unsafe { dec_non_immortal_raw_u32_inline(ptr, cur) }
+}
+
 /// # Safety
 /// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
 #[inline(always)]
@@ -736,6 +935,16 @@ pub unsafe fn dec_shared_raw_u32(ptr: *mut u8) -> bool {
     }
 }
 
+/// Check if a raw `PerceusPtr` header pointer is uniquely owned (`count == 1`).
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn is_unique_raw_u32(ptr: *mut u8) -> bool {
+    unsafe { *(ptr as *const u32) == 1 }
+}
+
+#[repr(transparent)]
 pub struct PerceusPtr<T> {
     ptr: NonNull<PerceusBox<T>>,
 }
@@ -784,6 +993,67 @@ impl<T> PerceusPtr<T> {
             return Self::new(data);
         }
         let needs_drop = std::mem::needs_drop::<T>();
+        let task_hit = LOCAL_ARENA.try_with(|cell| {
+            let st = unsafe { &mut *cell.get() };
+            if st.paused > 0 {
+                return Err(());
+            }
+            if st.task_depth == 0 {
+                return Ok(None);
+            }
+            let (raw, next_cur) = match unsafe { bump_align_ptr(st.task_cur, st.task_end, align, size) } {
+                Some(hit) => hit,
+                None => {
+                    if !st.task_cur.is_null() {
+                        st.task_slab_idx += 1;
+                    }
+                    if st.task_slab_idx >= TASK_ARENA_MAX_SLABS {
+                        return Err(());
+                    }
+                    if st.task_slab_idx < st.task_slabs.len() {
+                        let (ptr, _) = st.task_slabs[st.task_slab_idx];
+                        st.task_cur = ptr;
+                        st.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                    } else {
+                        let Ok(layout) = Layout::from_size_align(ARENA_SLAB_SIZE, ARENA_SLAB_ALIGN) else {
+                            return Err(());
+                        };
+                        let ptr = unsafe { alloc(layout) };
+                        if ptr.is_null() {
+                            return Err(());
+                        }
+                        st.task_slabs.push((ptr, layout));
+                        st.task_slab_idx = st.task_slabs.len() - 1;
+                        st.task_cur = ptr;
+                        st.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                    }
+                    match unsafe { bump_align_ptr(st.task_cur, st.task_end, align, size) } {
+                        Some(hit) => hit,
+                        None => return Err(()),
+                    }
+                }
+            };
+            st.task_cur = next_cur;
+            if needs_drop {
+                let data_ptr = unsafe { std::ptr::addr_of_mut!((*(raw as *mut PerceusBox<T>)).data) as *mut u8 };
+                st.task_drops.push(ArenaDropEntry {
+                    ptr: data_ptr,
+                    drop_fn: drop_arena_payload::<T>,
+                });
+            }
+            Ok(Some(raw))
+        });
+        match task_hit {
+            Ok(Ok(Some(raw))) => {
+                let ptr = raw as *mut PerceusBox<T>;
+                unsafe {
+                    std::ptr::write(ptr, PerceusBox { count: Cell::new(LOCAL_STICKY_COUNT), data });
+                    return PerceusPtr { ptr: NonNull::new_unchecked(ptr) };
+                }
+            }
+            Ok(Err(())) => return Self::new(data),
+            _ => {}
+        }
         let fast = LOCAL_ARENA.try_with(|cell| {
             let st = unsafe { &mut *cell.get() };
             if !st.active || st.paused > 0 {
@@ -857,7 +1127,7 @@ impl<T> PerceusPtr<T> {
     /// Return the allocation address as a stable pointer identity key.
     #[inline(always)]
     pub fn as_identity_ptr(&self) -> usize {
-        self.ptr.as_ptr() as usize
+        self.ptr.as_ptr().addr()
     }
 
     /// Consume this pointer and return its raw header address without changing the refcount.
@@ -923,6 +1193,12 @@ impl<T> PerceusPtr<T> {
     #[inline(never)]
     pub unsafe fn drop_unique_raw(raw: *mut u8) {
         unsafe { drop_perceus_slow(raw as *mut PerceusBox<T>); }
+    }
+
+    /// Byte offset of `data: T` inside `PerceusBox<T>`.
+    #[inline(always)]
+    pub const fn data_offset() -> u16 {
+        std::mem::offset_of!(PerceusBox<T>, data) as u16
     }
 
     /// Borrow `T` from a raw pointer produced by `into_raw`.
@@ -1040,6 +1316,13 @@ impl<T: Clone> PerceusPtr<T> {
             unsafe { Self::make_mut_raw_slow(slot); }
         }
         unsafe { &mut (*(*slot as *mut PerceusBox<T>)).data }
+    }
+
+    /// Ensure the raw pointer slot is uniquely owned (cloning if shared), discarding the reference.
+    #[cold]
+    #[inline(never)]
+    pub unsafe fn ensure_unique_raw(slot: &mut *mut u8) {
+        let _ = unsafe { Self::make_mut_raw(slot) };
     }
 }
 
@@ -1191,8 +1474,8 @@ mod tests {
         let raw;
         {
             let ptr1 = PerceusPtr::new(DropTracker(drop_count.clone()));
-            unsafe { ptr1.set_count(PerceusPtr::<DropTracker>::STICKY_COUNT) };
             raw = ptr1.as_raw_u8();
+            unsafe { ptr1.set_count(PerceusPtr::<DropTracker>::STICKY_COUNT) };
 
             let ptr2 = ptr1.clone();
             assert_eq!(ptr1.count(), PerceusPtr::<DropTracker>::STICKY_COUNT);
@@ -2159,5 +2442,41 @@ mod tests {
             let _g2 = cell.lock();
         }));
         assert!(res.is_err());
+    }
+    #[test]
+    fn test_local_task_scope_recycle_lazy_and_unwind() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let lazy_drops = Arc::new(AtomicUsize::new(0));
+        let lazy = LazyCell::new({
+            let ld = lazy_drops.clone();
+            move || PerceusPtr::new_arena((String::from("local-lazy"), DropTracker(ld.clone())))
+        });
+        let mut first_base = 0usize;
+        for round in 0..10_usize {
+            let _task = PhaseArena::task_scope();
+            let _nested = PhaseArena::task_scope();
+            let p0 = PerceusPtr::new_arena((format!("r{round}"), DropTracker(drops.clone())));
+            assert!(p0.is_immortal());
+            let addr = p0.as_raw_u8().addr();
+            if round == 0 {
+                first_base = addr;
+            } else {
+                assert_eq!(addr, first_base, "local task_scope must recycle slab 0 in O(1)");
+            }
+            let lv = lazy.force(|f| f());
+            assert!(!lv.is_immortal());
+            assert_eq!(lv.0, "local-lazy");
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 10);
+        let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _task = PhaseArena::task_scope();
+            let _p = PerceusPtr::new_arena((String::from("u"), DropTracker(drops.clone())));
+            panic!("expected unwind");
+        }));
+        assert!(unwind_res.is_err());
+        assert_eq!(drops.load(Ordering::SeqCst), 11);
+        assert_eq!(lazy_drops.load(Ordering::SeqCst), 0);
+        drop(lazy);
+        assert_eq!(lazy_drops.load(Ordering::SeqCst), 1);
     }
 }

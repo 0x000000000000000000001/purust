@@ -82,9 +82,9 @@ Or in an existing [Spago](https://github.com/purescript/spago) project:
 
 ```bash
 spago fetch                               # Once, to populate .spago/ and spago.lock
-purust --main Main -o app && ./app        # Release build (default)
-purust --dev --daemon --main Main -o app  # Opt-in warm daemon for fast incremental rebuilds
-purust --dev --watch --main Main -o app   # Fast incremental dev loop
+purust --main Main -o app && ./app        # Optimized release build (default)
+purust --dev --daemon --main Main -o app  # Fast dev build + opt-in background daemon (warm caches across runs)
+purust --dev --watch --main Main -o app   # Fast dev build + foreground watcher (auto-rebuilds on save)
 ```
 
 Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).
@@ -93,20 +93,20 @@ Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-ls
 <summary>Pin a version, download manually, or use npm / source</summary>
 
 <!-- purust:install:start -->
-Pin a specific version (`1.2.0`; `install.sh` verifies SHA-256 automatically):
+Pin a specific version (`1.4.0`; `install.sh` verifies SHA-256 automatically):
 
 ```bash
 # Installer script
-curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | PURUST_VERSION=1.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | PURUST_VERSION=1.4.0 sh
 
 # Optional npm package (JS host on Node.js 22+, for Spago/npm workspaces)
-npm install --save-dev --save-exact --ignore-scripts purust@1.2.0
+npm install --save-dev --save-exact --ignore-scripts purust@1.4.0
 
 # Source checkout
-git clone https://github.com/0x000000000000000000001/purust.git && cd purust && git checkout v1.2.0
+git clone https://github.com/0x000000000000000000001/purust.git && cd purust && git checkout v1.4.0
 ```
 
-- **Manual binary:** download `purust-1.2.0-<target>` and `purust-1.2.0-<target>-SHA256SUMS` from [release `v1.2.0`](https://github.com/0x000000000000000000001/purust/releases/tag/v1.2.0) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, `chmod +x`, and place on `PATH` as `purust`.
+- **Manual binary:** download `purust-1.4.0-<target>` and `purust-1.4.0-<target>-SHA256SUMS` from [release `v1.4.0`](https://github.com/0x000000000000000000001/purust/releases/tag/v1.4.0) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, `chmod +x`, and place on `PATH` as `purust`.
 <!-- purust:install:end -->
 
 ```bash
@@ -130,7 +130,7 @@ PURUST_JS=1 ./bin/purust --help
 <!-- purust:source-version:start -->
 For installation, start with the [latest published release](https://github.com/0x000000000000000000001/purust/releases/latest)
 and the guides at its tag. This guide targets the version in this checkout:
-`purust@1.2.0`.
+`purust@1.4.0`.
 <!-- purust:source-version:end -->
 
 </details>
@@ -155,42 +155,19 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 **Faster end-to-end** than `purs → JS` in `--dev`, including `cargo build` (even with full AOT native compilation compared to JIT JS backends; cold + incremental rebuilds on [`b8x`](https://github.com/0x000000000000000000001/b8x.pub)).
 
-![End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x.svg?v=416f8d4c)
+![End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x.svg?v=ef6265ad)
 
-![End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-ratio-js.svg?v=90382de0)
+![End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-ratio-js.svg?v=c741ae15)
 
 **Incremental rebuilds (combined total of 3 single-file edit scenarios: entry literal, entry structural export, and shared utility):** **faster** than [Iris](https://github.com/purefunctor/purescript-iris) and `purs → JS` in `--dev` (including `cargo build`), with fast single-file entry rebuilds even in full LLVM `-O3` release mode.
 
-![Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc.svg?v=e60dbe12)
+![Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc.svg?v=2307cea8)
 
-![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=1413b459)
+![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=9edec14a)
 
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/polypurs#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [58 projects cold (vs JS host)](https://github.com/0x000000000000000000001/polypurs#-to-rust)</sub>
 
 > We are watching [Blaze](https://github.com/indexable-inc/blaze) for faster incremental rebuilds, since `cargo` accounts for ~90% of compile time (outside `purust`'s control).
-
-#### Persistent build daemon (`--daemon`, opt-in)
-
-By default, `purust` starts zero background processes. For rapid edit/check loops on multi-module projects, pass `--daemon` (or export `PURUST_DAEMON=1`, automatically ignored when `CI=true` or `--no-daemon` is passed) to keep resolved Spago projects, `mu` interfaces, PBO metadata, and workspace file snapshots warm in RAM over a private (`0600`) Unix socket:
-
-```bash
-purust --dev --daemon --main Main -o app   # Auto-starts the daemon on first call
-purust daemon status                       # Inspect PID, uptime, requests, cached workspaces
-purust daemon stop                         # Stop the daemon and remove its socket
-```
-
-The daemon auto-shuts down after 30 minutes of inactivity (`PURUST_DAEMON_IDLE_SECS`, `0` to disable), caps cached workspaces at 4 (LRU), preserves unchanged `.rs` and `Cargo.toml` timestamps for Cargo's incremental cache, and falls back transparently to a local build when Unix sockets are unavailable (Windows or JS host).
-
-Measured on `purust` itself (654 PureScript modules, `--dev`, Apple M4 Pro, median wall time):
-
-| Scenario (654 modules, `--dev`) | CLI (`--no-daemon`) | Daemon (`--daemon`) | Speedup |
-| --- | ---: | ---: | ---: |
-| PureScript + Rust emission, no-op | 190 ms | 7.7 ms | 25x |
-| PureScript + Rust emission, 1-file edit (`Main.purs`) | 358 ms | 314 ms | 1.14x |
-| Full build with Cargo (`-o`), no-op | 784 ms | 14.5 ms | 54x |
-| Full build with Cargo (`-o`), 1-file edit (`Main.purs`) | 4.02 s | 4.09 s | ~1.0x *(Cargo-bound: ~3.7 s)* |
-
-On no-op checks (including `-o`), `--daemon` eliminates startup, Spago/glob scanning, cache reloads, and redundant `cargo build` invocations. On single-file edits, it trims PureScript/emission overhead while full `-o` rebuilds remain bound by `cargo build` (~3.7 s to recompile and relink the entry crate).
 
 ## Using PureScript libraries (`purust-*`)
 
@@ -321,7 +298,7 @@ See the full `.purs` / `.rs` walkthrough in [Ownership, mutability, and linearit
 | Migrate an existing JS or Go PureScript project | [Migration guide](docs/migration.md#from-a-javascript-project) |
 | Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [FFI ownership & linearity](docs/ffi-ownership.md) · [Low-level FFI reference](docs/ffi.md) |
 | Browse runnable examples | [Hello World](examples/hello-world/README.md) · [Hello FFI](examples/hello-ffi/README.md) · [FFI session](examples/ffi-session/README.md) · [Linearity lab](examples/linearity-lab/README.md) ([all](examples/README.md)) |
-| Look up CLI flags (`-o`, `--dev`, `--watch`, `--cargo-toml`, `--profile-build`) | [CLI reference](docs/cli.md) |
+| Look up CLI flags (`-o`, `--dev`, `--daemon`, `--watch`, `--cargo-toml`, `--profile-build`) | [CLI reference](docs/cli.md) |
 | Check limitations, UTF-16 strings, or diagnose an error | [Limitations](docs/limitations.md) · [String representation](docs/string-representation.md) · [Troubleshooting & FAQ](docs/troubleshooting.md) |
 | Understand quality, releases, or compiler internals | [Quality record](docs/quality.md) · [Architecture](docs/architecture-overview.md) · [All docs](docs/README.md) |
 
@@ -330,12 +307,12 @@ See the full `.purs` / `.rs` walkthrough in [Ownership, mutability, and linearit
 `purust` does not replace your editor's LSP. Keep using [`purescript-language-server`](https://github.com/nwolverson/purescript-language-server) (`purs ide`) or `purescript-analyzer` (`iris`) in VS Code, Cursor, Neovim, Emacs, Helix, or Zed.
 
 - **Rust-only FFI projects (no `.js` files):** set `"purescript.codegenTargets": ["corefn"]` in your editor's LSP settings (for example `.vscode/settings.json`). This stops `purs ide` from requiring `.js` FFI modules; `purust` ignores upstream non-TAST `corefn.json` files automatically so both tools coexist cleanly in `output/` (or pass `--output <dir>` to isolate generated Rust and caches in a separate build directory).
-- **Build loop while editing:** run `purust --dev --watch --main Main -o app` in a terminal, or wire `purust` directly as your LSP build command (`purust` emits `purs`-compatible `--json-errors` diagnostics):
+- **Build loop while editing:** run `purust --dev --watch --main Main -o app` in a terminal, use the opt-in persistent daemon (`--daemon` or `PURUST_DAEMON=1`, auto-stops after 30 min idle, ignored in CI; manage with `purust daemon status|stop`, see [CLI reference](docs/cli.md)), or wire `purust` directly as your LSP build command (`purust` emits `purs`-compatible `--json-errors` diagnostics):
 
 ```json
 {
   "purescript.codegenTargets": ["corefn"],
-  "purescript.buildCommand": "purust --dev --json-errors --main Main -o app"
+  "purescript.buildCommand": "purust --dev --daemon --json-errors --main Main -o app"
 }
 ```
 

@@ -232,8 +232,7 @@ compileWithFastScope config paths muOpts =
       resCached <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts proj.files)
       case resCached of
         Right res -> pure { proj, muRes: Right res, usedFast: config.cachedProjectPruned }
-        Left _ | config.cachedProjectPruned -> compileFull
-        Left errs -> pure { proj, muRes: Left errs, usedFast: false }
+        Left _ -> compileFull
     _ -> do
       fastHit <-
         if config.spagoMode && Array.null config.sources && not config.forceBuild && paths.scopeKey /= "" then

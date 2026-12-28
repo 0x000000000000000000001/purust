@@ -47,7 +47,7 @@ import Purust.Cache.Bin as Bin
 import Purust.Cache.RoutingWire (insertMaybeGpuExport)
 import Purust.Cache.Wire (CachedFfiDirectEff)
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, encodeCrateList, scanRustExternalCrates)
-import Purust.CodeGen (codegenModuleWithFullCross, codegenExprTypeWithValueEnums, computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
+import Purust.CodeGen (codegenModuleWithFullCrossPruned, codegenExprTypeWithValueEnums, computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
 import Purust.CodeGen.Array.AutoPar (computeForeignPureFns, computeModuleRoutingExports)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
 import Purust.CodeGen.Array.ExplainRouting (extractAndStripRoutingLines)
@@ -268,23 +268,38 @@ loadStandardDirectives jsonSchemas globalArities = do
       , Tuple "Data.Array.ST" "sortBy"
       , Tuple "Data.Array.ST" "sortWith"
       , Tuple "Data.Map.Internal" "lookup"
+      , Tuple "Data.Map.Internal" "lookupGE"
+      , Tuple "Data.Map.Internal" "lookupGT"
+      , Tuple "Data.Map.Internal" "lookupLE"
+      , Tuple "Data.Map.Internal" "lookupLT"
+      , Tuple "Data.Map.Internal" "findMin"
+      , Tuple "Data.Map.Internal" "findMax"
       , Tuple "Data.Map.Internal" "member"
       , Tuple "Data.Map.Internal" "insert"
       , Tuple "Data.Map.Internal" "insertWith"
       , Tuple "Data.Map.Internal" "delete"
       , Tuple "Data.Map.Internal" "alter"
+      , Tuple "Data.Map.Internal" "update"
       , Tuple "Data.Map.Internal" "union"
       , Tuple "Data.Map.Internal" "unionWith"
       , Tuple "Data.Map.Internal" "intersection"
       , Tuple "Data.Map.Internal" "intersectionWith"
       , Tuple "Data.Map.Internal" "difference"
       , Tuple "Data.Map.Internal" "filterWithKey"
+      , Tuple "Data.Map.Internal" "filterKeys"
+      , Tuple "Data.Map.Internal" "mapMaybeWithKey"
       , Tuple "Data.Map.Internal" "fromFoldable"
       , Tuple "Data.Map.Internal" "fromFoldableWith"
       , Tuple "Data.Map.Internal" "toUnfoldable"
       , Tuple "Data.Map.Internal" "toUnfoldableUnordered"
       , Tuple "Data.Map.Internal" "eqMap"
+      , Tuple "Data.Map.Internal" "functorMap"
+      , Tuple "Data.Map.Internal" "functorWithIndexMap"
+      , Tuple "Data.Map.Internal" "foldableMap"
+      , Tuple "Data.Map.Internal" "foldableWithIndexMap"
+      , Tuple "Data.Map" "keys"
       , Tuple "Data.Set" "fromFoldable"
+      , Tuple "Data.Set" "foldableSet"
       , Tuple "Data.List" "length"
       , Tuple "Data.List" "reverse"
       , Tuple "Data.List" "filter"
@@ -326,7 +341,7 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
   let localForeignPure = computeForeignPureFns env.globalValueEnums (String.replaceAll (Pattern ".") (Replacement "_") dotted) env.globalArities (Array.fromFoldable (Map.keys coreFnMod.foreign))
       crossRouting = { externalPureFns: Map.union localForeignPure cross.pureFns, externalGpuMods: cross.gpuMods, externalStringInto: cross.stringInto, externalStrBuilderWorkers: cross.strBuilderWorkers, externalValBorrow: cross.valBorrow, explainRouting: env.explainRouting }
-      rsFileRaw = codegenModuleWithFullCross crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet cross.stWorkers env.typedRecordLayouts
+      rsFileRaw = codegenModuleWithFullCrossPruned crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet cross.stWorkers env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
         , moduleExports: Set.fromFoldable coreFnMod.exports
@@ -608,9 +623,10 @@ stdlibNowHelpers modName ffiContentRaw =
     (if String.contains (Pattern "Data_Array_ST_poke_ref_now") ffiContentRaw then "" else
       "\n#[inline] pub fn Data_Array_ST_poke_ref_now(i: i64, v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_poke_now(i, v, a.clone()) }\n" <>
       "#[inline] pub fn Data_Array_ST_push_ref_now(v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_now(v, a.clone()) }\n" <>
-      "#[inline] pub fn Data_Array_ST_push_int_ref_now(n: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_ref_now(crate::mk_int(n), a) }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_ints_asc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| l.unwrap_int().cmp(&r.unwrap_int()), a) }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_ints_desc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| r.unwrap_int().cmp(&l.unwrap_int()), a) }\n") <>
+    (if String.contains (Pattern "Data_Array_ST_push_int_ref_now") ffiContentRaw then "" else
+      "\n#[inline] pub fn Data_Array_ST_push_int_ref_now(n: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_ref_now(crate::mk_int(n), a) }\n") <>
     (if String.contains (Pattern "Data_Array_ST_sort_by_inline") ffiContentRaw then ""
      else if String.contains (Pattern "fn purust_st_array") ffiContentRaw then
       "\n#[inline] pub fn Data_Array_ST_sort_by_inline<F: FnMut(&crate::UnknownType, &crate::UnknownType) -> std::cmp::Ordering>(mut cmp: F, a: crate::UnknownType) -> crate::UnknownType { let cell = purust_st_array(&a); { let mut values = cell.lock(); std::rc::Rc::make_mut(&mut values).sort_by(|l, r| cmp(l, r)); } a }\n" <>

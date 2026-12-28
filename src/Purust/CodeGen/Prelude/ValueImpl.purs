@@ -4,29 +4,63 @@ module Purust.CodeGen.Prelude.ValueImpl
   ) where
 
 import Prelude
+import Purust.CodeGen.Prelude.ValueClassImpl (valueClassMethodsSource)
 
 valueCoreMethodsSource :: String -> String
 valueCoreMethodsSource funcUnwraps =
   "    #[inline]\n" <>
-  "    pub fn mk_typed_func<F: Clone + 'static>(dynamic: Value, typed: F) -> Value {\n" <>
-  "        Value::TypedFunc(perceus_ptr::PerceusPtr::new(TypedFuncBox { dynamic, typed: Box::new(typed) }))\n" <>
+  "    pub fn mk_typed_func_lazy<F: PurustFuncRaw, D: Fn(F) -> Value + Copy + 'static>(typed: F, _make_dyn: D) -> Value {\n" <>
+  "        const { assert!(std::mem::size_of::<D>() == 0); }\n" <>
+  "        if let Some(ptr) = typed.as_static_raw() {\n" <>
+  "            unsafe fn make_dyn_static<F: PurustFuncRaw, D: Fn(F) -> Value + Copy + 'static>(ptr: *const ()) -> Value {\n" <>
+  "                let d: D = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };\n" <>
+  "                d(unsafe { F::from_static_raw(ptr) })\n" <>
+  "            }\n" <>
+  "            let vt: &'static StaticTypedFuncVTable = const { &StaticTypedFuncVTable {\n" <>
+  "                type_id: std::any::TypeId::of::<F>(),\n" <>
+  "                make_dynamic: make_dyn_static::<F, D>,\n" <>
+  "            } };\n" <>
+  "            return Value::StaticTypedFunc(StaticTypedFunc { ptr, vtable: vt });\n" <>
+  "        }\n" <>
+  "        unsafe fn make_dyn_boxed<F: PurustFuncRaw, D: Fn(F) -> Value + Copy + 'static>(words: (*const (), *const ())) -> Value {\n" <>
+  "            let d: D = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };\n" <>
+  "            d(unsafe { F::clone_raw_words(words) })\n" <>
+  "        }\n" <>
+  "        let vt: &'static TypedFuncVTable = const { &TypedFuncVTable {\n" <>
+  "            type_id: std::any::TypeId::of::<F>(),\n" <>
+  "            drop_raw: F::drop_raw_words,\n" <>
+  "            make_dynamic: make_dyn_boxed::<F, D>,\n" <>
+  "        } };\n" <>
+  "        Value::TypedFunc(perceus_ptr::PerceusPtr::new(TypedFuncBox {\n" <>
+  "            words: typed.into_raw_words(),\n" <>
+  "            vtable: vt,\n" <>
+  "            dynamic: std::sync::OnceLock::new(),\n" <>
+  "        }))\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
-  "    pub fn try_unwrap_typed_func<F: Clone + 'static>(&self) -> Option<F> {\n" <>
-  "        if let Value::TypedFunc(b) = self {\n" <>
-  "            if let Some(f) = b.typed.downcast_ref::<F>() {\n" <>
-  "                return Some(f.clone());\n" <>
+  "    pub fn try_unwrap_typed_func<F: PurustFuncRaw>(&self) -> Option<F> {\n" <>
+  "        match self {\n" <>
+  "            Value::StaticTypedFunc(sf) => {\n" <>
+  "                if sf.vtable.type_id == std::any::TypeId::of::<F>() {\n" <>
+  "                    return Some(unsafe { F::from_static_raw(sf.ptr) });\n" <>
+  "                }\n" <>
   "            }\n" <>
+  "            Value::TypedFunc(b) => {\n" <>
+  "                if b.vtable.type_id == std::any::TypeId::of::<F>() {\n" <>
+  "                    return Some(unsafe { F::clone_raw_words(b.words) });\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            _ => {}\n" <>
   "        }\n" <>
   "        self.try_unwrap_typed_func_slow::<F>()\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
-  "    fn try_unwrap_typed_func_slow<F: Clone + 'static>(&self) -> Option<F> {\n" <>
-  "        if let Value::TypedFunc(b) = self.resolve() {\n" <>
-  "            b.typed.downcast_ref::<F>().cloned()\n" <>
-  "        } else {\n" <>
-  "            None\n" <>
+  "    fn try_unwrap_typed_func_slow<F: PurustFuncRaw>(&self) -> Option<F> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::StaticTypedFunc(sf) if sf.vtable.type_id == std::any::TypeId::of::<F>() => Some(unsafe { F::from_static_raw(sf.ptr) }),\n" <>
+  "            Value::TypedFunc(b) if b.vtable.type_id == std::any::TypeId::of::<F>() => Some(unsafe { F::clone_raw_words(b.words) }),\n" <>
+  "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
@@ -188,8 +222,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline]\n" <>
   "    pub fn call_effect_ref(&self) -> UnknownType {\n" <>
   "        match self {\n" <>
-  "            Value::Func1(Func1::Static(f)) => f(Value::Unit),\n" <>
-  "            Value::Func1(Func1::Shared(rc)) => rc(Value::Unit),\n" <>
+  "            Value::Func1(f) => f.invoke(Value::Unit),\n" <>
   "            _ => self.call_effect_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -198,7 +231,11 @@ valueCoreMethodsSource funcUnwraps =
   "    fn call_effect_slow(&self) -> UnknownType {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Func1(f) => f(Value::Unit),\n" <>
-  "            Value::TypedFunc(b) => match b.dynamic.resolve() {\n" <>
+  "            Value::TypedFunc(b) => match b.get_dynamic().resolve() {\n" <>
+  "                Value::Func1(f) => f(Value::Unit),\n" <>
+  "                _ => self.clone(),\n" <>
+  "            },\n" <>
+  "            Value::StaticTypedFunc(sf) => match unsafe { (sf.vtable.make_dynamic)(sf.ptr) }.resolve() {\n" <>
   "                Value::Func1(f) => f(Value::Unit),\n" <>
   "                _ => self.clone(),\n" <>
   "            },\n" <>
@@ -315,6 +352,38 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::NativeArray(v) => perceus_ptr::PerceusPtr::new((0..v.len()).map(|index| native_array_item(v, index)).collect()),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn into_boxed_array_opt(self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
+  "        let this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        match &*this {\n" <>
+  "            Value::EmptyArray => None,\n" <>
+  "            Value::Array(v) => Some(unsafe { std::ptr::read(v) }),\n" <>
+  "            _ => std::mem::ManuallyDrop::into_inner(this).into_boxed_array_opt_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_boxed_array_opt_slow(self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => None,\n" <>
+  "            Value::Array(v) => Some(v.clone()),\n" <>
+  "            Value::ByteArray(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect())) },\n" <>
+  "            Value::Int32Array(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect())) },\n" <>
+  "            Value::IntArray(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect())) },\n" <>
+  "            Value::NumberArray(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect())) },\n" <>
+  "            Value::Float32Array(v) => if v.is_empty() { None } else { Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Float32(*x)).collect())) },\n" <>
+  "            Value::NativeArray(v) => if v.len() == 0 { None } else { Some(perceus_ptr::PerceusPtr::new((0..v.len()).map(|index| native_array_item(v, index)).collect())) },\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_boxed_array_opt(v: Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) -> Value {\n" <>
+  "        match v { None => Value::EmptyArray, Some(p) => Value::Array(p) }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_boxed_array_opt_ref(v: &Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) -> Value {\n" <>
+  "        match v { None => Value::EmptyArray, Some(p) => Value::Array(p.clone()) }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
@@ -581,148 +650,4 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() { Value::EmptyArray => panic!(\"Array index out of bounds\"), Value::Float32Array(v) => v[index], Value::Array(v) => v[index].unwrap_float32(), Value::NumberArray(v) => v[index] as f32, Value::ByteArray(v) => v[index] as f32, Value::Int32Array(v) => v[index] as f32, Value::NativeArray(v) => native_array_item(v, index).unwrap_float32(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
   funcUnwraps <>
-  "    #[inline(always)]\n" <>
-  "    pub fn box_shared<P: PurustBoxable>(rc: P) -> Value {\n" <>
-  "        rc.purust_box_value()\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn as_class_ref<T: 'static>(&self) -> Option<&T> {\n" <>
-  "        self.try_unwrap_class::<T>()\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn unwrap_class_ref<T: 'static>(&self) -> &T {\n" <>
-  "        self.unwrap_class::<T>()\n" <>
-  "    }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn try_unwrap_class<T: 'static>(&self) -> Option<&T> {\n" <>
-  "        if let Value::FastPerceus(ref v) = *self {\n" <>
-  "            return v.downcast_ref::<T>();\n" <>
-  "        }\n" <>
-  "        if let Value::FastClass(ref v) = *self {\n" <>
-  "            return v.downcast_ref::<T>();\n" <>
-  "        }\n" <>
-  "        self.try_unwrap_class_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[cold]\n" <>
-  "    #[inline(never)]\n" <>
-  "    fn try_unwrap_class_slow<T: 'static>(&self) -> Option<&T> {\n" <>
-  "        match self.resolve() {\n" <>
-  "            Value::FastPerceus(v) => v.downcast_ref::<T>(),\n" <>
-  "            Value::FastClass(v) => v.downcast_ref::<T>(),\n" <>
-  "            Value::ClassShared(v) => v.downcast_ref::<T>(),\n" <>
-  "            Value::Class(v) => v.downcast_ref::<T>().or_else(|| v.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| v.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())),\n" <>
-  "            Value::NativeElement(v, index) => { let c = v.class(*index); c.downcast_ref::<T>().or_else(|| c.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| c.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())) },\n" <>
-  "            _ => None,\n" <>
-  "        }\n" <>
-  "    }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn unwrap_class<T: 'static>(&self) -> &T {\n" <>
-  "        if let Value::FastPerceus(ref v) = *self {\n" <>
-  "            if let Some(r) = v.downcast_ref::<T>() { return r; }\n" <>
-  "        }\n" <>
-  "        if let Value::FastClass(ref v) = *self {\n" <>
-  "            if let Some(r) = v.downcast_ref::<T>() { return r; }\n" <>
-  "        }\n" <>
-  "        self.unwrap_class_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[cold]\n" <>
-  "    #[inline(never)]\n" <>
-  "    fn unwrap_class_slow<T: 'static>(&self) -> &T {\n" <>
-  "        match self.resolve() {\n" <>
-  "            Value::FastPerceus(v) => v.downcast_ref::<T>().unwrap(),\n" <>
-  "            Value::FastClass(v) => v.downcast_ref::<T>().unwrap(),\n" <>
-  "            Value::ClassShared(v) => v.downcast_ref::<T>().unwrap(),\n" <>
-  "            Value::Class(v) => v.downcast_ref::<T>().or_else(|| v.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| v.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())).expect(\"Expected Class\"),\n" <>
-  "            Value::NativeElement(v, index) => { let c = v.class(*index); c.downcast_ref::<T>().or_else(|| c.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| c.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())).expect(\"Expected Class\") },\n" <>
-  "            _ => panic!(\"Expected Class\"),\n" <>
-  "        }\n" <>
-  "    }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn unwrap_class_perceus<T: std::any::Any + 'static>(&self) -> perceus_ptr::PerceusPtr<T> {\n" <>
-  "        if let Value::FastPerceus(ref v) = *self {\n" <>
-  "            if let Some(r) = v.clone_perceus::<T>() { return r; }\n" <>
-  "        }\n" <>
-  "        self.unwrap_class_perceus_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn into_class_perceus<T: std::any::Any + 'static>(self) -> perceus_ptr::PerceusPtr<T> {\n" <>
-  "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
-  "        if let Value::FastPerceus(v) = &mut *this {\n" <>
-  "            if v.downcast_ref::<T>().is_some() {\n" <>
-  "                let owned = unsafe { std::ptr::read(v) };\n" <>
-  "                if let Ok(r) = owned.into_perceus::<T>() { return r; }\n" <>
-  "                unreachable!()\n" <>
-  "            }\n" <>
-  "        }\n" <>
-  "        std::mem::ManuallyDrop::into_inner(this).into_class_perceus_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[cold]\n" <>
-  "    #[inline(never)]\n" <>
-  "    fn into_class_perceus_slow<T: std::any::Any + 'static>(self) -> perceus_ptr::PerceusPtr<T> {\n" <>
-  "        self.unwrap_class_perceus_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[cold]\n" <>
-  "    #[inline(never)]\n" <>
-  "    fn unwrap_class_perceus_slow<T: std::any::Any + 'static>(&self) -> perceus_ptr::PerceusPtr<T> {\n" <>
-  "        match self.resolve() {\n" <>
-  "            Value::FastPerceus(v) => v.clone_perceus::<T>().unwrap_or_else(|| panic!(\"Expected FastPerceus\")),\n" <>
-  "            Value::Class(v) => v.downcast_ref::<perceus_ptr::PerceusPtr<T>>().expect(\"Expected Perceus Class\").clone(),\n" <>
-  "            Value::NativeElement(v, index) => v.class(*index).downcast_ref::<perceus_ptr::PerceusPtr<T>>().expect(\"Expected Perceus Class element\").clone(),\n" <>
-  "            _ => panic!(\"Expected Perceus Class\"),\n" <>
-  "        }\n" <>
-  "    }\n" <>
-  -- Return the owner stored by `FastClass`/`ClassShared` without allocating a second Rc.
-  -- Both legacy forms preserve their existing owner. T need not implement
-  -- Clone: foreign handles can contain locks or other identity-bearing state.
-  "    #[inline]\n" <>
-  "    pub fn unwrap_class_shared<T: std::any::Any + 'static>(&self) -> std::rc::Rc<T> {\n" <>
-  "        if let Value::FastClass(ref v) = *self {\n" <>
-  "            if let Some(r) = v.clone_rc::<T>() { return r; }\n" <>
-  "        }\n" <>
-  "        self.unwrap_class_shared_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn into_class_shared<T: std::any::Any + 'static>(self) -> std::rc::Rc<T> {\n" <>
-  "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
-  "        if let Value::FastClass(v) = &mut *this {\n" <>
-  "            if v.downcast_ref::<T>().is_some() {\n" <>
-  "                let owned = unsafe { std::ptr::read(v) };\n" <>
-  "                if let Ok(r) = owned.into_rc::<T>() { return r; }\n" <>
-  "                unreachable!()\n" <>
-  "            }\n" <>
-  "        }\n" <>
-  "        std::mem::ManuallyDrop::into_inner(this).into_class_shared_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[cold]\n" <>
-  "    #[inline(never)]\n" <>
-  "    fn into_class_shared_slow<T: std::any::Any + 'static>(self) -> std::rc::Rc<T> {\n" <>
-  "        self.unwrap_class_shared_slow::<T>()\n" <>
-  "    }\n" <>
-  "    #[cold]\n" <>
-  "    #[inline(never)]\n" <>
-  "    fn unwrap_class_shared_slow<T: std::any::Any + 'static>(&self) -> std::rc::Rc<T> {\n" <>
-  "        match self.resolve() {\n" <>
-  "            Value::FastClass(v) => v.clone_rc::<T>().unwrap_or_else(|| panic!(\"Expected FastClass\")),\n" <>
-  "            Value::ClassShared(v) => v.clone().downcast::<T>().unwrap_or_else(|_| panic!(\"Expected ClassShared\")),\n" <>
-  "            Value::Class(v) => match v.downcast_ref::<std::rc::Rc<T>>() { Some(shared) => shared.clone(), None => v.clone().downcast::<T>().unwrap_or_else(|_| panic!(\"Expected Class\")) },\n" <>
-  "            Value::NativeElement(v, index) => v.class(*index).downcast_ref::<std::rc::Rc<T>>().expect(\"Expected shared Class element\").clone(),\n" <>
-  "            _ => panic!(\"Expected Class\"),\n" <>
-  "        }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn unwrap_bytes(&self) -> std::rc::Rc<Vec<u8>> {\n" <>
-  "        self.unwrap_class_shared::<Vec<u8>>()\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn into_bytes(self) -> std::rc::Rc<Vec<u8>> {\n" <>
-  "        self.into_class_shared::<Vec<u8>>()\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn bytes_slice(&self) -> &[u8] {\n" <>
-  "        self.unwrap_class::<Vec<u8>>().as_slice()\n" <>
-  "    }\n" <>
-  "    pub fn drop_explicit(self) {\n" <>
-  "    }\n" <>
-  "    pub fn __purust_ctor_tag(&self) -> &'static str {\n" <>
-  "        if let Value::Record_a(r) = self.resolve() { r.tag } else { panic!(\"Expected Record_a for tag\"); }\n" <>
-  "    }\n"
+  valueClassMethodsSource

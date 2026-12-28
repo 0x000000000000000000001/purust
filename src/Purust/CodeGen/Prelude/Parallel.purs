@@ -305,11 +305,14 @@ parallelRuntimeSource =
   "        if len == 0 {\n" <>
   "            return Vec::new();\n" <>
   "        }\n" <>
+  "        if len <= 1 || len / min_chunk.max(1) <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "            return src.iter().map(|x| f(x)).collect();\n" <>
+  "        }\n" <>
   "        let Some(pool) = global_pool() else {\n" <>
   "            return src.iter().map(|x| f(x)).collect();\n" <>
   "        };\n" <>
   "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "        if num_chunks <= 1 {\n" <>
   "            return src.iter().map(|x| f(x)).collect();\n" <>
   "        }\n" <>
   "        let t0 = if route_trace_enabled() { Some(std::time::Instant::now()) } else { None };\n" <>
@@ -364,11 +367,14 @@ parallelRuntimeSource =
   "        if len == 0 {\n" <>
   "            return Vec::new();\n" <>
   "        }\n" <>
+  "        if len <= 1 || len / min_chunk.max(1) <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "            return src.iter().enumerate().map(|(i, x)| f(i, x)).collect();\n" <>
+  "        }\n" <>
   "        let Some(pool) = global_pool() else {\n" <>
   "            return src.iter().enumerate().map(|(i, x)| f(i, x)).collect();\n" <>
   "        };\n" <>
   "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "        if num_chunks <= 1 {\n" <>
   "            return src.iter().enumerate().map(|(i, x)| f(i, x)).collect();\n" <>
   "        }\n" <>
   "        let t0 = if route_trace_enabled() { Some(std::time::Instant::now()) } else { None };\n" <>
@@ -426,11 +432,14 @@ parallelRuntimeSource =
   "        }\n" <>
   "        let a = &a[..len];\n" <>
   "        let b = &b[..len];\n" <>
+  "        if len <= 1 || len / min_chunk.max(1) <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "            return a.iter().zip(b.iter()).map(|(x, y)| f(x, y)).collect();\n" <>
+  "        }\n" <>
   "        let Some(pool) = global_pool() else {\n" <>
   "            return a.iter().zip(b.iter()).map(|(x, y)| f(x, y)).collect();\n" <>
   "        };\n" <>
   "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "        if num_chunks <= 1 {\n" <>
   "            return a.iter().zip(b.iter()).map(|(x, y)| f(x, y)).collect();\n" <>
   "        }\n" <>
   "        let t0 = if route_trace_enabled() { Some(std::time::Instant::now()) } else { None };\n" <>
@@ -486,6 +495,13 @@ parallelRuntimeSource =
   "        if len == 0 {\n" <>
   "            return Vec::new();\n" <>
   "        }\n" <>
+  "        if len <= 1 || len / min_chunk.max(1) <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "            let mut out = Vec::with_capacity(len);\n" <>
+  "            for x in src.iter() {\n" <>
+  "                if pred(x) { out.push(*x); }\n" <>
+  "            }\n" <>
+  "            return out;\n" <>
+  "        }\n" <>
   "        let Some(pool) = global_pool() else {\n" <>
   "            let mut out = Vec::with_capacity(len);\n" <>
   "            for x in src.iter() {\n" <>
@@ -494,7 +510,7 @@ parallelRuntimeSource =
   "            return out;\n" <>
   "        };\n" <>
   "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "        if num_chunks <= 1 {\n" <>
   "            let mut out = Vec::with_capacity(len);\n" <>
   "            for x in src.iter() {\n" <>
   "                if pred(x) { out.push(*x); }\n" <>
@@ -552,6 +568,13 @@ parallelRuntimeSource =
   "        if len == 0 {\n" <>
   "            return Vec::new();\n" <>
   "        }\n" <>
+  "        if len <= 1 || len / min_chunk.max(1) <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "            let mut out = Vec::with_capacity(len);\n" <>
+  "            for x in src.iter() {\n" <>
+  "                if pred(x) { out.push(x.clone()); }\n" <>
+  "            }\n" <>
+  "            return out;\n" <>
+  "        }\n" <>
   "        let Some(pool) = global_pool() else {\n" <>
   "            let mut out = Vec::with_capacity(len);\n" <>
   "            for x in src.iter() {\n" <>
@@ -560,7 +583,7 @@ parallelRuntimeSource =
   "            return out;\n" <>
   "        };\n" <>
   "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "        if num_chunks <= 1 {\n" <>
   "            let mut out = Vec::with_capacity(len);\n" <>
   "            for x in src.iter() {\n" <>
   "                if pred(x) { out.push(x.clone()); }\n" <>
@@ -620,6 +643,13 @@ parallelRuntimeSource =
   "        if len == 0 {\n" <>
   "            return init;\n" <>
   "        }\n" <>
+  "        if len <= 1 || len / min_chunk.max(1) <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "            let mut acc = init;\n" <>
+  "            for (i, x) in src.iter().enumerate() {\n" <>
+  "                acc = combine(acc, map_el(i, x));\n" <>
+  "            }\n" <>
+  "            return acc;\n" <>
+  "        }\n" <>
   "        let Some(pool) = global_pool() else {\n" <>
   "            let mut acc = init;\n" <>
   "            for (i, x) in src.iter().enumerate() {\n" <>
@@ -628,7 +658,7 @@ parallelRuntimeSource =
   "            return acc;\n" <>
   "        };\n" <>
   "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
+  "        if num_chunks <= 1 {\n" <>
   "            let mut acc = init;\n" <>
   "            for (i, x) in src.iter().enumerate() {\n" <>
   "                acc = combine(acc, map_el(i, x));\n" <>
@@ -668,117 +698,6 @@ parallelRuntimeSource =
   "        if let Some(start_t) = t0 {\n" <>
   "            eprintln!(\"[purust-route] tier=cpu-par op=foldl len={} chunks={} threads={} us={}\", len, num_chunks, pool.num_threads, start_t.elapsed().as_micros());\n" <>
   "        }\n" <>
-  "        acc\n" <>
-  "    }\n\n" <>
-  "    #[inline(never)]\n" <>
-  "    pub fn par_foldl_i32_range<M: Fn(i64) -> i32 + Sync, C: Fn(i32, i32) -> i32 + Sync>(\n" <>
-  "        lo: i64,\n" <>
-  "        hi: i64,\n" <>
-  "        bidir: bool,\n" <>
-  "        init: i32,\n" <>
-  "        min_chunk: usize,\n" <>
-  "        map_el: M,\n" <>
-  "        combine: C,\n" <>
-  "    ) -> i32 {\n" <>
-  "        let (len_u64, step): (u64, i64) = if lo <= hi {\n" <>
-  "            ((hi as i128 - lo as i128 + 1) as u64, 1)\n" <>
-  "        } else if bidir {\n" <>
-  "            ((lo as i128 - hi as i128 + 1) as u64, -1)\n" <>
-  "        } else {\n" <>
-  "            return init;\n" <>
-  "        };\n" <>
-  "        let Ok(len) = <usize as std::convert::TryFrom<u64>>::try_from(len_u64) else {\n" <>
-  "            let mut acc = init;\n" <>
-  "            let mut i = lo;\n" <>
-  "            loop {\n" <>
-  "                acc = combine(acc, map_el(i));\n" <>
-  "                if i == hi { break; }\n" <>
-  "                i += step;\n" <>
-  "            }\n" <>
-  "            return acc;\n" <>
-  "        };\n" <>
-  "        if len == 0 {\n" <>
-  "            return init;\n" <>
-  "        }\n" <>
-  "        let Some(pool) = global_pool() else {\n" <>
-  "            let mut acc = init;\n" <>
-  "            for off in 0..len {\n" <>
-  "                acc = combine(acc, map_el(lo + (off as i64) * step));\n" <>
-  "            }\n" <>
-  "            return acc;\n" <>
-  "        };\n" <>
-  "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) {\n" <>
-  "            let mut acc = init;\n" <>
-  "            for off in 0..len {\n" <>
-  "                acc = combine(acc, map_el(lo + (off as i64) * step));\n" <>
-  "            }\n" <>
-  "            return acc;\n" <>
-  "        }\n" <>
-  "        let t0 = if route_trace_enabled() { Some(std::time::Instant::now()) } else { None };\n" <>
-  "        let mut partials = SyncCells((0..num_chunks).map(|_| UnsafeCell::new(0i32)).collect());\n" <>
-  "        struct Ctx<'a, M, C> {\n" <>
-  "            lo: i64,\n" <>
-  "            step: i64,\n" <>
-  "            len: usize,\n" <>
-  "            partials: &'a SyncCells<i32>,\n" <>
-  "            map_el: &'a M,\n" <>
-  "            combine: &'a C,\n" <>
-  "        }\n" <>
-  "        unsafe fn run_chunk<M: Fn(i64) -> i32 + Sync, C: Fn(i32, i32) -> i32 + Sync>(raw: *const (), c: usize, n: usize) {\n" <>
-  "            let ctx = &*(raw as *const Ctx<'_, M, C>);\n" <>
-  "            let (start, end) = chunk_bounds(ctx.len, c, n);\n" <>
-  "            let mut acc = (ctx.map_el)(ctx.lo + (start as i64) * ctx.step);\n" <>
-  "            for off in (start + 1)..end {\n" <>
-  "                acc = (ctx.combine)(acc, (ctx.map_el)(ctx.lo + (off as i64) * ctx.step));\n" <>
-  "            }\n" <>
-  "            *ctx.partials.0[c].get() = acc;\n" <>
-  "        }\n" <>
-  "        let ctx = Ctx { lo, step, len, partials: &partials, map_el: &map_el, combine: &combine };\n" <>
-  "        let ran = pool.execute_chunks(num_chunks, run_chunk::<M, C>, (&ctx as *const Ctx<'_, M, C>) as *const ());\n" <>
-  "        if !ran {\n" <>
-  "            let mut acc = init;\n" <>
-  "            for off in 0..len {\n" <>
-  "                acc = combine(acc, map_el(lo + (off as i64) * step));\n" <>
-  "            }\n" <>
-  "            return acc;\n" <>
-  "        }\n" <>
-  "        let mut acc = init;\n" <>
-  "        for cell in partials.0.iter_mut() {\n" <>
-  "            acc = combine(acc, *cell.get_mut());\n" <>
-  "        }\n" <>
-  "        if let Some(start_t) = t0 {\n" <>
-  "            eprintln!(\"[purust-route] tier=cpu-par op=foldl-range len={} chunks={} threads={} us={}\", len, num_chunks, pool.num_threads, start_t.elapsed().as_micros());\n" <>
-  "        }\n" <>
-  "        acc\n" <>
-  "    }\n\n" <>
-  "    #[inline(never)]\n" <>
-  "    pub fn par_foldl_range_arr<const K: usize, M: Fn(i64) -> [i32; K] + Sync, C: Fn([i32; K], [i32; K]) -> [i32; K] + Sync>(\n" <>
-  "        lo: i64, hi: i64, bidir: bool, init: [i32; K], min_chunk: usize, map_el: M, combine: C,\n" <>
-  "    ) -> [i32; K] {\n" <>
-  "        let (len_u64, step): (u64, i64) = if lo <= hi { ((hi as i128 - lo as i128 + 1) as u64, 1) } else if bidir { ((lo as i128 - hi as i128 + 1) as u64, -1) } else { return init; };\n" <>
-  "        let Ok(len) = <usize as std::convert::TryFrom<u64>>::try_from(len_u64) else { let mut acc = init; let mut i = lo; loop { acc = combine(acc, map_el(i)); if i == hi { break; } i += step; } return acc; };\n" <>
-  "        if len == 0 { return init; }\n" <>
-  "        let Some(pool) = global_pool() else { let mut acc = init; for off in 0..len { acc = combine(acc, map_el(lo + (off as i64) * step)); } return acc; };\n" <>
-  "        let num_chunks = plan_chunks(len, pool.num_threads, min_chunk);\n" <>
-  "        if num_chunks <= 1 || IN_WORKER.with(|c| c.get()) { let mut acc = init; for off in 0..len { acc = combine(acc, map_el(lo + (off as i64) * step)); } return acc; }\n" <>
-  "        let t0 = if route_trace_enabled() { Some(std::time::Instant::now()) } else { None };\n" <>
-  "        let mut partials = SyncCells((0..num_chunks).map(|_| UnsafeCell::new([0i32; K])).collect());\n" <>
-  "        struct Ctx<'a, const K: usize, M, C> { lo: i64, step: i64, len: usize, partials: &'a SyncCells<[i32; K]>, map_el: &'a M, combine: &'a C }\n" <>
-  "        unsafe fn run_chunk<const K: usize, M: Fn(i64) -> [i32; K] + Sync, C: Fn([i32; K], [i32; K]) -> [i32; K] + Sync>(raw: *const (), c: usize, n: usize) {\n" <>
-  "            let ctx = &*(raw as *const Ctx<'_, K, M, C>);\n" <>
-  "            let (start, end) = chunk_bounds(ctx.len, c, n);\n" <>
-  "            let mut acc = (ctx.map_el)(ctx.lo + (start as i64) * ctx.step);\n" <>
-  "            for off in (start + 1)..end { acc = (ctx.combine)(acc, (ctx.map_el)(ctx.lo + (off as i64) * ctx.step)); }\n" <>
-  "            *ctx.partials.0[c].get() = acc;\n" <>
-  "        }\n" <>
-  "        let ctx = Ctx { lo, step, len, partials: &partials, map_el: &map_el, combine: &combine };\n" <>
-  "        if !pool.execute_chunks(num_chunks, run_chunk::<K, M, C>, (&ctx as *const Ctx<'_, K, M, C>) as *const ()) {\n" <>
-  "            let mut acc = init; for off in 0..len { acc = combine(acc, map_el(lo + (off as i64) * step)); } return acc;\n" <>
-  "        }\n" <>
-  "        let mut acc = init;\n" <>
-  "        for cell in partials.0.iter_mut() { acc = combine(acc, *cell.get_mut()); }\n" <>
-  "        if let Some(start_t) = t0 { eprintln!(\"[purust-route] tier=cpu-par op=foldl-range-rec len={} words={} chunks={} threads={} us={}\", len, K, num_chunks, pool.num_threads, start_t.elapsed().as_micros()); }\n" <>
   "        acc\n" <>
   "    }\n" <>
   parallelRangeLib <>

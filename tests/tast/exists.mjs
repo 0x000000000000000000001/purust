@@ -66,10 +66,10 @@ fn main() {
     let text = Data_Exists_mkExists(mk_string("same value"));
     let identity = Func1::Static(|value: Value| value);
     assert_eq!(Data_Exists_runExists(identity.clone(), text).unwrap_string(), "same value");
-    let array = Rc::new(vec![mk_int(7)]);
+    let array = PerceusPtr::new(vec![mk_int(7)]);
     let hidden = Data_Exists_mkExists(Value::Array(array.clone()));
     let returned = Data_Exists_runExists(identity.clone(), hidden).unwrap_array();
-    assert!(Rc::ptr_eq(&array, &returned), "packing must preserve payload identity");
+    assert!(PerceusPtr::ptr_eq(&array, &returned), "packing must preserve payload identity");
 
     let seen = calls.clone();
     let action = Func1::Shared(Rc::new(move |_| {
@@ -79,10 +79,7 @@ fn main() {
     let hidden = Data_Exists_mkExists(Value::Func1(action.clone()));
     let returned = Data_Exists_runExists(identity, hidden).unwrap_func1();
     assert_eq!(calls.load(Ordering::SeqCst), 2, "returning a function must not execute it");
-    match (&action, &returned) {
-        (Func1::Shared(a), Func1::Shared(b)) => assert!(Rc::ptr_eq(a, b)),
-        _ => panic!("packing replaced a captured function"),
-    }
+    assert!(action.ptr_eq(&returned), "packing replaced a captured function");
     assert_eq!(returned(Value::Unit).unwrap_int(), 99);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     ${threaded ? `let payload = Data_Exists_mkExists(mk_int(42));

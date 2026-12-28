@@ -238,8 +238,22 @@ extractLetRecAbs valTy val =
         in Just { params: pNames, argTypes: uArgTys, retType: uRetTy, body, isUncurried: true }
       _ ->
         if Array.length allArgTypes > 0 then
-          map (\(Tuple params body) -> { params, argTypes: allArgTypes, retType, body, isUncurried: false })
-            (extractAbsParams (Array.length allArgTypes) coreVal)
+          case extractAbsParams (Array.length allArgTypes) coreVal of
+            Just (Tuple params body) ->
+              Just { params, argTypes: allArgTypes, retType, body, isUncurried: false }
+            Nothing -> case stripCodegenWrappers coreVal of
+              NeutralExpr (Abs params body) ->
+                let pNames = map (\(Tuple mbId lvl) -> case mbId of
+                      Just (Ident x) -> sanitizeIdent x
+                      Nothing -> "lvl_" <> show (unwrap lvl)) (NonEmptyArray.toArray params)
+                    pLen = Array.length pNames
+                    pArgTys = Array.take pLen allArgTypes
+                    remArgTys = Array.drop pLen allArgTypes
+                    pRetTy = if Array.null remArgTys then retType else Func remArgTys retType
+                in if pLen > 0 && Array.length pArgTys == pLen
+                   then Just { params: pNames, argTypes: pArgTys, retType: pRetTy, body, isUncurried: false }
+                   else Nothing
+              _ -> Nothing
         else
           let findInnerAbs e = case e of
                 NeutralExpr (Typed ty inner) -> case extractAllArgTypes ty of

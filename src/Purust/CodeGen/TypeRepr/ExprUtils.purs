@@ -221,7 +221,36 @@ stageNeutralFuncType rootExpr ty =
             let nm = localIdentOfPure (Just ident) lvl
             in if isFnExpr a rhs then Set.insert nm a else a) s bs
       in isFnExpr (pass (pass fnBinds)) body
+    NeutralExpr (Branch pairs def) ->
+      let ps = NonEmptyArray.toArray pairs
+          isFail arm = case stripCodegenWrappers arm of
+            NeutralExpr (Fail _) -> true
+            _ -> false
+          armIsFn arm = isFnExpr fnBinds arm || isFail arm
+      in Array.any (\(Pair _ arm) -> isFnExpr fnBinds arm) ps
+         && Array.all (\(Pair _ arm) -> armIsFn arm) ps
+         && armIsFn def
     _ -> false
+
+  isSimpleBranchCond e = case stripCodegenWrappers e of
+    NeutralExpr (PrimOp (Op1 _ a)) -> isSimpleBranchCond a
+    NeutralExpr (PrimOp (Op2 _ a b)) -> isSimpleBranchCond a && isSimpleBranchCond b
+    other -> isCheapHoistableLetVal other
+
+  hasBranchStagingWork fnBinds = go
+    where
+    go expr = case stripCodegenWrappers expr of
+      NeutralExpr (Let mbId lvl val body) ->
+        let nm = localIdentOfPure mbId lvl
+            fnBinds' = if isFnExpr fnBinds val then Set.insert nm fnBinds else Set.delete nm fnBinds
+        in if isCheapHoistableLetVal val then go body
+           else isFnExpr fnBinds' body
+      NeutralExpr (Branch pairs def) ->
+        let ps = NonEmptyArray.toArray pairs
+        in (Array.any (\(Pair c _) -> not (isSimpleBranchCond c)) ps && isFnExpr fnBinds expr)
+           || Array.any (\(Pair _ arm) -> go arm) ps
+           || go def
+      _ -> false
 
   stagedPrefix k fnBinds e = case stripCodegenWrappers e of
     NeutralExpr (Abs params body) ->
@@ -233,6 +262,10 @@ stageNeutralFuncType rootExpr ty =
       in if isCheapHoistableLetVal val then stagedPrefix k fnBinds' body
          else if isFnExpr fnBinds' body then Just k
          else Nothing
+    NeutralExpr (Branch _ _)
+      | k >= 1
+      , hasBranchStagingWork fnBinds e
+      , isFnExpr fnBinds e -> Just k
     _ -> Nothing
 
   splitAtK k = case _ of

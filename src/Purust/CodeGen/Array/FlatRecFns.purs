@@ -511,7 +511,7 @@ collectTopLevelFlatRecSliceParams
   -> NeutralExpr
   -> Array { varName :: String, structName :: String, fieldSet :: Set String, sliceVar :: String }
 collectTopLevelFlatRecSliceParams valueEnums currentMod reuseContext renames paramPairs body =
-  if reuseContext.devMode then []
+  if reuseContext.devMode || not (exprSizeWithin 220 body) then []
   else Array.take 1 $ Array.mapMaybe (\(Tuple pRaw pTy) -> do
     let pSan = sanitizeIdent pRaw
     guard (pSan /= "_")

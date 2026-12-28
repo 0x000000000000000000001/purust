@@ -20,7 +20,7 @@ import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
-import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.String.Pattern (Pattern(..))
 import Data.Traversable (for_)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -31,7 +31,6 @@ import Effect.Exception as Exception
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Main.Options (CliOptions)
-import Mu.Api as Mu
 import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile, untypedPrivateGlobals)
 import PureScript.Backend.Optimizer.Cache as PboCache
 import PureScript.Backend.Optimizer.Convert (BackendModule)
@@ -41,24 +40,24 @@ import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), 
 import PureScript.Backend.Optimizer.Semantics as Semantics
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Cache.Bin as Bin
-import Purust.Cargo.Deps (checkLegacyCargoSidecar, loadCargoCatalog)
-import Purust.Cache.ModuleSummary (ModuleSummary, computeModuleSummary, emptyStubModule, hashGlobalLayout)
+import Purust.Cargo.Deps (loadCargoCatalog)
+import Purust.Cache.ModuleSummary (ModuleSummary, canonicalShape, computeModuleSummary, dedupShapes, emptyStubModule, hashGlobalLayout, sanitizeModKey, scanCacheInput)
 import Purust.Cache.RoutingWire (insertMaybeGpuExport, transitiveDepOwners)
-import Purust.Cache.Store (DaemonWarmState, LoadedEntry, ModuleCacheInput, NativeSession, emptyDaemonWarmState)
+import Purust.Cache.Store (DaemonWarmState, LoadedEntry, NativeSession, emptyDaemonWarmState)
 import Purust.Cache.Store as Store
 import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, GlobalCacheState, hashImplementations, hashInterface)
 import Purust.CodeGen (fieldRenames, recordStructName)
 import Purust.Emission (withEffectEmitter)
-import Purust.EmitModule (CrossModState, EmittedModuleResult, ModuleInput, cachedToDirectEffMap, computeModuleCross, directEffMapToCached, emptyCrossModState, findFfiWithOverride, generateModuleRust, hashDirectives, loadStandardDirectives, mergeCrossModState, readModuleInput)
+import Purust.EmitModule (CrossModState, EmittedModuleResult, ModuleInput, cachedToDirectEffMap, computeModuleCross, directEffMapToCached, emptyCrossModState, generateModuleRust, hashDirectives, loadStandardDirectives, mergeCrossModState, readModuleInput)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Frontend.Compile (LazyFrontendResult, runMuFrontendLazy)
 import Purust.IdiomaticFfi (collectFfiDirectInfo)
 import Purust.Metrics as Metrics
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
-import Purust.Opt.Monomorphization (addModuleTypes, buildGlobalTypes, monomorphizeLocalConstrained)
+import Purust.Opt.Monomorphization (addModuleTypes, buildGlobalTypes, monomorphizeLocalConstrainedWithInfo)
 import Purust.Parallel as Parallel
 import Purust.Threading (scanPurustCoreUsageRaw)
 import Purust.Threading.Reachability (computeValueReachability)
@@ -70,6 +69,7 @@ type PreparedData =
   , freshInputs :: Map String ModuleInput
   , freshSummaries :: Map String ModuleSummary
   , monoSigByMod :: Map String String
+  , effectiveMonoSigByMod :: Map String String
   , recordTypesByMod :: Map String String
   , typedRecordLayouts :: TypedRecordLayouts
   , allShapes :: Array String
@@ -172,7 +172,12 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
     Nothing -> pure unit
   let directives = if opts.devMode then baseDirectives0 else decoderSchemaDirectives opts.jsonSchemas prep.globalArities baseDirectives0
       session' = session { baseDirectives = directives }
-  preloaded <- liftEffect $ Store.promotePrefix session' prep.globalLayoutHash rawLoaded
+      validLoaded =
+        if opts.devMode || prep.usedFastPath then rawLoaded
+        else Map.filterWithKey (\name entry ->
+          Map.lookup name prep.effectiveMonoSigByMod == Just entry.meta.monoSigHash
+        ) rawLoaded
+  preloaded <- liftEffect $ Store.promotePrefix session' prep.globalLayoutHash validLoaded
   let hasCandidates = not (Map.isEmpty preloaded.candidates)
 
   tPrepEnd <- liftEffect Metrics.now
@@ -415,6 +420,8 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
       { outDir: opts.outDir
       , devMode: opts.devMode
       , threaded: prep.threaded
+      , libMode: opts.libMode
+      , libName: opts.libName
       , mainModule: opts.mainModule
       , cargoCatalog
       , ffiPaths
@@ -471,7 +478,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , rcPborrowFns: item.modCross.rcPborrow
             , unboxedRetFns: item.modCross.unboxedRet
             , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers, stringIntoFns: item.modCross.stringInto, strBuilderWorkers: item.modCross.strBuilderWorkers, valBorrowFns: item.modCross.valBorrow
-            , monoSigHash: sum.monoSigHash
+            , monoSigHash: fromMaybe sum.monoSigHash (Map.lookup name prep.effectiveMonoSigByMod)
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
             , crateImports: item.res.generated.imports
@@ -524,7 +531,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
       topSlow = Array.take 10 (Array.sortBy (\a b -> compare b.ms a.ms) timings)
       slowJson = "[" <> String.joinWith "," (map (\r -> "{\"name\":" <> show r.name <> ",\"ms\":" <> show r.ms <> "}") topSlow) <> "]"
       modeStr = if opts.devMode then "dev" else "release"
-      firstMiss = if cacheMisses == 0 then "" else fromMaybe "" (Store.firstPromoteMissReason session' prep.globalLayoutHash rawLoaded preloaded)
+      firstMiss = if cacheMisses == 0 then "" else fromMaybe "" (Store.firstPromoteMissReason session' prep.globalLayoutHash validLoaded preloaded)
       profJson =
         "{\"status\":\"completed\""
           <> ",\"mode\":" <> show modeStr
@@ -561,18 +568,19 @@ prepareBuildData opts jobs lazy session rawLoaded warmGlobalState = do
     ) dirtyMods
     let dirtySummaries = Map.fromFoldable dirtySumsArr
     fastLayouts <-
-      if opts.devMode then pure (Just Map.empty)
+      if opts.devMode then pure (Just emptyTypedRecordLayouts)
       else liftEffect $ Store.loadGlobalStateWithWarm session warmGlobalState >>= case _ of
         Nothing -> pure Nothing
         Just gst ->
-          let ok = Array.all (\(Tuple nm sum) ->
-                Map.lookup nm gst.monoSigByMod == Just sum.monoSigHash
-                  && Map.lookup nm gst.recordTypesByMod == Just sum.recordTypesHash
-              ) dirtySumsArr
+          let ok = Map.size gst.monoSigByMod == Array.length session.orderedNames
+                && Array.all (\(Tuple nm sum) ->
+                  Map.lookup nm gst.monoSigByMod == Just sum.monoSigHash
+                    && Map.lookup nm gst.recordTypesByMod == Just sum.recordTypesHash
+                ) dirtySumsArr
           in pure (if ok then Just gst.typedRecordLayouts else Nothing)
     case fastLayouts of
       Just layouts ->
-        liftEffect $ pure $ finalizePrepared opts true lazy.compiledMap dirtyInputs dirtySummaries rawLoaded Map.empty Map.empty layouts session.orderedNames
+        liftEffect $ pure $ finalizePrepared opts true lazy.compiledMap dirtyInputs dirtySummaries rawLoaded Map.empty Map.empty Map.empty layouts session.orderedNames
       Nothing ->
         prepareFull opts jobs lazy rawLoaded session.orderedNames
   else
@@ -596,19 +604,19 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
         else Map.fromFoldable $ map (\(Module m) ->
           Tuple (unwrap m.name) { declCount: Array.length m.decls, dataCount: Array.length m.dataDecls }
         ) preMonoArr
-      monoList =
-        if opts.devMode then rawList
+      monoResult =
+        if opts.devMode then { modules: rawList, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
         else
           let
             gt0 = buildGlobalTypes preMonoArr
-            mono1 = monomorphizeLocalConstrained gt0 rawList
+            mono1Res = monomorphizeLocalConstrainedWithInfo gt0 rawList
             gt1 = Array.foldl (\acc mod@(Module m) ->
               case Map.lookup (unwrap m.name) preMonoMap of
                 Just p | Array.length m.decls == p.declCount -> acc
                 _ -> addModuleTypes acc mod
-            ) gt0 (Array.fromFoldable mono1)
-          in monomorphizeAdts gt1 mono1
-      finalArr = List.toUnfoldable monoList :: Array (Module Ann)
+            ) gt0 (Array.fromFoldable mono1Res.modules)
+          in { modules: monomorphizeAdts gt1 mono1Res.modules, modifiedMods: mono1Res.modifiedMods, crossMonoSpecsByMod: mono1Res.crossMonoSpecsByMod }
+      finalArr = List.toUnfoldable monoResult.modules :: Array (Module Ann)
   inputsArr <- liftEffect $ Parallel.parMapEffect jobs (readModuleInput opts.ffiDir) finalArr
   let inputsMap = Map.fromFoldable inputsArr
   sumsArr <- liftEffect $ Parallel.parMapEffect jobs (\mod@(Module m) -> do
@@ -623,11 +631,18 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
         let dotted = unwrap m.name
             pre = Map.lookup dotted preMonoMap
             cur = Map.lookup dotted sumsMap
-            changed = case pre of
+            changed = Set.member dotted monoResult.modifiedMods || case pre of
               Just p -> Array.length m.decls /= p.declCount || Array.length m.dataDecls /= p.dataCount
               Nothing -> true
         in Tuple dotted (if changed then "MODIFIED" else fromMaybe "" (map _.monoSigHash cur))
       ) finalArr
+      effectiveMonoSigByMod = Map.fromFoldable $ map (\(Tuple dotted s) ->
+        let cmTag = case Map.lookup dotted monoResult.crossMonoSpecsByMod of
+              Just specs | not (Array.null specs) ->
+                ":cm:" <> Bin.sha256Utf8 (String.joinWith "\x00" (Array.sort specs))
+              _ -> ""
+        in Tuple dotted (s.monoSigHash <> cmTag)
+      ) sumsArr
       recordTypesByMod = Map.fromFoldable $ map (\(Tuple k s) -> Tuple k s.recordTypesHash) sumsArr
       allFfiContent = String.joinWith "\n" (map (\(Tuple _ inp) -> inp.ffiContent) inputsArr)
       shapeOccs = Array.concatMap (\(Tuple _ s) -> s.shapes) sumsArr
@@ -638,13 +653,22 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
       fieldRenameMap = fieldRenames (Set.union shapeLabels classLabels)
       knownRecordShapes = Set.fromFoldable $ map canonicalShape allShapes
       classStructs = Set.fromFoldable (map (\occ -> recordStructName fieldRenameMap (String.split (Pattern ",") occ.shape)) classShapeOccs)
-      renamedStructs = Set.fromFoldable $ Array.mapMaybe (\shape ->
-        let labels = String.split (Pattern ",") shape
-        in if Array.any (\l -> fromMaybe l (Map.lookup l fieldRenameMap) /= l) labels
-           then Just (recordStructName fieldRenameMap labels) else Nothing
-      ) (Array.fromFoldable knownRecordShapes)
-      typedRecordLayouts = if opts.devMode then Map.empty else computeTypedRecordLayouts (recordStructName fieldRenameMap) (Set.union classStructs renamedStructs) allFfiContent finalArr
-  liftEffect $ pure $ finalizePrepared opts false freshModMap inputsMap sumsMap rawLoaded monoSigByMod recordTypesByMod typedRecordLayouts orderedNames
+      collidingStructs =
+        (Array.foldl (\acc shape ->
+          let sn = recordStructName fieldRenameMap (String.split (Pattern ",") shape)
+          in if Set.member sn acc.seen
+               then acc { dup = Set.insert sn acc.dup }
+               else acc { seen = Set.insert sn acc.seen }
+        ) { seen: Set.empty, dup: Set.empty } (Array.fromFoldable knownRecordShapes)).dup
+      knownStructNames = Set.fromFoldable (map (\shape -> recordStructName fieldRenameMap (String.split (Pattern ",") shape)) (Array.fromFoldable knownRecordShapes))
+      ffiByMod = Map.fromFoldable (map (\(Tuple k inp) -> Tuple k inp.ffiContent) inputsArr)
+      earlyAutoThreadedReason =
+        if opts.threadedFlag || opts.singleThreadedFlag then Nothing
+        else if opts.libMode then Just "--lib"
+        else (computeValueReachability opts.mainModule (map (\(Tuple _ s) -> s.reachability) sumsArr)).threadedReason
+      earlyThreaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust earlyAutoThreadedReason)
+      typedRecordLayouts = if opts.devMode then emptyTypedRecordLayouts else computeTypedRecordLayoutsWith earlyThreaded ffiByMod knownStructNames (recordStructName fieldRenameMap) (Set.union classStructs collidingStructs) allFfiContent finalArr
+  liftEffect $ pure $ finalizePrepared opts false freshModMap inputsMap sumsMap rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames
 
 finalizePrepared
   :: CliOptions
@@ -655,10 +679,11 @@ finalizePrepared
   -> Map String LoadedEntry
   -> Map String String
   -> Map String String
+  -> Map String String
   -> TypedRecordLayouts
   -> Array String
   -> PreparedData
-finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLoaded monoSigByMod recordTypesByMod typedRecordLayouts orderedNames =
+finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames =
   let
     metaFor name = case Map.lookup name freshSummaries of
       Just s -> Just
@@ -705,6 +730,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     globalUncurriedFns = foldl (\acc (Tuple _ m) -> Set.union m.uncurriedFns acc) Set.empty allMetas
     autoThreadedReason =
       if opts.threadedFlag || opts.singleThreadedFlag then Nothing
+      else if opts.libMode then Just "--lib"
       else (computeValueReachability opts.mainModule (map (\(Tuple _ m) -> m.reachability) allMetas)).threadedReason
     threaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust autoThreadedReason)
     ffiDirectByMod =
@@ -733,6 +759,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     , freshInputs
     , freshSummaries
     , monoSigByMod
+    , effectiveMonoSigByMod
     , recordTypesByMod
     , typedRecordLayouts
     , allShapes
@@ -747,37 +774,3 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     , autoThreadedReason
     , globalLayoutHash
     }
-
-scanCacheInput :: Maybe String -> Mu.ModuleManifestEntry -> Effect ModuleCacheInput
-scanCacheInput ffiDir entry = do
-  Tuple ffiPath ffiStamp <- findFfiWithOverride ffiDir entry.name (Just entry.path) >>= case _ of
-    Nothing -> pure (Tuple Nothing "")
-    Just p -> Tuple (Just p) <$> Bin.fileStamp p
-  case ffiPath of
-    Just p -> checkLegacyCargoSidecar p >>= case _ of
-      Left err -> Exception.throw err
-      Right _ -> pure unit
-    Nothing -> pure unit
-  pure
-    { name: entry.name
-    , path: entry.path
-    , digest: entry.digest
-    , deps: entry.deps
-    , ffiPath
-    , ffiStamp
-    }
-
-sanitizeModKey :: String -> String
-sanitizeModKey = String.replaceAll (Pattern ".") (Replacement "_")
-
-canonicalShape :: String -> String
-canonicalShape shape =
-  String.joinWith "," (Array.nub (Array.sortBy compare (Array.filter (not <<< String.null) (String.split (Pattern ",") shape))))
-
-dedupShapes :: Array { literal :: Boolean, shape :: String } -> Array { literal :: Boolean, shape :: String }
-dedupShapes occs =
-  (foldl (\acc occ ->
-    let k = Tuple occ.literal occ.shape
-    in if Set.member k acc.seen then acc
-       else { seen: Set.insert k acc.seen, out: Array.snoc acc.out occ }
-  ) { seen: Set.empty, out: [] } occs).out

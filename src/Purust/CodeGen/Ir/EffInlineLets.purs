@@ -216,11 +216,12 @@ inlineLocalNonEscapingEffectLets currentMod = go 0 "0"
     in
       if fName == "_" || arity < 1 || arity > 6 || Set.member fName (freeVariables val)
         || not (isGuaranteedEffValBody currentMod Nothing lam.body)
-        || not (exprSizeWithin 260 lam.body)
+        || not (exprSizeWithin 520 lam.body)
         || not (Set.member fName (freeVariables body))
       then Nothing
       else
         let
+          maxCalls = if exprSizeWithin 260 lam.body then 8 else 2
           instantiate siteTag callArgs =
             let
               freshParams = Array.mapWithIndex (\i p ->
@@ -410,7 +411,7 @@ inlineLocalNonEscapingEffectLets currentMod = go 0 "0"
                    Just { count: ri.count, expr: NeutralExpr (Abs ps ri.expr) }
             _ -> Nothing
         in case inlineIn tag body of
-          Just r | r.count >= 1 && r.count <= 8 -> Just r.expr
+          Just r | r.count >= 1 && r.count <= maxCalls -> Just r.expr
           _ -> Nothing
 
   go inlineDepth tag e@(NeutralExpr syn)

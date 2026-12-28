@@ -428,8 +428,10 @@ test('structural codegen: field-id vtable dispatch, borrowed array loops, and Pu
     'mapNames must refine Any callback param to direct Record_flag_name_score_val downcast');
 
   const mapThunksFn = extractFn(generated, `${M}_mapThunks`);
-  assert.match(mapThunksFn, /__map_ref\.clone\(\)/,
+  assert.match(mapThunksFn, /__map_ref\.clone\(\)|__purust_map_boxed_cow\(/,
     'mapThunks captures element in a closure and must clone it safely');
+  assert.doesNotMatch(mapThunksFn, /__purust_map_boxed_borrow\(/,
+    'mapThunks must not borrow elements by reference across escaping closure');
 
   // 3. Map.insert OrdString lowers PursString keys to __purust_map_insert_purs_str,
   //    while LitString keys stay on __purust_map_insert_str
@@ -520,7 +522,8 @@ mod Purs_Data_Map_Internal {
         Node(i64, i64, crate::UnknownType, crate::UnknownType, ${rc}<Map>, ${rc}<Map>),
         IntWin(Box<__PurustDenseIntWin>),
         IntTree(__PurustCowBTree<i64>),
-        PairTree(__PurustPairMap),
+        PairTree(Box<__PurustPairMap>),
+        StrTree(__PurustStrBTree),
         FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>),
         FlatStr7(Vec<(u64, crate::UnknownType)>),
         FlatStr7Int(Vec<(u64, i64)>),

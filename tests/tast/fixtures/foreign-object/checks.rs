@@ -113,9 +113,10 @@ fn copy_reads_at_execution_and_allocates_independently_on_replay() {
 fn shallow_copies_preserve_and_release_payload_references() {
     struct Payload { count: i64 }
     let record = Rc::new(Payload { count: 42 });
-    let array = Rc::new(vec![mk_int(1)]);
+    let array_elem = Rc::new(Payload { count: 99 });
     let weak_record = Rc::downgrade(&record);
-    let weak_array = Rc::downgrade(&array);
+    let weak_array = Rc::downgrade(&array_elem);
+    let array = PerceusPtr::new(vec![Value::Class(array_elem)]);
     let original = Foreign_Object_empty();
     put(&original, "record", Value::Class(record.clone()));
     put(&original, "array", Value::Array(array.clone()));
@@ -123,7 +124,7 @@ fn shallow_copies_preserve_and_release_payload_references() {
     let stored = get("record", &copy);
     assert_eq!(stored.unwrap_class::<Payload>().count, 42);
     assert!(std::ptr::eq(stored.unwrap_class::<Payload>(), record.as_ref()));
-    assert!(Rc::ptr_eq(&get("array", &copy).unwrap_array(), &array));
+    assert!(PerceusPtr::ptr_eq(&get("array", &copy).unwrap_array(), &array));
     drop(stored); drop(record); drop(array); drop(original);
     assert!(weak_record.upgrade().is_some()); assert!(weak_array.upgrade().is_some());
     run(Foreign_Object_ST_delete("record".into(), copy.clone()));
@@ -186,14 +187,14 @@ fn lookup_distinguishes_missing_and_falsy_values() {
 #[test]
 fn lookup_returns_the_selected_callback_or_default_without_reboxing() {
     let object = Foreign_Object_empty();
-    let payload = Rc::new(vec![mk_int(42)]);
-    let default = Rc::new(vec![mk_int(7)]);
+    let payload = PerceusPtr::new(vec![mk_int(42)]);
+    let default = PerceusPtr::new(vec![mk_int(7)]);
     let callback = Value::Func1(Func1::Static(|value| value));
     let missing = lookup(Value::Array(default.clone()), callback.clone(), "key", &object);
-    assert!(Rc::ptr_eq(&missing.unwrap_array(), &default));
+    assert!(PerceusPtr::ptr_eq(&missing.unwrap_array(), &default));
     put(&object, "key", Value::Array(payload.clone()));
     let found = lookup(Value::Array(default), callback, "key", &object);
-    assert!(Rc::ptr_eq(&found.unwrap_array(), &payload));
+    assert!(PerceusPtr::ptr_eq(&found.unwrap_array(), &payload));
 }
 
 #[test]

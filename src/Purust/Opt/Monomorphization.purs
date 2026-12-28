@@ -12,6 +12,7 @@ module Purust.Opt.Monomorphization
   ( addModuleTypes
   , buildGlobalTypes
   , monomorphizeLocalConstrained
+  , monomorphizeLocalConstrainedWithInfo
   , monomorphizeModules
   ) where
 
@@ -23,7 +24,7 @@ import Data.List (List)
 import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
@@ -102,6 +103,10 @@ getReturnType _ = Nothing
 -- | library intrinsics (`Data.Array`, `Data.List`, `Data.Map`, `Data.Set`, ...).
 monomorphizeLocalConstrained :: Map String ExprType -> List (Module Ann) -> List (Module Ann)
 monomorphizeLocalConstrained globalTypes inputModules =
+  (monomorphizeLocalConstrainedWithInfo globalTypes inputModules).modules
+
+monomorphizeLocalConstrainedWithInfo :: Map String ExprType -> List (Module Ann) -> { modules :: List (Module Ann), modifiedMods :: Set String, crossMonoSpecsByMod :: Map String (Array String) }
+monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
   let
     foreignGlobals = collectForeignGlobals inputModules
     foreignForwarders = collectForeignForwarders inputModules
@@ -128,58 +133,96 @@ monomorphizeLocalConstrained globalTypes inputModules =
         && not (isIntrinsicStdlibModule (definingModule name))
         && shouldMonomorphize globalTypes foreignGlobals name
         && (isConstrainedName name || isPolyAdtName name)
-    eligibleAstMap = Map.filter (not <<< isCtorBinding) (Map.filterKeys isEligible (buildGlobalAstMap inputModules))
+    globalAstMap = buildGlobalAstMap inputModules
+    eligibleAstMap = Map.filter (not <<< isCtorBinding) (Map.filterKeys isEligible globalAstMap)
   in
-    if Map.isEmpty eligibleAstMap then inputModules
+    if Map.isEmpty eligibleAstMap then { modules: inputModules, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
     else
       let
         modulesArr = List.toUnfoldable inputModules :: Array (Module Ann)
         mergeInstMap = Map.unionWith (Map.unionWith (\a b -> a { callers = Set.union a.callers b.callers }))
         perModInsts = MuHost.parMap (\mod -> collectInstantiations eligibleAstMap Map.empty mod) modulesArr
         rawInstantiations = Array.foldl mergeInstMap Map.empty perModInsts
-        -- Filter out instantiations that already have cross-module callers before transitive expansion.
-        rawSameMod = Map.mapMaybeWithKey (\qualifiedName typeMap ->
+        -- Keep same-module instantiations for poly-ADT bindings, and both
+        -- same-module and cross-module instantiations for non-stdlib
+        -- typeclass-constrained bindings (e.g. Deferred/Monad helpers).
+        rawEligible = Map.mapMaybeWithKey (\qualifiedName typeMap ->
           let defMod = definingModule qualifiedName
+              allowCross = isConstrainedName qualifiedName
               kept = Map.filter (\info ->
                 not (Set.isEmpty info.callers)
-                  && Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
+                  && (allowCross || Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String))
               ) typeMap
           in if Map.isEmpty kept then Nothing else Just kept
         ) rawInstantiations
-        transInstantiations = transitiveCollect eligibleAstMap rawSameMod
+        transInstantiations = transitiveCollect eligibleAstMap rawEligible
         knownModules = Array.foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modulesArr
         directImports = Array.foldl (\acc (Module m) ->
           Map.insert (unwrap m.name) (Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)) acc
         ) Map.empty modulesArr
         ancestorsMap = Dependencies.transitiveImports directImports
-        keepSameModule qualifiedName typeMap =
+        originalNames = Set.unions
+          [ Map.keys globalAstMap
+          , foreignGlobals
+          , Array.foldl (\acc (Module m) ->
+              let modName = unwrap m.name
+              in Array.foldl (\a decl -> Array.foldl (\a2 ctor -> Set.insert (modName <> "." <> ctor.name) a2) a decl.constructors) acc m.dataDecls
+            ) Set.empty modulesArr
+          ]
+        keepEligible qualifiedName typeMap =
           let defMod = definingModule qualifiedName
-              isConstrained = case Map.lookup qualifiedName globalTypes of
-                Just ty -> hasConstraints ty
-                Nothing -> false
+              isConstrained = isConstrainedName qualifiedName
               kept = Map.filterWithKey (\_ info ->
-                not (Set.isEmpty info.callers)
-                  && Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
-                  && (isConstrained || (Array.all (not <<< isStatic) info.normalArgs && Array.all (not <<< containsFuncType) (Array.fromFoldable (Map.values info.subst))))
+                let sameModOnly = Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
+                in not (Set.isEmpty info.callers)
+                  && (isConstrained || (sameModOnly && Array.all (not <<< isStatic) info.normalArgs && Array.all (not <<< containsFuncType) (Array.fromFoldable (Map.values info.subst))))
                   && acyclicInstantiation knownModules ancestorsMap qualifiedName info
               ) typeMap
-          in if Map.isEmpty kept then Nothing else Just kept
-        instantiations = Map.mapMaybeWithKey keepSameModule (Map.filterKeys (\k -> Map.member k eligibleAstMap) transInstantiations)
+              hasCrossCaller = Array.any (\info -> Array.any (_ /= defMod) (Set.toUnfoldable info.callers :: Array String)) (Array.fromFoldable (Map.values kept))
+          in if Map.isEmpty kept || (hasCrossCaller && Map.size kept > 4) then Nothing else Just kept
+        rawKeptInsts = Map.mapMaybeWithKey keepEligible (Map.filterKeys (\k -> Map.member k eligibleAstMap) transInstantiations)
+        instantiations = pruneDanglingSpecializations originalNames rawKeptInsts
         instantiatedMods = Set.fromFoldable (map definingModule (Array.fromFoldable (Map.keys instantiations)))
+        crossModDefs = Set.fromFoldable $ Array.mapMaybe (\(Tuple qualName typeMap) ->
+          let defMod = definingModule qualName
+              hasCross = Array.any (\info -> Array.any (_ /= defMod) (Set.toUnfoldable info.callers :: Array String)) (Array.fromFoldable (Map.values typeMap))
+          in if hasCross then Just defMod else Nothing
+        ) (Map.toUnfoldable instantiations :: Array (Tuple String (Map String Instantiation)))
+        addSpecTag modName tag = Map.alter (Just <<< maybe [ tag ] (\xs -> Array.snoc xs tag)) modName
+        crossMonoSpecsByMod = foldl (\acc (Tuple qualName typeMap) ->
+          let defMod = definingModule qualName
+          in foldl (\a (Tuple specKey info) ->
+               let crossCallers = Array.filter (_ /= defMod) (Set.toUnfoldable info.callers :: Array String)
+               in if Array.null crossCallers then a
+                  else
+                    let a1 = addSpecTag defMod ("def:" <> qualName <> ":" <> specKey) a
+                    in Array.foldl (\a2 cm -> addSpecTag cm ("call:" <> qualName <> ":" <> specKey) a2) a1 crossCallers
+             ) acc (Map.toUnfoldable typeMap :: Array (Tuple String Instantiation))
+        ) Map.empty (Map.toUnfoldable instantiations :: Array (Tuple String (Map String Instantiation)))
+        callerMods = Array.foldl (\acc typeMap ->
+          Array.foldl (\a info -> Set.union a info.callers) acc (Array.fromFoldable (Map.values typeMap))
+        ) Set.empty (Array.fromFoldable (Map.values instantiations))
+        affectedMods = Set.union instantiatedMods callerMods
         constrainedOrigs = Set.fromFoldable (Array.filter isConstrainedName (Array.fromFoldable (Map.keys instantiations)))
       in
-        if Map.isEmpty instantiations then inputModules
-        else List.fromFoldable $ MuHost.parMap (\mod@(Module m) ->
-          let modName = unwrap m.name
-          in if Set.member modName instantiatedMods
-            then
-              let ownInstantiations = Map.filterKeys (\k -> definingModule k == modName) instantiations
-              in case monomorphize eligibleAstMap ownInstantiations (invalidateSourceUsageModule mod) of
-                Module m' ->
-                  let extraComments = singleUseConstrainedInlineComments m.name m.exports m.decls constrainedOrigs m'.decls
-                  in Module (m' { exports = m.exports, comments = m'.comments <> extraComments })
-            else mod
-        ) (List.toUnfoldable inputModules :: Array (Module Ann))
+        if Map.isEmpty instantiations then { modules: inputModules, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
+        else
+          let
+            rewritten = List.fromFoldable $ MuHost.parMap (\mod@(Module m) ->
+              let modName = unwrap m.name
+              in if Set.member modName affectedMods
+                then
+                  case monomorphize globalAstMap instantiations (invalidateSourceUsageModule mod) of
+                    Module m' ->
+                      let finalExports = if Set.member modName crossModDefs then m'.exports else m.exports
+                          extraComments =
+                            if Set.member modName instantiatedMods then
+                              singleUseConstrainedInlineComments m.name finalExports m.decls constrainedOrigs m'.decls
+                            else []
+                      in Module (m' { exports = finalExports, comments = m'.comments <> extraComments })
+                else mod
+            ) modulesArr
+          in { modules: rewritten, modifiedMods: affectedMods, crossMonoSpecsByMod }
 
 singleUseConstrainedInlineComments
   :: ModuleName

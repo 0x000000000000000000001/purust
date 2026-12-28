@@ -4,15 +4,16 @@ module Purust.CodeGen.Prelude
   , codegenPrelude
   , codegenPreludeWithLayouts
   , codegenPreludeWithLayoutsAndUsage
+  , codegenPreludeWithTypedLayoutsAndUsage
   , maxNativeFunctionArity
   ) where
 
 import Prelude
 import Data.Array as Array
-import Data.Map as Map
+import Data.Map (Map)
 import Data.Maybe (Maybe(..))
 import Data.String as String
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (RecordFieldKind, TypedRecordLayouts, emptyTypedRecordLayouts, fromCopyLayouts)
 import Purust.CodeGen.Effect.Traversals (reprItemsSource, typedTraversalsSource)
 import Purust.CodeGen.Prelude.Arena (arenaRuntimeSource)
 import Purust.CodeGen.Prelude.ArrayShow (arrayAndShowRuntimeSource, thunkAndRecordASource)
@@ -38,13 +39,17 @@ maxNativeFunctionArity :: Int
 maxNativeFunctionArity = 12
 
 codegenPrelude :: RecordNames -> Array String -> String
-codegenPrelude recordNames shapes = codegenPreludeWithLayouts recordNames Map.empty shapes
+codegenPrelude recordNames shapes = codegenPreludeWithTypedLayoutsAndUsage Nothing recordNames emptyTypedRecordLayouts shapes
 
-codegenPreludeWithLayouts :: RecordNames -> TypedRecordLayouts -> Array String -> String
+codegenPreludeWithLayouts :: RecordNames -> Map String (Map String RecordFieldKind) -> Array String -> String
 codegenPreludeWithLayouts = codegenPreludeWithLayoutsAndUsage Nothing
 
-codegenPreludeWithLayoutsAndUsage :: Maybe CoreUsageFilter -> RecordNames -> TypedRecordLayouts -> Array String -> String
-codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
+codegenPreludeWithLayoutsAndUsage :: Maybe CoreUsageFilter -> RecordNames -> Map String (Map String RecordFieldKind) -> Array String -> String
+codegenPreludeWithLayoutsAndUsage mbUsage recordNames copyLayouts =
+  codegenPreludeWithTypedLayoutsAndUsage mbUsage recordNames (fromCopyLayouts copyLayouts)
+
+codegenPreludeWithTypedLayoutsAndUsage :: Maybe CoreUsageFilter -> RecordNames -> TypedRecordLayouts -> Array String -> String
+codegenPreludeWithTypedLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   let
     { recordStructs
     , inlineRecordVariants
@@ -59,7 +64,21 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
     , setMethods
     } = emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes
 
-    funcWrappers = Array.foldMap (\arity ->
+    funcWrappers =
+      "#[repr(C)]\n" <>
+      "struct AdaptedBaseVTable {\n" <>
+      "    clone_raw: unsafe fn(*const u8),\n" <>
+      "    drop_raw: unsafe fn(*mut u8),\n" <>
+      "    orig_any: unsafe fn(*const u8) -> *const (dyn std::any::Any + 'static),\n" <>
+      "}\n\n" <>
+      "pub trait PurustFuncRaw: Clone + 'static {\n" <>
+      "    fn as_static_raw(&self) -> Option<*const ()>;\n" <>
+      "    unsafe fn from_static_raw(ptr: *const ()) -> Self;\n" <>
+      "    fn into_raw_words(self) -> (*const (), *const ());\n" <>
+      "    unsafe fn clone_raw_words(words: (*const (), *const ())) -> Self;\n" <>
+      "    unsafe fn drop_raw_words(words: (*const (), *const ()));\n" <>
+      "}\n\n" <>
+      Array.foldMap (\arity ->
       let
         typeParamsList = map (\i -> "T" <> show i) (Array.range 1 arity)
         typeParams = String.joinWith ", " typeParamsList
@@ -68,58 +87,187 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
         args = String.joinWith ", " typeParamsList
         callParams = String.joinWith ", " (map (\i -> "a" <> show i <> ": T" <> show i) (Array.range 1 arity))
         callArgNames = String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 1 arity))
+        ar = show arity
       in
-        "#[derive(Clone)]\npub enum Func" <> show arity <> "<" <> typeParamsWithRet <> "> {\n" <>
-        "    Static(fn(" <> args <> ") -> R),\n" <>
-        "    Shared(std::rc::Rc<dyn Fn(" <> args <> ") -> R>),\n" <>
+        "#[repr(C)]\n" <>
+        "struct AdaptedVTable" <> ar <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "    base: AdaptedBaseVTable,\n" <>
+        "    call: unsafe fn(*const u8, " <> args <> ") -> R,\n" <>
+        "    as_fn: unsafe fn(*const u8) -> *const (dyn Fn(" <> args <> ") -> R + 'static),\n" <>
         "}\n\n" <>
-        "impl<" <> typeParamsWithRet <> "> Func" <> show arity <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "#[repr(C)]\n" <>
+        "struct AdaptedNode" <> ar <> "<" <> typeParamsWithRet <> ", Orig, C> {\n" <>
+        "    vtable: *const AdaptedVTable" <> ar <> "<" <> typeParamsWithRet <> ">,\n" <>
+        "    orig: Orig,\n" <>
+        "    call: C,\n" <>
+        "}\n\n" <>
+        "#[repr(C)]\n" <>
+        "union Func" <> ar <> "Repr<" <> typeParamsWithRet <> "> {\n" <>
+        "    static_fn: (fn(" <> args <> ") -> R, *const ()),\n" <>
+        "    adapted: (std::ptr::NonNull<u8>, *const ()),\n" <>
+        "    shared: *const (dyn Fn(" <> args <> ") -> R /*__PURUST_FN_SS__*/),\n" <>
+        "    words: (*const (), *const ()),\n" <>
+        "}\n\n" <>
+        "#[repr(C)]\n" <>
+        "pub struct Func" <> ar <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "    repr: Func" <> ar <> "Repr<" <> typeParamsWithRet <> ">,\n" <>
+        "    _marker: std::marker::PhantomData<fn(" <> args <> ") -> R>,\n" <>
+        "}\n" <>
+        "/*__PURUST_THREADED_ONLY_START__\n" <>
+        "unsafe impl<" <> typeParamsWithRet <> "> Send for Func" <> ar <> "<" <> typeParamsWithRet <> "> {}\n" <>
+        "unsafe impl<" <> typeParamsWithRet <> "> Sync for Func" <> ar <> "<" <> typeParamsWithRet <> "> {}\n" <>
+        "__PURUST_THREADED_ONLY_END__*/\n\n" <>
+        "impl<" <> typeParamsWithRet <> "> Func" <> ar <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "    #[allow(non_snake_case)]\n" <>
+        "    #[inline(always)]\n" <>
+        "    pub fn Static(f: fn(" <> args <> ") -> R) -> Self {\n" <>
+        "        Self { repr: Func" <> ar <> "Repr { static_fn: (f, std::ptr::null()) }, _marker: std::marker::PhantomData }\n" <>
+        "    }\n" <>
+        "    #[allow(non_snake_case)]\n" <>
+        "    #[inline(always)]\n" <>
+        "    pub fn Shared(rc: std::rc::Rc<dyn Fn(" <> args <> ") -> R /*__PURUST_FN_SS__*/>) -> Self {\n" <>
+        "        let raw: *const (dyn Fn(" <> args <> ") -> R /*__PURUST_FN_SS__*/) = std::rc::Rc::into_raw(rc);\n" <>
+        "        let repr = Func" <> ar <> "Repr { shared: raw };\n" <>
+        "        debug_assert!(unsafe { repr.words.1.addr() } > 1);\n" <>
+        "        Self { repr, _marker: std::marker::PhantomData }\n" <>
+        "    }\n" <>
+        "    #[inline(always)]\n" <>
+        "    fn tag(&self) -> usize { unsafe { self.repr.words.1.addr() } }\n" <>
         "    #[inline]\n" <>
         "    pub fn invoke(&self, " <> callParams <> ") -> R {\n" <>
-        "        match self {\n" <>
-        "            Func" <> show arity <> "::Static(f) => f(" <> callArgNames <> "),\n" <>
-        "            Func" <> show arity <> "::Shared(rc) => rc(" <> callArgNames <> "),\n" <>
-        "        }\n" <>
-        "    }\n" <>
-        "    #[inline]\n" <>
-        "    pub fn identity_addr(&self) -> usize {\n" <>
-        "        match self {\n" <>
-        "            Func" <> show arity <> "::Static(f) => *f as usize,\n" <>
-        "            Func" <> show arity <> "::Shared(rc) => std::rc::Rc::as_ptr(rc) as *const () as usize,\n" <>
+        "        let t = self.tag();\n" <>
+        "        if t == 0 {\n" <>
+        "            (unsafe { self.repr.static_fn.0 })(" <> callArgNames <> ")\n" <>
+        "        } else if t == 1 {\n" <>
+        "            let p = unsafe { self.repr.adapted.0.as_ptr() };\n" <>
+        "            let vt = unsafe { &**(p as *const *const AdaptedVTable" <> ar <> "<" <> typeParamsWithRet <> ">) };\n" <>
+        "            unsafe { (vt.call)(p, " <> callArgNames <> ") }\n" <>
+        "        } else {\n" <>
+        "            let raw = unsafe { self.repr.shared };\n" <>
+        "            unsafe { (&*raw)(" <> callArgNames <> ") }\n" <>
         "        }\n" <>
         "    }\n" <>
         "    #[inline]\n" <>
         "    pub fn try_unwrap_orig<F: Clone + 'static>(&self) -> Option<F> {\n" <>
-        "        match self {\n" <>
-        "            Func" <> show arity <> "::Shared(rc) => __purust_func_adapters::get_cloned::<F>(std::rc::Rc::as_ptr(rc) as *const () as usize),\n" <>
-        "            Func" <> show arity <> "::Static(_) => None,\n" <>
+        "        if self.tag() == 1 {\n" <>
+        "            let p = unsafe { self.repr.adapted.0.as_ptr() };\n" <>
+        "            let vt = unsafe { &**(p as *const *const AdaptedBaseVTable) };\n" <>
+        "            let any_ref = unsafe { &*(vt.orig_any)(p) };\n" <>
+        "            any_ref.downcast_ref::<F>().cloned()\n" <>
+        "        } else {\n" <>
+        "            None\n" <>
         "        }\n" <>
         "    }\n" <>
         "    #[inline]\n" <>
         "    pub fn adapted<Orig: Clone + 'static, C: Fn(" <> args <> ") -> R + 'static>(orig: Orig, call: C) -> Self where " <> typeParamsWithBounds <> " {\n" <>
-        "        let mut ptr_slot: usize = 0;\n" <>
-        "        let rc_concrete = std::rc::Rc::new_cyclic(|w| {\n" <>
-        "            let ptr = w.as_ptr() as *const () as usize;\n" <>
-        "            ptr_slot = ptr;\n" <>
-        "            let _guard = __purust_func_adapters::Guard(ptr);\n" <>
-        "            move |" <> callParams <> "| -> R { let _ = &_guard; call(" <> callArgNames <> ") }\n" <>
-        "        });\n" <>
-        "        __purust_func_adapters::insert(ptr_slot, std::boxed::Box::new(orig));\n" <>
-        "        let rc_dyn: std::rc::Rc<dyn Fn(" <> args <> ") -> R + 'static> = rc_concrete;\n" <>
-        "        Func" <> show arity <> "::Shared(rc_dyn)\n" <>
+        "        unsafe fn call_tramp<" <> typeParamsWithRet <> ", Orig, C: Fn(" <> args <> ") -> R>(p: *const u8, " <> callParams <> ") -> R {\n" <>
+        "            let node = unsafe { &*(p as *const AdaptedNode" <> ar <> "<" <> typeParamsWithRet <> ", Orig, C>) };\n" <>
+        "            (node.call)(" <> callArgNames <> ")\n" <>
+        "        }\n" <>
+        "        unsafe fn as_fn_tramp<" <> typeParamsWithRet <> ", Orig, C: Fn(" <> args <> ") -> R + 'static>(p: *const u8) -> *const (dyn Fn(" <> args <> ") -> R + 'static) {\n" <>
+        "            let node = unsafe { &*(p as *const AdaptedNode" <> ar <> "<" <> typeParamsWithRet <> ", Orig, C>) };\n" <>
+        "            &node.call as &(dyn Fn(" <> args <> ") -> R + 'static)\n" <>
+        "        }\n" <>
+        "        unsafe fn orig_tramp<" <> typeParamsWithRet <> ", Orig: Clone + 'static, C>(p: *const u8) -> *const (dyn std::any::Any + 'static) {\n" <>
+        "            let node = unsafe { &*(p as *const AdaptedNode" <> ar <> "<" <> typeParamsWithRet <> ", Orig, C>) };\n" <>
+        "            &node.orig as &(dyn std::any::Any + 'static)\n" <>
+        "        }\n" <>
+        "        unsafe fn clone_tramp<" <> typeParamsWithRet <> ", Orig, C>(p: *const u8) {\n" <>
+        "            unsafe { std::rc::Rc::increment_strong_count(p as *const AdaptedNode" <> ar <> "<" <> typeParamsWithRet <> ", Orig, C>); }\n" <>
+        "        }\n" <>
+        "        unsafe fn drop_tramp<" <> typeParamsWithRet <> ", Orig, C>(p: *mut u8) {\n" <>
+        "            unsafe { drop(std::rc::Rc::from_raw(p as *const AdaptedNode" <> ar <> "<" <> typeParamsWithRet <> ", Orig, C>)); }\n" <>
+        "        }\n" <>
+        "        let vt: *const AdaptedVTable" <> ar <> "<" <> typeParamsWithRet <> "> = &const {\n" <>
+        "            AdaptedVTable" <> ar <> " {\n" <>
+        "                base: AdaptedBaseVTable {\n" <>
+        "                    clone_raw: clone_tramp::<" <> typeParamsWithRet <> ", Orig, C>,\n" <>
+        "                    drop_raw: drop_tramp::<" <> typeParamsWithRet <> ", Orig, C>,\n" <>
+        "                    orig_any: orig_tramp::<" <> typeParamsWithRet <> ", Orig, C>,\n" <>
+        "                },\n" <>
+        "                call: call_tramp::<" <> typeParamsWithRet <> ", Orig, C>,\n" <>
+        "                as_fn: as_fn_tramp::<" <> typeParamsWithRet <> ", Orig, C>,\n" <>
+        "            }\n" <>
+        "        };\n" <>
+        "        let raw = std::rc::Rc::into_raw(std::rc::Rc::new(AdaptedNode" <> ar <> " { vtable: vt, orig, call })) as *mut u8;\n" <>
+        "        Self { repr: Func" <> ar <> "Repr { adapted: (unsafe { std::ptr::NonNull::new_unchecked(raw) }, std::ptr::without_provenance(1)) }, _marker: std::marker::PhantomData }\n" <>
         "    }\n" <>
-        "}\n\n" <>
-        "impl<" <> typeParamsWithBounds <> "> std::ops::Deref for Func" <> show arity <> "<" <> typeParamsWithRet <> "> {\n" <>
-        "    type Target = dyn Fn(" <> args <> ") -> R;\n" <>
         "    #[inline]\n" <>
-        "    fn deref(&self) -> &Self::Target {\n" <>
-        "        match self {\n" <>
-        "            Func" <> show arity <> "::Static(f) => f,\n" <>
-        "            Func" <> show arity <> "::Shared(rc) => rc.as_ref(),\n" <>
+        "    pub fn ptr_eq(&self, other: &Self) -> bool { unsafe { self.repr.words.0.addr() == other.repr.words.0.addr() && self.repr.words.1.addr() == other.repr.words.1.addr() } }\n" <>
+        "    #[inline]\n" <>
+        "    pub fn identity_addr(&self) -> usize { unsafe { self.repr.words.0.addr() } }\n" <>
+        "}\n\n" <>
+        "impl<" <> typeParamsWithRet <> "> Clone for Func" <> ar <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "    #[inline]\n" <>
+        "    fn clone(&self) -> Self {\n" <>
+        "        let t = self.tag();\n" <>
+        "        if t == 0 {\n" <>
+        "            Self { repr: Func" <> ar <> "Repr { static_fn: unsafe { self.repr.static_fn } }, _marker: std::marker::PhantomData }\n" <>
+        "        } else if t == 1 {\n" <>
+        "            let ad = unsafe { self.repr.adapted };\n" <>
+        "            let vt = unsafe { &**(ad.0.as_ptr() as *const *const AdaptedBaseVTable) };\n" <>
+        "            unsafe { (vt.clone_raw)(ad.0.as_ptr()); }\n" <>
+        "            Self { repr: Func" <> ar <> "Repr { adapted: ad }, _marker: std::marker::PhantomData }\n" <>
+        "        } else {\n" <>
+        "            let raw = unsafe { self.repr.shared };\n" <>
+        "            unsafe { std::rc::Rc::increment_strong_count(raw); }\n" <>
+        "            Self { repr: Func" <> ar <> "Repr { shared: raw }, _marker: std::marker::PhantomData }\n" <>
         "        }\n" <>
         "    }\n" <>
         "}\n\n" <>
-        "impl<" <> typeParamsWithRet <> "> PurustFreeze for Func" <> show arity <> "<" <> typeParamsWithRet <> "> {}\n\n"
+        "impl<" <> typeParamsWithRet <> "> Drop for Func" <> ar <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "    #[inline]\n" <>
+        "    fn drop(&mut self) {\n" <>
+        "        let t = self.tag();\n" <>
+        "        if t == 0 { return; }\n" <>
+        "        if t == 1 {\n" <>
+        "            let p = unsafe { self.repr.adapted.0.as_ptr() };\n" <>
+        "            let vt = unsafe { &**(p as *const *const AdaptedBaseVTable) };\n" <>
+        "            unsafe { (vt.drop_raw)(p); }\n" <>
+        "        } else {\n" <>
+        "            let raw = unsafe { self.repr.shared };\n" <>
+        "            unsafe { drop(std::rc::Rc::from_raw(raw)); }\n" <>
+        "        }\n" <>
+        "    }\n" <>
+        "}\n\n" <>
+        "impl<" <> typeParamsWithBounds <> "> std::ops::Deref for Func" <> ar <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "    type Target = dyn Fn(" <> args <> ") -> R + 'static;\n" <>
+        "    #[inline]\n" <>
+        "    fn deref(&self) -> &Self::Target {\n" <>
+        "        let t = self.tag();\n" <>
+        "        if t == 0 {\n" <>
+        "            unsafe { &self.repr.static_fn.0 }\n" <>
+        "        } else if t == 1 {\n" <>
+        "            let p = unsafe { self.repr.adapted.0.as_ptr() };\n" <>
+        "            let vt = unsafe { &**(p as *const *const AdaptedVTable" <> ar <> "<" <> typeParamsWithRet <> ">) };\n" <>
+        "            unsafe { &*(vt.as_fn)(p) }\n" <>
+        "        } else {\n" <>
+        "            let raw = unsafe { self.repr.shared };\n" <>
+        "            unsafe { &*raw }\n" <>
+        "        }\n" <>
+        "    }\n" <>
+        "}\n\n" <>
+        "impl<" <> typeParamsWithRet <> "> PurustFreeze for Func" <> ar <> "<" <> typeParamsWithRet <> "> {}\n" <>
+        "impl<" <> typeParamsWithBounds <> "> PurustFuncRaw for Func" <> ar <> "<" <> typeParamsWithRet <> "> {\n" <>
+        "    #[inline(always)] fn as_static_raw(&self) -> Option<*const ()> {\n" <>
+        "        if self.tag() == 0 { Some(unsafe { self.repr.words.0 }) } else { None }\n" <>
+        "    }\n" <>
+        "    #[inline(always)] unsafe fn from_static_raw(ptr: *const ()) -> Self {\n" <>
+        "        Self { repr: Func" <> ar <> "Repr { words: (ptr, std::ptr::null()) }, _marker: std::marker::PhantomData }\n" <>
+        "    }\n" <>
+        "    #[inline(always)] fn into_raw_words(self) -> (*const (), *const ()) {\n" <>
+        "        let w = unsafe { self.repr.words };\n" <>
+        "        std::mem::forget(self);\n" <>
+        "        w\n" <>
+        "    }\n" <>
+        "    #[inline(always)] unsafe fn clone_raw_words(words: (*const (), *const ())) -> Self {\n" <>
+        "        let tmp = std::mem::ManuallyDrop::new(Self { repr: Func" <> ar <> "Repr { words }, _marker: std::marker::PhantomData });\n" <>
+        "        (*tmp).clone()\n" <>
+        "    }\n" <>
+        "    #[inline(always)] unsafe fn drop_raw_words(words: (*const (), *const ())) {\n" <>
+        "        drop(Self { repr: Func" <> ar <> "Repr { words }, _marker: std::marker::PhantomData });\n" <>
+        "    }\n" <>
+        "}\n\n"
     ) (Array.range 1 maxNativeFunctionArity)
     funcVariants = Array.foldMap (\arity ->
       let typeParams = String.joinWith ", " (Array.replicate (arity + 1) "UnknownType")
@@ -187,37 +335,36 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    arc.purust_unwrap_or_clone()\n" <>
   "}\n\n" <>
   pursStringRuntimeSource <>
+  "pub struct StaticTypedFuncVTable {\n" <>
+  "    pub type_id: std::any::TypeId,\n" <>
+  "    pub make_dynamic: unsafe fn(*const ()) -> Value,\n" <>
+  "}\n" <>
+  "#[derive(Clone, Copy)]\n" <>
+  "pub struct StaticTypedFunc {\n" <>
+  "    pub ptr: *const (),\n" <>
+  "    pub vtable: &'static StaticTypedFuncVTable,\n" <>
+  "}\n" <>
+  "unsafe impl Send for StaticTypedFunc {}\n" <>
+  "unsafe impl Sync for StaticTypedFunc {}\n\n" <>
+  "pub struct TypedFuncVTable {\n" <>
+  "    pub type_id: std::any::TypeId,\n" <>
+  "    pub drop_raw: unsafe fn((*const (), *const ())),\n" <>
+  "    pub make_dynamic: unsafe fn((*const (), *const ())) -> Value,\n" <>
+  "}\n" <>
   "pub struct TypedFuncBox {\n" <>
-  "    pub dynamic: Value,\n" <>
-  "    pub typed: Box<dyn std::any::Any>,\n" <>
-  "}\n\n" <>
-  "mod __purust_func_adapters {\n" <>
-  "    use std::collections::HashMap;\n" <>
-  "    // __PURUST_FUNC_ADAPTERS_STORAGE_BEGIN__\n" <>
-  "    std::thread_local! {\n" <>
-  "        static TABLE: std::cell::RefCell<HashMap<usize, std::boxed::Box<dyn std::any::Any>>> = std::cell::RefCell::new(HashMap::new());\n" <>
-  "    }\n" <>
+  "    pub words: (*const (), *const ()),\n" <>
+  "    pub vtable: &'static TypedFuncVTable,\n" <>
+  "    pub dynamic: std::sync::OnceLock<Value>,\n" <>
+  "}\n" <>
+  "unsafe impl Send for TypedFuncBox {}\n" <>
+  "unsafe impl Sync for TypedFuncBox {}\n" <>
+  "impl Drop for TypedFuncBox {\n" <>
+  "    fn drop(&mut self) { unsafe { (self.vtable.drop_raw)(self.words); } }\n" <>
+  "}\n" <>
+  "impl TypedFuncBox {\n" <>
   "    #[inline]\n" <>
-  "    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any>) {\n" <>
-  "        TABLE.with(|t| { t.borrow_mut().insert(ptr, orig); });\n" <>
-  "    }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn get_cloned<F: Clone + 'static>(ptr: usize) -> Option<F> {\n" <>
-  "        TABLE.with(|t| {\n" <>
-  "            let map = t.borrow();\n" <>
-  "            if map.is_empty() { return None; }\n" <>
-  "            map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()\n" <>
-  "        })\n" <>
-  "    }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn remove(ptr: usize) {\n" <>
-  "        TABLE.with(|t| { let _ = t.borrow_mut().remove(&ptr); });\n" <>
-  "    }\n" <>
-  "    // __PURUST_FUNC_ADAPTERS_STORAGE_END__\n" <>
-  "    pub struct Guard(pub usize);\n" <>
-  "    impl Drop for Guard {\n" <>
-  "        #[inline]\n" <>
-  "        fn drop(&mut self) { remove(self.0); }\n" <>
+  "    pub fn get_dynamic(&self) -> &Value {\n" <>
+  "        self.dynamic.get_or_init(|| unsafe { (self.vtable.make_dynamic)(self.words) })\n" <>
   "    }\n" <>
   "}\n\n" <>
   "pub enum Value {\n" <>
@@ -229,25 +376,26 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Bool(bool),\n" <>
   "    Char(char),\n" <>
   "    EmptyArray,\n" <>
+  "    StaticTypedFunc(StaticTypedFunc),\n" <>
   inlineRecordVariants <>
   -- Group all Perceus-backed variants contiguously right after copy variants
   -- so `perceus_raw()` compiles to a single unsigned discriminant range check.
   "    FastPerceus(PurustPerceus),\n" <>
   "    Record(PurustRecord),\n" <>
+  "    Array(perceus_ptr::PerceusPtr<Vec<UnknownType>>),\n" <>
   "    TypedFunc(perceus_ptr::PerceusPtr<TypedFuncBox>),\n" <>
   "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
   "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
   "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
-  "    Array(perceus_ptr::PerceusPtr<Vec<UnknownType>>),\n" <>
   "    ByteArray(perceus_ptr::PerceusPtr<Vec<u8>>),\n" <>
   "    Int32Array(perceus_ptr::PerceusPtr<Vec<i32>>),\n" <>
   "    IntArray(perceus_ptr::PerceusPtr<Vec<i64>>),\n" <>
   "    NumberArray(perceus_ptr::PerceusPtr<Vec<f64>>),\n" <>
   "    Float32Array(perceus_ptr::PerceusPtr<Vec<f32>>),\n" <>
+  "    SharedString(PursString),\n" <>
   "    FastClass(PurustShared),\n" <>
   "    ClassShared(std::rc::Rc<dyn std::any::Any>),\n" <>
   "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
-  "    SharedString(PursString),\n" <>
   "    String(String),\n" <>
   funcVariants <>
   "    NativeRecord(std::rc::Rc<dyn NativeRecord>),\n" <>
@@ -262,20 +410,14 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "        if self.is_copy_value() { return unsafe { std::ptr::read(self) }; }\n" <>
   "        if let Some(ptr) = self.perceus_raw() {\n" <>
   "            unsafe {\n" <>
-  "                perceus_ptr::inc_raw_u32(ptr);\n" <>
+  "                let h = perceus_ptr::load_header_raw_u32(ptr);\n" <>
+  "                if h < perceus_ptr::STICKY_HEADER_THRESHOLD {\n" <>
+  "                    perceus_ptr::inc_non_immortal_raw_u32(ptr, h);\n" <>
+  "                }\n" <>
   "                return std::ptr::read(self);\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        if let Value::SharedString(v) = self {\n" <>
-  "            return Value::SharedString(v.clone());\n" <>
-  "        }\n" <>
-  "        if let Value::FastClass(v) = self {\n" <>
-  "            return Value::FastClass(v.clone());\n" <>
-  "        }\n" <>
-  "        if let Value::ClassShared(v) = self {\n" <>
-  "            return Value::ClassShared(std::rc::Rc::clone(v));\n" <>
-  "        }\n" <>
-  "        self.clone_slow()\n" <>
+  "        self.clone_heap()\n" <>
   "    }\n" <>
   "}\n\n" <>
   "impl Value {\n" <>
@@ -287,12 +429,12 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    fn perceus_raw(&self) -> Option<*mut u8> {\n" <>
   "        match self {\n" <>
   "            Value::FastPerceus(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::Record(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::Array(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::TypedFunc(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Thunk(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Record_a(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::DynamicRecord(p) => Some(p.as_raw_u8()),\n" <>
-  "            Value::Record(p) => Some(p.as_raw_u8()),\n" <>
-  "            Value::Array(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::ByteArray(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Int32Array(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::IntArray(p) => Some(p.as_raw_u8()),\n" <>
@@ -301,12 +443,38 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn clone_heap(&self) -> Self {\n" <>
+  "        if let Value::SharedString(v) = self {\n" <>
+  "            if v.needs_drop() {\n" <>
+  "                let ptr = v.raw_perceus_ptr();\n" <>
+  "                unsafe {\n" <>
+  "                    let h = perceus_ptr::load_header_raw_u32(ptr);\n" <>
+  "                    if h < perceus_ptr::STICKY_HEADER_THRESHOLD {\n" <>
+  "                        perceus_ptr::inc_non_immortal_raw_u32_inline(ptr, h);\n" <>
+  "                    }\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            return unsafe { std::ptr::read(self) };\n" <>
+  "        }\n" <>
+  "        if let Value::FastClass(v) = self {\n" <>
+  "            return Value::FastClass(v.clone());\n" <>
+  "        }\n" <>
+  "        if let Value::ClassShared(v) = self {\n" <>
+  "            return Value::ClassShared(std::rc::Rc::clone(v));\n" <>
+  "        }\n" <>
+  "        self.clone_slow()\n" <>
+  "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn drop_fast(self) {\n" <>
   "        if self.is_copy_value() {\n" <>
   "            std::mem::forget(self);\n" <>
   "            return;\n" <>
   "        }\n" <>
+  "        self.drop_heap();\n" <>
+  "    }\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn drop_heap(self) {\n" <>
   "        if let Some(ptr) = self.perceus_raw() {\n" <>
   "            if unsafe { perceus_ptr::dec_shared_raw_u32(ptr) } {\n" <>
   "                std::mem::forget(self);\n" <>
@@ -316,10 +484,14 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            return;\n" <>
   "        }\n" <>
   "        if let Value::SharedString(ref s) = self {\n" <>
-  "            if !s.needs_drop() {\n" <>
+  "            if !s.needs_drop() || unsafe { perceus_ptr::dec_shared_raw_u32(s.raw_perceus_ptr()) } {\n" <>
   "                std::mem::forget(self);\n" <>
   "                return;\n" <>
   "            }\n" <>
+  "            let ptr = s.raw_perceus_ptr();\n" <>
+  "            std::mem::forget(self);\n" <>
+  "            unsafe { perceus_ptr::PerceusPtr::<PursStrBuf>::drop_unique_raw(ptr); }\n" <>
+  "            return;\n" <>
   "        }\n" <>
   "        Self::drop_slow(self);\n" <>
   "    }\n" <>
@@ -330,11 +502,11 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "        match &*this {\n" <>
   "            Value::FastPerceus(p) => unsafe { (p.vtable.drop_unique_raw)(p.as_raw_u8()); },\n" <>
   "            Value::Record(p) => unsafe { (p.vtable.drop_unique_rc)(p.as_raw_u8()); },\n" <>
+  "            Value::Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<UnknownType>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::TypedFunc(p) => unsafe { perceus_ptr::PerceusPtr::<TypedFuncBox>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Thunk(p) => unsafe { perceus_ptr::PerceusPtr::<Thunk>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Record_a(p) => unsafe { perceus_ptr::PerceusPtr::<Record_a>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::DynamicRecord(p) => unsafe { perceus_ptr::PerceusPtr::<RecordFields>::drop_unique_raw(p.as_raw_u8()); },\n" <>
-  "            Value::Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<UnknownType>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::ByteArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<u8>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Int32Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i32>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::IntArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i64>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
@@ -354,18 +526,18 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            | Value::String(_) | Value::SharedString(_) | Value::Thunk(_)\n" <>
   "            | " <> funcIgnorePat <> " | Value::TypedFunc(_)\n" <>
   "            | Value::NativeElement(_, _) => None,\n" <>
-  "            Value::FastPerceus(v) => Some((3, v.as_ptr() as usize)),\n" <>
-  "            Value::FastClass(v) => Some((3, v.as_ptr() as usize)),\n" <>
-  "            Value::ClassShared(v) => Some((3, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
-  "            Value::Class(v) => Some((0, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
+  "            Value::FastPerceus(v) => Some((3, v.as_ptr().addr())),\n" <>
+  "            Value::FastClass(v) => Some((3, v.as_ptr().addr())),\n" <>
+  "            Value::ClassShared(v) => Some((3, (std::rc::Rc::as_ptr(v) as *const ()).addr())),\n" <>
+  "            Value::Class(v) => Some((0, (std::rc::Rc::as_ptr(v) as *const ()).addr())),\n" <>
   "            Value::Array(v) => Some((1, v.as_identity_ptr())),\n" <>
   "            Value::ByteArray(v) => Some((11, v.as_identity_ptr())),\n" <>
   "            Value::IntArray(v) => Some((2, v.as_identity_ptr())),\n" <>
   "            Value::Int32Array(v) => Some((4, v.as_identity_ptr())),\n" <>
   "            Value::NumberArray(v) => Some((5, v.as_identity_ptr())),\n" <>
   "            Value::Float32Array(v) => Some((10, v.as_identity_ptr())),\n" <>
-  "            Value::NativeArray(v) => Some((6, std::rc::Rc::as_ptr(v) as usize)),\n" <>
-  "            Value::NativeRecord(v) => Some((7, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
+  "            Value::NativeArray(v) => Some((6, std::rc::Rc::as_ptr(v).addr())),\n" <>
+  "            Value::NativeRecord(v) => Some((7, (std::rc::Rc::as_ptr(v) as *const ()).addr())),\n" <>
   "            Value::Record_a(p) => Some((8, p.as_identity_ptr())),\n" <>
   "            Value::DynamicRecord(p) => Some((8, p.as_identity_ptr())),\n" <>
   "            Value::Record(p) => Some((9, p.identity_ptr())),\n" <>
@@ -395,6 +567,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            },\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn clone_slow(&self) -> Self {\n" <>
   "        match self {\n" <>
@@ -406,9 +579,6 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::NativeRecord(v) => Value::NativeRecord(std::rc::Rc::clone(v)),\n" <>
   "            Value::NativeArray(v) => Value::NativeArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::NativeElement(v, idx) => Value::NativeElement(std::rc::Rc::clone(v), *idx),\n" <>
-  "            Value::Thunk(v) => Value::Thunk(v.clone()),\n" <>
-  "            Value::Record_a(v) => Value::Record_a(v.clone()),\n" <>
-  "            Value::DynamicRecord(v) => Value::DynamicRecord(v.clone()),\n" <>
   "            _ => unreachable!(),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -466,7 +636,8 @@ emitFuncUnwrapForArity arity =
           in "        if let Value::Func" <> show arity <> "(v) = value { v.clone() } " <> underSaturatedArms <> (if overSaturatedArms /= "" then " " <> overSaturatedArms else "") <> " else { panic!(\"Expected Func" <> show arity <> " or compatible function - got something else\"); }\n"
       callSlowBody =
         if arity == 1 then
-          "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
+          "        let __dyn_owned: Value;\n" <>
+          "        let value = match self.resolve() { Value::TypedFunc(b) => b.get_dynamic().resolve(), Value::StaticTypedFunc(sf) => { __dyn_owned = unsafe { (sf.vtable.make_dynamic)(sf.ptr) }; __dyn_owned.resolve() }, other => other };\n" <>
           "        if let Value::Func1(v) = value { v.invoke(a1) } else if let Value::Record_a(v) = value { v.call.as_ref().unwrap().invoke(a1) } " <>
           String.joinWith " " (map (\a -> "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); crate::Value::Func" <> show (a - 1) <> "(Func" <> show (a - 1) <> "::Shared(std::rc::Rc::new(move |" <> String.joinWith ", " (map (\i -> "mut r" <> show i <> ": UnknownType") (Array.range 1 (a - 1))) <> "| -> UnknownType { f.invoke(a1.clone(), " <> String.joinWith ", " (map (\i -> "r" <> show i) (Array.range 1 (a - 1))) <> ") }))) }") (Array.range 2 maxNativeFunctionArity)) <>
           " else { panic!(\"Expected Func1\"); }\n"
@@ -485,16 +656,15 @@ emitFuncUnwrapForArity arity =
                       allCalls = String.joinWith ", " (map (\i -> "a" <> show i <> ".clone()") (Array.range 1 arity) <> map (\i -> "r" <> show i) (Array.range 1 rem))
                   in "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); crate::Value::Func" <> show rem <> "(Func" <> show rem <> "::Shared(std::rc::Rc::new(move |" <> remDecls <> "| -> UnknownType { f.invoke(" <> allCalls <> ") }))) }"
                 ) (Array.range (arity + 1) maxNativeFunctionArity))
-          in "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
+          in "        let __dyn_owned: Value;\n" <>
+             "        let value = match self.resolve() { Value::TypedFunc(b) => b.get_dynamic().resolve(), Value::StaticTypedFunc(sf) => { __dyn_owned = unsafe { (sf.vtable.make_dynamic)(sf.ptr) }; __dyn_owned.resolve() }, other => other };\n" <>
              "        if let Value::Func" <> show arity <> "(v) = value { v.invoke(" <> callArgNames <> ") } " <> underCallArms <> (if overCallArms /= "" then " " <> overCallArms else "") <> " else { panic!(\"Expected Func" <> show arity <> " or compatible function - got something else\"); }\n"
   in "    #[inline]\n" <>
      "    pub fn call_func" <> show arity <> "(&self, " <> callParams <> ") -> UnknownType {\n" <>
      "        match self {\n" <>
-     "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
-     "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Shared(rc)) => rc(" <> callArgNames <> "),\n" <>
-     "            Value::TypedFunc(b) => match &b.dynamic {\n" <>
-     "                Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
-     "                Value::Func" <> show arity <> "(Func" <> show arity <> "::Shared(rc)) => rc(" <> callArgNames <> "),\n" <>
+     "            Value::Func" <> show arity <> "(f) => f.invoke(" <> callArgNames <> "),\n" <>
+     "            Value::TypedFunc(b) => match b.get_dynamic() {\n" <>
+     "                Value::Func" <> show arity <> "(f) => f.invoke(" <> callArgNames <> "),\n" <>
      "                _ => self.call_func" <> show arity <> "_slow(" <> callArgNames <> "),\n" <>
      "            },\n" <>
      "            _ => self.call_func" <> show arity <> "_slow(" <> callArgNames <> "),\n" <>
@@ -505,6 +675,11 @@ emitFuncUnwrapForArity arity =
      "    fn call_func" <> show arity <> "_slow(&self, " <> callParams <> ") -> UnknownType {\n" <>
      callSlowBody <>
      "    }\n" <>
+     "    #[cold]\n" <>
+     "    #[inline(never)]\n" <>
+     "    pub fn __purust_dyn_call_func" <> show arity <> "(&self, key: &str, " <> callParams <> ") -> UnknownType {\n" <>
+     "        self.__purust_dyn_borrow_slow(key).call_func" <> show arity <> "(" <> callArgNames <> ")\n" <>
+     "    }\n" <>
      "    #[inline]\n" <>
      "    pub fn unwrap_func" <> show arity <> "(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>
      "        if let Value::Func" <> show arity <> "(v) = self { v.clone() } else { self.unwrap_func" <> show arity <> "_slow() }\n" <>
@@ -512,6 +687,7 @@ emitFuncUnwrapForArity arity =
      "    #[cold]\n" <>
      "    #[inline(never)]\n" <>
      "    pub fn unwrap_func" <> show arity <> "_slow(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>
-     "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
+     "        let __dyn_owned: Value;\n" <>
+     "        let value = match self.resolve() { Value::TypedFunc(b) => b.get_dynamic().resolve(), Value::StaticTypedFunc(sf) => { __dyn_owned = unsafe { (sf.vtable.make_dynamic)(sf.ptr) }; __dyn_owned.resolve() }, other => other };\n" <>
      unwrapSlowBody <>
      "    }\n"

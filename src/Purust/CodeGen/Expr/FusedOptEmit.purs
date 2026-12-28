@@ -20,7 +20,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, intSliceGetExpr, intSliceGetOptExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
@@ -238,7 +238,8 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
         | Just bNm <- localVarName recBase
         , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
         , Set.member k dr.fieldSet
-        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
             Tuple "" ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap())")
       NeutralExpr (Accessor recBase (GetProp k))
         | Just bNm <- localVarName recBase
@@ -249,7 +250,8 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
         , Set.member k rec.fieldSet
-        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
             in Tuple ("let " <> tag <> "_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ") } }; ") ("(&*" <> tag <> "_cow)")
       _ -> Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") ("(&" <> tag <> ")")

@@ -27,7 +27,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Effect.RefBorrowEmit (emitSTArrayPeekCall, stArrayElemType, stArrayPeekTypedSuffix)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerRetKind(..), ScalarFieldInfo, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemType, stArrGetOpt, stArrGetOptTyped, stripCodegenWrappers, unboxedRetRustType, unwrapType)
-import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchIntRefRead, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchIntRefRead, shadowReuseVars, unwrapEffectResultTy)
 import Purust.CodeGen.Ir.Analysis (evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractFusedTryBranch, matchFusedOptCall, stripEffectLambda, varUsesTagOrField)
 import Purust.CodeGen.Ir.Simplify (detectBoxedAdtSwitch)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, inlineEffectLetWith, matchActiveSTWorkerCall, maySetFastExn, maySetFastExnWith, mayThrowInTryWith)
@@ -298,9 +298,7 @@ emitTailRecStepBody cfg = genStepBody
             valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
             boundTy = case mbIntReadVar of
               Just _ -> Int
-              Nothing -> case unwrapType valTy of
-                ADT _ _ [t] -> t
-                _ -> Any
+              Nothing -> unwrapEffectResultTy valTy
             mbUnboxedMaybeEff =
               if Set.member bName contVars
                 && isNothing mbIntReadVar
@@ -439,7 +437,9 @@ emitTailRecStepBody cfg = genStepBody
                       then detectUnboxedLetKind valueEnums currentMod curReuse aritiesMap globalClassFields curBound val
                       else Nothing
                     mbBorrowedRefJust =
-                      if Set.member bName bodyVars && onlyBorrowedRefPropUses bName body then
+                      if Set.member bName bodyVars
+                         && codegenExprTypeWithValueEnums valueEnums currentMod false valTy == "crate::UnknownType"
+                         && onlyBorrowedRefPropUses bName body then
                         case stripCodegenWrappers val of
                           NeutralExpr (Accessor optBase (GetCtorField _ _ (ProperName "Maybe") (Ident "Just") _ 0))
                             | Just optNm <- localVarName optBase

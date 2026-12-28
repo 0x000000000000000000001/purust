@@ -95,12 +95,26 @@ tryEmitInlinedMapMapValues { emitExpr, renames, valueEnums, currentMod, allZeroA
 emitGeneralLetRec :: ExprCtx -> Array (Tuple Ident NeutralExpr) -> Maybe LoopContext -> NeutralExpr -> String
 emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bindsArray newMbLoop body =
   let
-          declCode = String.joinWith "\n    " (map (\(Tuple (Ident n) _) ->
+          skipSingleThunk = case bindsArray of
+            [ Tuple (Ident n) val ] ->
+              let valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+                  lrAbs = extractLetRecAbs valTy val
+                  isSelfRecursive = Set.member (sanitizeIdent n) (freeVariables val)
+              in case lrAbs of
+                Just lrInfo | isSelfRecursive ->
+                  let innerExpr = inlineLeadingJoins lrInfo.body
+                      needsSelfValue = not (directSelfCallsOnly (sanitizeIdent n) (Array.length lrInfo.argTypes) innerExpr)
+                      rebuildSelf = needsSelfValue && Array.length lrInfo.argTypes <= maxNativeFunctionArity
+                  in not needsSelfValue || rebuildSelf
+                _ -> false
+            _ -> false
+
+          declCode = if skipSingleThunk then "" else String.joinWith "\n    " (map (\(Tuple (Ident n) _) ->
               "let mut " <> sanitizeIdent n <> " = purust_core::Value::Thunk(perceus_ptr::PerceusPtr::new(crate::Thunk { ..Default::default() }));"
             ) bindsArray)
           
           evalCode = String.joinWith "\n    " (Array.mapWithIndex (\i (Tuple (Ident n) val) -> 
-          let clonesCode = String.joinWith "\n        " (map (\(Tuple (Ident cn) _) -> 
+          let clonesCode = if skipSingleThunk then "" else String.joinWith "\n        " (map (\(Tuple (Ident cn) _) -> 
                   "let mut " <> sanitizeIdent cn <> " = " <> sanitizeIdent cn <> ".clone();"
                 ) bindsArray)
               subsequentVals = Array.drop (i + 1) bindsArray
@@ -212,7 +226,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      fromMaybe "" (map (emitLinearLoopMapInit currentMod) linearMapParam)
                      <> String.joinWith "" (map (emitLinearLoopMapInit currentMod) roDenseMaps)
                      <> fromMaybe "" (map (emitStackListInit currentMod false) stackListParam)
-                     <> fromMaybe "" (map (emitTwoListQueueInit renames reuseContext.knownRecordShapes currentMod) twoListQueueParam)
+                     <> fromMaybe "" (map (emitTwoListQueueInit reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes currentMod) twoListQueueParam)
                    stackListPopCode = fromMaybe "" (map (emitStackListPop currentMod) stackListParam)
                    i32Names = if hasTailSelfCall currentMod workerLoop innerExpr then selectInt32LoopVars currentMod (sanitizeIdent n) paramPairs (if useLazySelf then [] else capPairs) innerExpr else []
                    i32Set = Set.fromFoldable i32Names
@@ -314,14 +328,15 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                          else case Map.lookup c reuseContext.unboxedVars of
                            Just uk | isBorrowedUnboxedCap uk -> "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cs) <> ";"
                            _ -> "let mut " <> cs <> " = " <> cs <> ".clone();") capturedArr)
-               in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"
+                   bindHead = if skipSingleThunk then "let mut " <> sanitizeIdent n else "let val_" <> sanitizeIdent n
+               in bindHead <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"
              else
                let valCode = emitExpr renames valueEnums currentMod allZeroArity (clearNestedFnLocals boxCtx) Nothing aritiesMap globalClassFields bound aliveForVal false val
                    boxedValCode = boxUnbox renames valueEnums globalClassFields currentMod Any valTy valCode
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> boxedValCode <> "\n    };"
             ) bindsArray)
             
-          mutCode = String.joinWith "\n    " (map (\(Tuple (Ident n) _) -> 
+          mutCode = if skipSingleThunk then "" else String.joinWith "\n    " (map (\(Tuple (Ident n) _) -> 
               "if let purust_core::Value::Thunk(ref thunk) = " <> sanitizeIdent n <> " {\n" <>
               "    assert!(thunk.value.set(val_" <> sanitizeIdent n <> ").is_ok(), \"recursive value initialized twice\");\n" <>
               "} else { unreachable!() }"

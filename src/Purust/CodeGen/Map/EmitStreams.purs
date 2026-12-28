@@ -10,21 +10,17 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..), MapStream(..))
 import Purust.MapIntrinsics as MapIntrinsics
-import Purust.Utf16 (rustStrLiteral)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
-import Data.String as String
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Map.EmitBorrows (emitBorrowedMapTagWith, emitBorrowedStrWith)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (emitStackTupleKeyPart, inferTypeExpr, keyOrdTupleRefCmpBody, keyOrdValueCmpBody)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractTupleCtorArgs)
 
@@ -101,134 +97,14 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
           raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false effExpr
           effActualTy = if useTyped then expectedTy else actualTy
       in boxUnbox renames valueEnums globalClassFields currentMod expectedTy effActualTy raw
-    emitBorrowedMapTag tag argAlive expr = case stripCodegenWrappers expr of
-      NeutralExpr (Local (Just (Ident n)) _) ->
-        let nSan = sanitizeIdent n
-            localTy = fromMaybe Any (Map.lookup nSan bound)
-            localRepr = codegenExprTypeWithValueEnums valueEnums currentMod false localTy
-        in if Set.member nSan reuseContext.borrowedAdtVars then
-             Tuple "" nSan
-           else if localRepr == mapRustRepr then
-             Tuple "" (nSan <> ".as_ref()")
-           else if localRepr == "crate::UnknownType" then
-             Tuple "" (nSan <> ".unwrap_class::<" <> mapPrefix <> "Map>()")
-           else
-             Tuple ("let " <> tag <> " = " <> emitBoxed mapTy argAlive expr <> "; ") (tag <> ".as_ref()")
-      NeutralExpr (Accessor recBase (GetProp k))
-        | Just bNm <- localVarName recBase
-        , Just rs <- Map.lookup bNm reuseContext.unboxedRecStateVars
-        , Just f <- Array.find (\x -> x.prop == k) rs.fields
-        , fRepr <- codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
-        , fRepr == mapRustRepr || fRepr == "crate::UnknownType" ->
-            if fRepr == mapRustRepr then Tuple "" (f.varName <> ".as_ref()")
-            else Tuple "" (f.varName <> ".unwrap_class::<" <> mapPrefix <> "Map>()")
-      NeutralExpr (Accessor recBase (GetProp k))
-        | Just bNm <- localVarName recBase
-        , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
-        , Set.member k dr.fieldSet
-        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
-            Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()")
-      NeutralExpr (Accessor recBase (GetProp k))
-        | Just bNm <- localVarName recBase
-        , not (Map.member bNm reuseContext.unboxedVars)
-        , not (Map.member bNm reuseContext.unboxedRecStateVars)
-        , not (Map.member bNm reuseContext.directRecPtrVars)
-        , Just bTy <- Map.lookup bNm bound
-        , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
-        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
-        , Set.member k rec.fieldSet ->
-            let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-            in Tuple ("let " <> tag <> "_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ") } }; ") (tag <> "_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
-      _ -> Tuple ("let " <> tag <> " = " <> emitBoxed mapTy argAlive expr <> "; ") (tag <> ".as_ref()")
+    borrowEnv = { renames, valueEnums, currentMod, reuseContext, aritiesMap, globalClassFields, bound, mapPrefix, mapTy, mapRustRepr, emitBoxed }
+    emitBorrowedMapTag = emitBorrowedMapTagWith borrowEnv
     emitBorrowedMap argAlive expr = emitBorrowedMapTag "__mk_m" argAlive expr
-    emitBorrowedStr argAlive expr =
-      let actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
-      in case stripCodegenWrappers expr of
-        NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
-        NeutralExpr (Local (Just (Ident n)) _) ->
-          let nSan = sanitizeIdent n
-              localTy = fromMaybe Any (Map.lookup nSan bound)
-          in if Set.member nSan reuseContext.borrowedStrVars then Tuple "" nSan
-             else if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
-             else if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == "crate::UnknownType" then Tuple "" (nSan <> ".unwrap_string_ref()")
-             else Tuple ("let __mk_ks = " <> emitBoxed String argAlive expr <> "; ") "__mk_ks.as_str()"
-        NeutralExpr (Accessor recBase (GetProp k))
-          | not reuseContext.devMode
-          , Just bNm <- localVarName recBase
-          , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
-          , Set.member k dr.fieldSet
-          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
-              Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_string_ref()")
-        NeutralExpr (Accessor recBase (GetProp k))
-          | not reuseContext.devMode
-          , Just bNm <- localVarName recBase
-          , not (Map.member bNm reuseContext.unboxedVars)
-          , not (Map.member bNm reuseContext.unboxedRecStateVars)
-          , not (Map.member bNm reuseContext.directRecPtrVars)
-          , not (Map.member bNm reuseContext.borrowedTupleVars)
-          , not (Set.member bNm reuseContext.borrowedAdtVars)
-          , not (Set.member bNm reuseContext.borrowedRcAdtVars)
-          , not (Set.member bNm reuseContext.borrowedStrVars)
-          , not (Set.member bNm reuseContext.stackStrVars)
-          , not (Array.elem k [ "", "unwrap", "clone", "as_ref", "vals", "call" ])
-          , recTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
-          , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType" ->
-              let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-              in case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy of
-                Just rec
-                  | Set.member k rec.fieldSet
-                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
-                      Tuple ("let __mk_kcow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_borrow_" <> fieldBase renames k <> "_slow() } }; ") "__mk_kcow.unwrap_string_ref()"
-                _ ->
-                      Tuple ("let __mk_kcow: std::borrow::Cow<'_, crate::UnknownType> = (" <> refE <> ").__purust_borrow_" <> fieldBase renames k <> "(); ") "__mk_kcow.unwrap_string_ref()"
-        NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName _) (Ident ctorName) _ fieldIdx))
-          | Just bNm <- localVarName base
-          , Just tv <- Map.lookup bNm reuseContext.borrowedTupleVars
-          , modName <- case mbMod of
-              Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-              Nothing -> currentMod
-          , modName == "Data_Tuple" && sanitizeIdent ctorName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
-              Tuple "" (if fieldIdx == 0 && tv.kIsStr then tv.kVar else "(" <> (if fieldIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_string_ref()")
-        NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
-          | Just bNm <- localVarName base
-          , not (Map.member bNm reuseContext.stackListParams)
-          , not (Map.member bNm reuseContext.unboxedVars)
-          , Just bTy <- Map.lookup bNm bound ->
-              let modName = case mbMod of
-                    Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-                    Nothing -> currentMod
-                  baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
-                  enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
-                  cName = sanitizeIdent ctorName
-                  ctorFqn = modName <> "_" <> cName
-                  fieldTy = case Map.lookup ctorFqn aritiesMap of
-                    Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
-                    Nothing -> Any
-                  fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
-                  bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
-                  isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
-                  isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
-                  isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
-                  fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "(&**__f)"
-                          else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
-                          else ""
-              in if fExpr /= "" && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed || isBorrowedRc) then
-                   let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
-                       baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
-                   in Tuple "" ("{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }")
-                 else if unwrapType actualTy == String then
-                   Tuple ("let __mk_ks = " <> emitBoxed String argAlive expr <> "; ") "__mk_ks.as_str()"
-                 else
-                   Tuple ("let __mk_ks = " <> emitBoxed Any argAlive expr <> "; ") "__mk_ks.unwrap_string_ref()"
-        _ ->
-          if unwrapType actualTy == String then
-            Tuple ("let __mk_ks = " <> emitBoxed String argAlive expr <> "; ") "__mk_ks.as_str()"
-          else
-            Tuple ("let __mk_ks = " <> emitBoxed Any argAlive expr <> "; ") "__mk_ks.unwrap_string_ref()"
+    emitBorrowedStr = emitBorrowedStrWith borrowEnv
     valueCmpFor :: KeyOrd -> String
-    valueCmpFor OrdInt = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_int().cmp(&__b.unwrap_int())"
-    valueCmpFor OrdString = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_string_ref().cmp(__b.unwrap_string_ref())"
-    valueCmpFor OrdNumber = "|__a: &crate::UnknownType, __b: &crate::UnknownType| { let __x = __a.unwrap_number(); let __y = __b.unwrap_number(); if __x < __y { std::cmp::Ordering::Less } else if __x == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }"
+    valueCmpFor OrdInt = mapPrefix <> "__purust_cmp_val_int"
+    valueCmpFor OrdString = mapPrefix <> "__purust_cmp_val_str"
+    valueCmpFor OrdNumber = mapPrefix <> "__purust_cmp_val_num"
     valueCmpFor (OrdTuple ka kb) = "|__a: &crate::UnknownType, __b: &crate::UnknownType| " <> keyOrdValueCmpBody tupleRust 0 (OrdTuple ka kb) "__a" "__b"
     emitOrdValueCmp :: Maybe KeyOrd -> NeutralExpr -> Set.Set String -> { bind :: String, ref :: String, keepExisting :: String }
     emitOrdValueCmp mbKind ordExpr restAlive = case mbKind of
@@ -246,25 +122,24 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
     emitBorrowedKeyAndCmp mbKind ordExpr keyExpr afterKeyAlive = case mbKind of
       Just OrdInt ->
         let kCode = emitBoxed Int afterKeyAlive keyExpr
-        in { bind: "let __mk_k: i64 = " <> kCode <> "; ", cmpExpr: "|__k: &i64, __mk: &crate::UnknownType| __k.cmp(&__mk.unwrap_int())", keyRef: "&__mk_k" }
+        in { bind: "let __mk_k: i64 = " <> kCode <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_int", keyRef: "&__mk_k" }
       Just OrdString ->
         let Tuple kBind kRef = emitBorrowedStr afterKeyAlive keyExpr
-        in { bind: kBind, cmpExpr: "|__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref())", keyRef: kRef }
+        in { bind: kBind, cmpExpr: mapPrefix <> "__purust_cmp_key_str", keyRef: kRef }
       Just OrdNumber ->
         let kCode = emitBoxed Number afterKeyAlive keyExpr
-        in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k" }
+        in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_num", keyRef: "&__mk_k" }
       Just (OrdTuple ka kb) ->
         case extractTupleCtorArgs currentMod keyExpr of
           Just (Tuple e0 e1) ->
             let part0 = emitStackTupleKeyPart tupleRust emitBoxed ka "__mk_k0" "__k.0" "__b0" (Set.union afterKeyAlive (freeVariables e1)) e0
                 part1 = emitStackTupleKeyPart tupleRust emitBoxed kb "__mk_k1" "__k.1" "__b1" afterKeyAlive e1
-                cmpS = "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
+                cmpS = if ka == OrdInt && kb == OrdInt then mapPrefix <> "__purust_cmp_key_pair_int" else "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
             in { bind: part0.bind <> part1.bind <> "let __mk_kt = (__mk_k0, __mk_k1); ", cmpExpr: cmpS, keyRef: "&__mk_kt" }
           Nothing ->
             case ka, kb, localVarName keyExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
               OrdInt, OrdInt, Just (Tuple nm (UnboxedTuple Int Int)) ->
-                let cmpS = "|__k: &(i64, i64), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __k.0.cmp(&__b0.unwrap_int()).then_with(|| __k.1.cmp(&__b1.unwrap_int())) }"
-                in { bind: "", cmpExpr: cmpS, keyRef: "&" <> nm }
+                { bind: "", cmpExpr: mapPrefix <> "__purust_cmp_key_pair_int", keyRef: "&" <> nm }
               _, _, _ ->
                 let cmpS = "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| " <> keyOrdTupleRefCmpBody tupleRust ka kb "__k" "__mk"
                 in case localVarName keyExpr of
@@ -288,14 +163,13 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
         Just (Tuple e0 e1) ->
           let part0 = emitStackTupleKeyPart tupleRust emitBoxed ka "__mk_k0" "__k.0" "__b0" (Set.union afterKeyAlive (freeVariables e1)) e0
               part1 = emitStackTupleKeyPart tupleRust emitBoxed kb "__mk_k1" "__k.1" "__b1" afterKeyAlive e1
-              cmpS = "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
+              cmpS = if ka == OrdInt && kb == OrdInt then mapPrefix <> "__purust_cmp_key_pair_int" else "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
               mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(" <> boxPart ka "__mk_kt.0" <> ", " <> boxPart kb "__mk_kt.1" <> ")))"
           in Just { bind: part0.bind <> part1.bind <> "let __mk_kt = (__mk_k0, __mk_k1); ", cmpExpr: cmpS, keyRef: "&__mk_kt", mkKeyExpr: mkKey }
         Nothing -> case ka, kb, localVarName keyExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
           OrdInt, OrdInt, Just (Tuple nm (UnboxedTuple Int Int)) ->
-            let cmpS = "|__k: &(i64, i64), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __k.0.cmp(&__b0.unwrap_int()).then_with(|| __k.1.cmp(&__b1.unwrap_int())) }"
-                mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__mk_kt.0), crate::mk_int(__mk_kt.1))))"
-            in Just { bind: "let __mk_kt: (i64, i64) = " <> nm <> "; ", cmpExpr: cmpS, keyRef: "&__mk_kt", mkKeyExpr: mkKey }
+            let mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__mk_kt.0), crate::mk_int(__mk_kt.1))))"
+            in Just { bind: "let __mk_kt: (i64, i64) = " <> nm <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_pair_int", keyRef: "&__mk_kt", mkKeyExpr: mkKey }
           _, _, _ -> Nothing
     emitPairIntKey :: Set.Set String -> NeutralExpr -> { bind :: String, pairExpr :: String }
     emitPairIntKey afterKeyAlive keyExpr = case extractTupleCtorArgs currentMod keyExpr of
@@ -590,7 +464,30 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                       argTys = extractAllArgTypes fTy
                       rawRet = extractFinalRetType fTy
                       srcAlive = Set.union alive (freeVariables stepFn)
-                      Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive srcExpr
+                      mbFlatSrc = localVarName srcExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatMapVars)
+                      kArgStr kT owned = if unwrapType kT == String then (if owned then "purust_core::PursString::from_std_string(__k_s)" else "purust_core::PursString::from_str_slice(__k_r)") else boxUnbox renames valueEnums globalClassFields currentMod kT Any (if owned then "purust_core::Value::String(__k_s)" else "purust_core::Value::String(__k_r.to_owned())")
+                      vArgInt vT = if unwrapType vT == Int then "__v_i" else boxUnbox renames valueEnums globalClassFields currentMod vT Any "crate::mk_int(__v_i)"
+                      kArgTup kT = boxUnbox renames valueEnums globalClassFields currentMod kT tupleTy ("std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__k0), purust_core::Value::String(__k1.to_owned())))")
+                      kArgInt kT = if unwrapType kT == Int then "__k_i" else boxUnbox renames valueEnums globalClassFields currentMod kT Any "crate::mk_int(__k_i)"
+                      emitFlatCall accTyStr kTy vTy invokeKV = case mbFlatSrc of
+                        Just (Tuple mNm FlatIntSet) ->
+                          let callE = invokeKV (kArgInt kTy) (boxUnbox renames valueEnums globalClassFields currentMod vTy Any "purust_core::Value::Unit")
+                          in Just (mNm <> ".fold(__mf_init, |__mf_acc: " <> accTyStr <> ", __k_i: i64| -> " <> accTyStr <> " { " <> callE <> " })")
+                        Just (Tuple mNm FlatSortedMap) ->
+                          Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k, __v) in " <> mNm <> ".iter() { __mf_acc = " <> invokeKV (unboxValRef kTy "__k") (unboxValRef vTy "__v") <> "; } __mf_acc }")
+                        Just (Tuple mNm FlatStrIntBorrowedHashMap) ->
+                          if isWithIdx || isSetKey then
+                            Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k_s, __v_i) in " <> mapPrefix <> "__purust_strref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgStr kTy true) (vArgInt vTy) <> "; } __mf_acc }")
+                          else
+                            Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for __v_i in " <> mapPrefix <> "__purust_strref_i64hm_sorted_vals(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV "" (vArgInt vTy) <> "; } __mf_acc }")
+                        Just (Tuple mNm fKind) | fKind == FlatStrHashMap || fKind == FlatStrBorrowedHashMap ->
+                          let hFn = if fKind == FlatStrHashMap then "__purust_strhm_sorted_refs" else "__purust_strref_hm_sorted_refs"
+                          in Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (_, __k_r, __v) in " <> mapPrefix <> hFn <> "(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgStr kTy false) (unboxValRef vTy "__v") <> "; } __mf_acc }")
+                        Just (Tuple mNm FlatTupleHashMap) ->
+                          Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k0, _, __k1, __v) in " <> mapPrefix <> "__purust_tuplehm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgTup kTy) (unboxValRef vTy "__v") <> "; } __mf_acc }")
+                        Just (Tuple mNm FlatTupleBorrowedIntHashMap) ->
+                          Just ("{ let mut __mf_acc: " <> accTyStr <> " = __mf_init; for (__k0, _, __k1, __v_i) in " <> mapPrefix <> "__purust_tupleref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = " <> invokeKV (kArgTup kTy) (vArgInt vTy) <> "; } __mf_acc }")
+                        _ -> Nothing
                   in if isWithIdx then
                        let kT = fromMaybe Any (Array.index argTys 0)
                            aT0 = fromMaybe Any (Array.index argTys 1)
@@ -602,8 +499,13 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                            accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
                            fnCode = emitBoxed (Func [ kTy, accTy, vTy ] accTy) (Set.unions [ alive, freeVariables initExpr, freeVariables srcExpr ]) stepFn
                            initCode = emitBoxed accTy (Set.union alive (freeVariables srcExpr)) initExpr
+                           foldBody = case emitFlatCall accTyStr kTy vTy (\ka va -> "(__mf_fn).invoke(" <> ka <> ", __mf_acc, " <> va <> ")") of
+                             Just fb -> fb
+                             Nothing ->
+                               let Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive srcExpr
+                               in mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(" <> unboxValRef kTy "__k" <> ", __mf_acc, " <> unboxValRef vTy "__v" <> ") })"
                        in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy
-                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(" <> unboxValRef kTy "__k" <> ", __mf_acc, " <> unboxValRef vTy "__v" <> ") }) }"))
+                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> foldBody <> " }"))
                      else
                        let aT0 = fromMaybe Any (Array.index argTys 0)
                            eT = fromMaybe Any (Array.index argTys 1)
@@ -614,8 +516,13 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                            fnCode = emitBoxed (Func [ accTy, elTy ] accTy) (Set.unions [ alive, freeVariables initExpr, freeVariables srcExpr ]) stepFn
                            initCode = emitBoxed accTy (Set.union alive (freeVariables srcExpr)) initExpr
                            elArg = unboxValRef elTy (if isSetKey then "__k" else "__v")
+                           foldBody = case emitFlatCall accTyStr (if isSetKey then elTy else Any) (if isSetKey then Any else elTy) (\ka va -> "(__mf_fn).invoke(__mf_acc, " <> (if isSetKey then ka else va) <> ")") of
+                             Just fb -> fb
+                             Nothing ->
+                               let Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive srcExpr
+                               in mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(__mf_acc, " <> elArg <> ") })"
                        in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy
-                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(__mf_acc, " <> elArg <> ") }) }"))
+                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> foldBody <> " }"))
                 Just st ->
                   let accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true st.accTy
                       initCode = emitBoxed st.accTy (Set.union alive (Set.union (freeVariables stepFn) (freeVariables srcExpr))) initExpr
@@ -683,12 +590,35 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                                     Tuple lBind lRef = emitBorrowedMapTag "__mf_l" (Set.union srcAlive (freeVariables rExpr)) lExpr
                                     Tuple rBind rRef = emitBorrowedMapTag "__mf_r" srcAlive rExpr
                                 in "{ let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> cmp.bind <> lBind <> rBind <> mapPrefix <> "__purust_map_fold_difference_by(" <> cmp.ref <> ", " <> lRef <> ", " <> rRef <> ", __mf_init, " <> stepClosure <> ") }"
-                        StreamLeaf mExpr -> case flatIntSetVar mExpr, flatSortedMapVar mExpr of
-                          Just mNm, _ ->
+                        StreamLeaf mExpr -> case localVarName mExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatMapVars) of
+                          Just (Tuple mNm FlatIntSet) ->
                             "{ let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mNm <> ".fold(__mf_init, " <> intSetStepClosure <> ") }"
-                          Nothing, Just mNm ->
+                          Just (Tuple mNm FlatSortedMap) ->
                             "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepClosure <> "; for (__k, __v) in " <> mNm <> ".iter() { __mf_acc = __mf_step(__mf_acc, __k, __v); } __mf_acc }"
-                          Nothing, Nothing ->
+                          Just (Tuple mNm FlatStrIntBorrowedHashMap) ->
+                            let bindVInt = if st.vP == "_" then "" else if unwrapType st.vTy == Int then "let mut " <> st.vP <> ": i64 = __v_i; " else "let mut " <> st.vP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.vTy Any "crate::mk_int(__v_i)" <> "; "
+                            in if st.kP == "_" then
+                                 let stepVI = "|" <> accPat <> ": " <> accTyStr <> ", __v_i: i64| -> " <> accTyStr <> " { " <> bindVInt <> bodyCode <> " }"
+                                 in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepVI <> "; for __v_i in " <> mapPrefix <> "__purust_strref_i64hm_sorted_vals(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __v_i); } __mf_acc }"
+                               else
+                                 let bindKO = if unwrapType st.kTy == String then "let mut " <> st.kP <> " = purust_core::PursString::from_std_string(__k_s); " else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy Any "purust_core::Value::String(__k_s)" <> "; "
+                                     stepKVI = "|" <> accPat <> ": " <> accTyStr <> ", __k_s: String, __v_i: i64| -> " <> accTyStr <> " { " <> bindKO <> bindVInt <> bodyCode <> " }"
+                                 in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepKVI <> "; for (__k_s, __v_i) in " <> mapPrefix <> "__purust_strref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k_s, __v_i); } __mf_acc }"
+                          Just (Tuple mNm fKind) | fKind == FlatStrHashMap || fKind == FlatStrBorrowedHashMap ->
+                            let helperFn = if fKind == FlatStrHashMap then "__purust_strhm_sorted_refs" else "__purust_strref_hm_sorted_refs"
+                                bindKR = if st.kP == "_" then "" else if unwrapType st.kTy == String then "let mut " <> st.kP <> " = purust_core::PursString::from_str_slice(__k_r); " else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy Any "purust_core::Value::String(__k_r.to_owned())" <> "; "
+                                stepSR = "|" <> accPat <> ": " <> accTyStr <> ", __k_r: &str, __v: &crate::UnknownType| -> " <> accTyStr <> " { " <> bindKR <> bindV <> bodyCode <> " }"
+                            in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepSR <> "; for (_, __k_r, __v) in " <> mapPrefix <> helperFn <> "(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k_r, __v); } __mf_acc }"
+                          Just (Tuple mNm FlatTupleHashMap) ->
+                            let bindKT = if st.kP == "_" then "" else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy tupleTy ("std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__k0), purust_core::Value::String(__k1.to_owned())))") <> "; "
+                                stepT = "|" <> accPat <> ": " <> accTyStr <> ", __k0: i64, __k1: &str, __v: &crate::UnknownType| -> " <> accTyStr <> " { " <> bindKT <> bindV <> bodyCode <> " }"
+                            in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepT <> "; for (__k0, _, __k1, __v) in " <> mapPrefix <> "__purust_tuplehm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k0, __k1, __v); } __mf_acc }"
+                          Just (Tuple mNm FlatTupleBorrowedIntHashMap) ->
+                            let bindKT = if st.kP == "_" then "" else "let mut " <> st.kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.kTy tupleTy ("std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__k0), purust_core::Value::String(__k1.to_owned())))") <> "; "
+                                bindVInt = if st.vP == "_" then "" else if unwrapType st.vTy == Int then "let mut " <> st.vP <> ": i64 = __v_i; " else "let mut " <> st.vP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod st.vTy Any "crate::mk_int(__v_i)" <> "; "
+                                stepTI = "|" <> accPat <> ": " <> accTyStr <> ", __k0: i64, __k1: &str, __v_i: i64| -> " <> accTyStr <> " { " <> bindKT <> bindVInt <> bodyCode <> " }"
+                            in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let mut __mf_step = " <> stepTI <> "; for (__k0, _, __k1, __v_i) in " <> mapPrefix <> "__purust_tupleref_i64hm_sorted_refs(&" <> mNm <> ").into_iter() { __mf_acc = __mf_step(__mf_acc, __k0, __k1, __v_i); } __mf_acc }"
+                          _ ->
                             let Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive mExpr
                             in "{ let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, " <> stepClosure <> ") }"
                         _ ->

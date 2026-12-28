@@ -58,40 +58,50 @@ computeModuleSTWorkersWithBorrows
   -> Map String STWorkerSpec
 computeModuleSTWorkersWithBorrows valueEnums modNameStr globalAritiesMap globalClassFields exportedNames directEffFns externalSTWorkers valBorrowFns namedGroups =
   let
-    effDecls = Array.concatMap (\g ->
-      Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
-        let rawIdent = sanitizeIdent rawNm
-            identName = modNameStr <> "_" <> rawIdent
-        in case Map.lookup identName directEffFns of
-          Nothing -> Nothing
-          Just effInfo ->
-            let arity = Array.length effInfo.argTypes
-                innerExpr = case expr of
-                  NeutralExpr (Typed _ inner) -> inner
-                  _ -> expr
-            in case extractAbsParams arity innerExpr of
-              Just (Tuple rawParams body) ->
-                let deduped = map sanitizeIdent (dedupArgs rawParams)
-                    expanded = expandSmallDirectEffCalls modNameStr directEffFns body
-                in Just
-                     { name: identName
-                     , workerName: identName <> "__st"
-                     , captures: []
-                     , params: deduped
-                     , argTypes: effInfo.argTypes
-                     , outerBound: Map.empty
-                     , body: expanded
-                     }
+    effGroups = Array.mapMaybe (\g ->
+      let ds = Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
+            let rawIdent = sanitizeIdent rawNm
+                identName = modNameStr <> "_" <> rawIdent
+            in case Map.lookup identName directEffFns of
               Nothing -> Nothing
-      ) g.bindings
+              Just effInfo ->
+                let arity = Array.length effInfo.argTypes
+                    innerExpr = case expr of
+                      NeutralExpr (Typed _ inner) -> inner
+                      _ -> expr
+                in case extractAbsParams arity innerExpr of
+                  Just (Tuple rawParams body) ->
+                    let deduped = map sanitizeIdent (dedupArgs rawParams)
+                        expanded = expandSmallDirectEffCalls modNameStr directEffFns body
+                    in Just
+                         { name: identName
+                         , workerName: identName <> "__st"
+                         , captures: []
+                         , params: deduped
+                         , argTypes: effInfo.argTypes
+                         , outerBound: Map.empty
+                         , body: expanded
+                         }
+                  Nothing -> Nothing
+          ) g.bindings
+      in if Array.null ds then Nothing else Just ds
     ) namedGroups
+    effDecls = Array.concat effGroups
     goPass depth acc =
-      if depth <= 0 || Array.null effDecls then acc
+      if depth <= 0 || Array.null effGroups then acc
       else
-        let next = Array.foldl (\cur d ->
-              if Map.member d.name cur then cur
-              else Map.union (analyzeSTWorkerGroup valueEnums modNameStr globalAritiesMap globalClassFields directEffFns cur Map.empty [ d ]) cur
-            ) acc effDecls
+        let next = Array.foldl (\cur grp ->
+              let missing = Array.filter (\d -> not (Map.member d.name cur)) grp
+              in if Array.null missing then cur
+                 else
+                   let grpRes = analyzeSTWorkerGroup valueEnums modNameStr globalAritiesMap globalClassFields directEffFns cur Map.empty grp
+                   in if not (Map.isEmpty grpRes) then Map.union grpRes cur
+                      else if Array.length missing == 1 then cur
+                      else Array.foldl (\c d ->
+                        if Map.member d.name c then c
+                        else Map.union (analyzeSTWorkerGroup valueEnums modNameStr globalAritiesMap globalClassFields directEffFns c Map.empty [ d ]) c
+                      ) cur missing
+            ) acc effGroups
         in if Map.size next == Map.size acc then acc else goPass (depth - 1) next
     baseSpecs = goPass 3 externalSTWorkers
   in refineSTWorkersBorrowedRefParams valueEnums modNameStr exportedNames directEffFns valBorrowFns effDecls baseSpecs

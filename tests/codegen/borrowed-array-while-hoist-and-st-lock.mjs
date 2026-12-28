@@ -436,12 +436,16 @@ test('structural codegen: Pass 1 zero-clone borrowed reads, Pass 2 3-array ST.wh
   assert.doesNotMatch(recReadFn, /\.bytes\.as_ref\(\)\.unwrap\(\)\.clone\(\)/, 'must borrow closed-record bytes array directly');
 
   // Pass 2: 3-array ST.while hoisting (cond + body) & LetRec _view32 2nd-array hoisting
-  const while3Int = extractFn(rsB, `${MB}_whileThreeIntArrs__eff`);
+  const extractEffBody = (base) => {
+    const rb = `${base}_rb`;
+    return rsB.includes(`fn ${rb}`) ? extractFn(rsB, rb) : extractFn(rsB, base);
+  };
+  const while3Int = extractEffBody(`${MB}_whileThreeIntArrs__eff`);
   assert.match(while3Int, /int32_array_slice_now\(\),.*int32_array_slice_now\(\),.*int32_array_slice_now\(\)/, 'ST.while must hoist all 3 Int arrays together');
-  const while3Mixed = extractFn(rsB, `${MB}_whileThreeMixed__eff`);
+  const while3Mixed = extractEffBody(`${MB}_whileThreeMixed__eff`);
   assert.match(while3Mixed, /int32_array_slice_now\(\)/, 'mixed 3-array ST.while hoists Int slice');
   assert.match(while3Mixed, /number_array_slice_now\(\)/, 'mixed 3-array ST.while hoists Number slice');
-  const lrTwo = extractFn(rsB, `${MB}_letRecTwoIntArrs`);
+  const lrTwo = rsB.includes(`fn ${MB}_letRecTwoIntArrs__vborrow`) ? extractFn(rsB, `${MB}_letRecTwoIntArrs__vborrow`) : extractFn(rsB, `${MB}_letRecTwoIntArrs`);
   assert.match(lrTwo, /_view32[\s\S]*int32_array_slice_now\(\)/, '_view32 must hoist 2nd invariant Array Int');
 
   // Pass 3A: cross-module STWorker propagation ModA -> ModB
@@ -452,13 +456,13 @@ test('structural codegen: Pass 1 zero-clone borrowed reads, Pass 2 3-array ST.wh
   // Pass 3B: ST.while locks two STArrays with pairwise !std::ptr::eq guard
   assert.match(rsB, new RegExp(`pub fn ${MB}_whileTwoSTArrs__st`), 'whileTwoSTArrs gets STWorker specialization');
   // Nested aliasing safety: when a == st.out, inner ST.while must not double-lock `a`
-  const nestedEff = extractFn(rsB, `${MB}_nestedAliasOuter__eff`);
+  const nestedEff = extractEffBody(`${MB}_nestedAliasOuter__eff`);
   assert.doesNotMatch(nestedEff, /purust_st_array\(/, 'must not acquire conflicting STArray lock when another STArray is accessed via record field');
 
   // Pass 3C: closed-record scalar STRef/Effect.Ref unboxed reads/writes with zero-clone field borrows
   assert.match(nestedEff, /Control_Monad_ST_Internal_read_int_ref_now\(__rr\.posRef\.as_ref\(\)\.unwrap\(\)\)/);
-  const recStFn = extractFn(rsB, `${MB}_recordScalarRefs__eff`);
-  assert.match(recStFn, /Control_Monad_ST_Internal_read_int_ref_now\(&purs_local_20\)/);
+  const recStFn = extractEffBody(`${MB}_recordScalarRefs__eff`);
+  assert.match(recStFn, /Control_Monad_ST_Internal_read_int_ref_now\(&?purs_local_20\)/);
   assert.match(recStFn, /Control_Monad_ST_Internal_read_number_ref_now\(__rr\.numRef\.as_ref\(\)\.unwrap\(\)\)/);
   assert.match(recStFn, /Control_Monad_ST_Internal_read_bool_ref_now\(__rr\.flagRef\.as_ref\(\)\.unwrap\(\)\)/);
   assert.match(recStFn, /Control_Monad_ST_Internal_read_char_ref_now\(__rr\.chRef\.as_ref\(\)\.unwrap\(\)\)/);
@@ -466,9 +470,9 @@ test('structural codegen: Pass 1 zero-clone borrowed reads, Pass 2 3-array ST.wh
   assert.match(recStFn, /Control_Monad_ST_Internal_write_number_ref_unit\(__rw_v, __rr\.numRef\.as_ref\(\)\.unwrap\(\)\)/);
   assert.match(recStFn, /Control_Monad_ST_Internal_write_bool_ref_unit\(__rw_v, __rr\.flagRef\.as_ref\(\)\.unwrap\(\)\)/);
   assert.match(recStFn, /Control_Monad_ST_Internal_write_char_ref_unit\(__rw_v, __rr\.chRef\.as_ref\(\)\.unwrap\(\)\)/);
-  assert.match(recStFn, /Data_Array_ST_push_ref_now\(__ba_0, __rr\.out\.as_ref\(\)\.unwrap\(\)\)/);
+  assert.match(recStFn, /Data_Array_ST_push(?:_int)?_ref_now\(__ba_0, __rr\.out\.as_ref\(\)\.unwrap\(\)\)/);
 
-  const recEffFn = extractFn(rsB, `${MB}_recordEffectRefs__eff`);
+  const recEffFn = extractEffBody(`${MB}_recordEffectRefs__eff`);
   assert.match(recEffFn, /Effect_Ref_read_int_ref_now\(__rr\.iRef\.as_ref\(\)\.unwrap\(\)\)/);
   assert.match(recEffFn, /Effect_Ref_read_number_ref_now\(__rr\.nRef\.as_ref\(\)\.unwrap\(\)\)/);
   assert.match(recEffFn, /Effect_Ref_write_int_ref_unit\(__rw_v, __rr\.iRef\.as_ref\(\)\.unwrap\(\)\)/);
@@ -574,15 +578,32 @@ mod Purs_Data_Array_ST {
                 PurustSTBuf::Boxed(v) => { v.push(val); v.len() }
             }
         }
+        pub fn as_slice_bytes(&self) -> Option<&[u8]> { None }
         pub fn as_slice_int32s(&self) -> Option<&[i32]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Int32s(v) => Some(v.as_slice()), _ => None } }
         pub fn ensure_slice_int32s(&mut self) -> Option<&[i32]> { self.as_slice_int32s() }
         pub fn as_slice_numbers(&self) -> Option<&[f64]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Numbers(v) => Some(v.as_slice()), _ => None } }
         pub fn as_slice_bools(&self) -> Option<&[bool]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Bools(v) => Some(v.as_slice()), _ => None } }
         pub fn as_slice_boxed(&self) -> Option<&[crate::UnknownType]> { match self { PurustSTBuf::Empty => Some(&[][..]), PurustSTBuf::Boxed(v) => Some(v.as_slice()), _ => None } }
+        pub fn try_mut_bytes(&mut self) -> Option<&mut Vec<u8>> { None }
+        pub fn try_mut_int32s_or_empty(&mut self) -> Option<&mut Vec<i32>> { self.ensure_mut_int32s() }
+        pub fn try_byte_guard(&mut self) -> Option<PurustSTByteGuard<'_>> { None }
         pub fn ensure_mut_int32s(&mut self) -> Option<&mut Vec<i32>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Int32s(Vec::new()); } match self { PurustSTBuf::Int32s(v) => Some(v), _ => None } }
         pub fn ensure_mut_numbers(&mut self) -> Option<&mut Vec<f64>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Numbers(Vec::new()); } match self { PurustSTBuf::Numbers(v) => Some(v), _ => None } }
         pub fn ensure_mut_bools(&mut self) -> Option<&mut Vec<bool>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Bools(Vec::new()); } match self { PurustSTBuf::Bools(v) => Some(v), _ => None } }
         pub fn ensure_mut_boxed(&mut self) -> Option<&mut Vec<crate::UnknownType>> { if matches!(self, PurustSTBuf::Empty) { *self = PurustSTBuf::Boxed(Vec::new()); } match self { PurustSTBuf::Boxed(v) => Some(v), _ => None } }
+    }
+    #[allow(dead_code)]
+    pub struct PurustSTByteGuard<'a> { _buf: &'a mut PurustSTBuf }
+    impl<'a> PurustSTByteGuard<'a> {
+        pub fn as_bytes_mut_slice(&mut self) -> Option<&mut [u8]> { None }
+        pub fn len(&self) -> usize { 0 }
+        pub fn reserve(&mut self, _n: usize) {}
+        pub fn peek(&self, _i: i64) -> Option<i64> { None }
+        pub fn peek_partial(&self, _i: i64) -> i64 { unreachable!() }
+        pub fn poke(&mut self, _i: i64, _v: i64) -> bool { false }
+        pub fn poke_partial(&mut self, _i: i64, _v: i64) { unreachable!() }
+        pub fn push(&mut self, _v: i64) -> usize { unreachable!() }
+        pub fn pop(&mut self) -> Option<i64> { None }
     }
     pub struct PurustSTArray(pub crate::perceus_ptr::STCell<PurustSTBuf>);
     impl PurustSTArray {
@@ -593,6 +614,7 @@ mod Purs_Data_Array_ST {
     pub fn Data_Array_ST_from_i32s(xs: Vec<i32>) -> crate::UnknownType { Value::Class(${rc}::new(PurustSTArray(crate::perceus_ptr::STCell::new(PurustSTBuf::Int32s(xs))))) }
     pub fn Data_Array_ST_from_nums(xs: Vec<f64>) -> crate::UnknownType { Value::Class(${rc}::new(PurustSTArray(crate::perceus_ptr::STCell::new(PurustSTBuf::Numbers(xs))))) }
     pub fn Data_Array_ST_push_ref_now(v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { mk_int(purust_st_array(a).lock().push(v) as i64) }
+    pub fn Data_Array_ST_push_int_ref_now(n: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_ref_now(mk_int(n), a) }
 }
 
 mod Purs_Data_Array_ST_Partial {

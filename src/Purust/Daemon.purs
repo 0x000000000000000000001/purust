@@ -22,7 +22,7 @@ import Data.Foldable (foldl, for_)
 import Data.Int as Int
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Set as Set
 import Data.String as String
 import Data.String.CodeUnits as SCU
@@ -42,6 +42,7 @@ import Node.Process as Process
 import Purust.Cache.Store (DaemonWarmState, emptyDaemonWarmState)
 import Purust.Cargo.Toml (parentDir)
 import Purust.Frontend.MuHost as Host
+import Purust.Frontend.SpagoSources (SpagoProject)
 import Purust.Metrics as Metrics
 
 foreign import data DaemonServer :: Type
@@ -334,7 +335,7 @@ handleBuildRequest cacheRef warmRef tickRef runBuild cwd rawArgs envPairs = do
                 "[purust] compiling " <> opts.mainModule <> (if opts.devMode then " [dev]" else "") <> "\n"
                   <> (case opts.buildBinary of
                         Just binPath -> "[purust] built executable: " <> binPath <> "\n"
-                        Nothing -> "[purust] generated Rust workspace: " <> opts.outDir <> "\n")
+                        Nothing -> (if opts.libMode then "[purust] generated Rust library crate: " else "[purust] generated Rust workspace: ") <> opts.outDir <> "\n")
                   <> "[purust] backend total: " <> show (Int.round (t1 - t0)) <> " ms (daemon no-op)\n"
           pure
             { exitCode: 0
@@ -342,13 +343,14 @@ handleBuildRequest cacheRef warmRef tickRef runBuild cwd rawArgs envPairs = do
             , stderr: summaryStderr
             }
         _ -> do
-          canReusePaths <- case mbPrev of
-            Just prev | not opts.forceBuild && prev.projectKey == pKey && not (Array.null prev.structPaths) -> do
-              curStruct <- Host.statFilesPar prev.structPaths
-              pure (statsMatch prev.structStats curStruct)
-            _ -> pure false
           let manifestPath = joinPath (joinPath absSource ".mu-cache") "manifest.txt"
           manifestExists <- Host.fileExists manifestPath
+          canReusePaths <- case mbPrev of
+            Just prev
+              | manifestExists && not opts.forceBuild && prev.projectKey == pKey && not (Array.null prev.structPaths) -> do
+                  curStruct <- Host.statFilesPar prev.structPaths
+                  pure (statsMatch prev.structStats curStruct)
+            _ -> pure false
           -- Evict any stale no-op snapshots sharing this output scope before building.
           Ref.modify_ (evictOutScope outScopeKey) cacheRef
           reqWarmRef <-
@@ -383,6 +385,7 @@ handleBuildRequest cacheRef warmRef tickRef runBuild cwd rawArgs envPairs = do
             let
               curModNames = maybe [] _.moduleNames finalWarm
               curFfiPaths = maybe [] _.resolvedFfiPaths finalWarm
+              curProj = finalWarm >>= _.project
               sameModSet = case mbPrev of
                 Just prev -> canReusePaths && not (Array.null curModNames) && prev.moduleNames == curModNames
                 Nothing -> false
@@ -398,9 +401,9 @@ handleBuildRequest cacheRef warmRef tickRef runBuild cwd rawArgs envPairs = do
                         , lastUsed = tick
                         }
                     )
-                Nothing -> snapshotWorkspace cwd absSource absOut opts pKey curModNames curFfiPaths tick captured
+                Nothing -> snapshotWorkspace cwd absSource absOut opts pKey curProj curModNames curFfiPaths tick captured
               else
-                snapshotWorkspace cwd absSource absOut opts pKey curModNames curFfiPaths tick captured
+                snapshotWorkspace cwd absSource absOut opts pKey curProj curModNames curFfiPaths tick captured
             case mbSnapshot of
               Just entry ->
                 Ref.modify_ (enforceLruCap maxCachedWorkspaces <<< Map.insert bKey entry) cacheRef
@@ -417,12 +420,13 @@ snapshotWorkspace
   -> String
   -> CliOptions
   -> String
+  -> Maybe SpagoProject
   -> Array String
   -> Array String
   -> Int
   -> CaptureResult
   -> Effect (Maybe CachedWorkspace)
-snapshotWorkspace cwd absSource absOut opts pKey modNames resolvedFfi tick captured = do
+snapshotWorkspace cwd absSource absOut opts pKey mbProj modNames resolvedFfi tick captured = do
   let manifestPath = joinPath (joinPath absSource ".mu-cache") "manifest.txt"
   mRes <- Host.readTextFile manifestPath
   if not mRes.ok then pure Nothing
@@ -445,9 +449,7 @@ snapshotWorkspace cwd absSource absOut opts pKey modNames resolvedFfi tick captu
           cargoLockPath = joinPath (parentDir cargoTomlPath) "Cargo.lock"
           cargoFiles = [ cargoTomlPath, cargoLockPath ]
           pursPaths = map (\e -> resolveAgainst cwd e.sourcePath) entries
-          localDirs = dedupPreserve $ Array.mapMaybe
-            (\p -> if isSpagoCachePath p then Nothing else parentDirOf p)
-            pursPaths
+          localDirs = collectLocalWatchPaths cwd useSpago opts.spagoTest opts.sources mbProj pursPaths
           companionRsCandidates = Array.mapMaybe pursToRsPath pursPaths
         compStats <-
           if Array.null companionRsCandidates then pure []
@@ -462,6 +464,7 @@ snapshotWorkspace cwd absSource absOut opts pKey modNames resolvedFfi tick captu
           if Array.null explicitFfiDirAbs then pure []
           else Host.expandGlobs (map (\d -> joinPath d "**/*.rs") explicitFfiDirAbs)
         let
+          ffiSubDirs = Array.concatMap (\d -> Array.concatMap (ancestorDirs d) ffiGlobRs) explicitFfiDirAbs
           mainKey = String.replaceAll (Pattern ".") (Replacement "_") opts.mainModule
           mainCrateDir = joinPath absOut ("Purs_" <> mainKey)
           binVerify = case opts.buildBinary of
@@ -472,7 +475,7 @@ snapshotWorkspace cwd absSource absOut opts pKey modNames resolvedFfi tick captu
             , manifestPath
             , absOut
             , joinPath absOut "Cargo.toml"
-            , joinPath absOut "src/main.rs"
+            , joinPath absOut (if opts.libMode then "src/lib.rs" else "src/main.rs")
             , joinPath absOut "purust_core/src/lib.rs"
             , joinPath absOut "perceus_ptr/Cargo.toml"
             , joinPath absOut ".purust-groups.tsv"
@@ -480,7 +483,7 @@ snapshotWorkspace cwd absSource absOut opts pKey modNames resolvedFfi tick captu
             , joinPath mainCrateDir "src/lib.rs"
             ] <> binVerify
           structPaths = dedupPreserve
-            (manifestFiles <> cargoFiles <> localDirs <> explicitFfiDirAbs <> existingCompRs <> resolvedFfiAbs <> ffiGlobRs)
+            (manifestFiles <> cargoFiles <> localDirs <> explicitFfiDirAbs <> ffiSubDirs <> existingCompRs <> resolvedFfiAbs <> ffiGlobRs)
           watchedPaths = dedupPreserve (structPaths <> pursPaths <> outVerify)
         watchedStats <- Host.statFilesPar watchedPaths
         let structStats = Array.take (Array.length structPaths) watchedStats
@@ -562,6 +565,8 @@ buildKey cwd absSource absOut envSig opts =
     , absSource
     , absOut
     , fromMaybe "" (map (resolveAgainst cwd) opts.buildBinary)
+    , if opts.libMode then "lib1" else "lib0"
+    , fromMaybe "" opts.libName
     , if opts.devMode then "dev" else "rel"
     , if opts.threadedFlag then "t1" else "t0"
     , if opts.singleThreadedFlag then "st1" else "st0"
@@ -696,21 +701,70 @@ parentDirOf p = case String.lastIndexOf (Pattern "/") p of
   Just idx | idx <= 0 -> Nothing
   Just idx -> Just (SCU.take idx p)
 
+isUnderRoot :: String -> String -> Boolean
+isUnderRoot root path =
+  let prefix = if SCU.takeRight 1 root == "/" then root else root <> "/"
+  in SCU.take (SCU.length prefix) path == prefix
+
+ancestorDirs :: String -> String -> Array String
+ancestorDirs root path =
+  if isUnderRoot root path then go path []
+  else case parentDirOf path of
+    Nothing -> []
+    Just par -> [ par ]
+  where
+  go cur acc = case parentDirOf cur of
+    Nothing -> acc
+    Just par ->
+      if par == root then
+        if Array.null acc then [ par ] else acc
+      else if isUnderRoot root par then
+        go par (Array.snoc acc par)
+      else
+        Array.snoc acc par
+
+globStaticRoot :: String -> String -> Maybe String
+globStaticRoot cwd pat =
+  let
+    cut = foldl minMaybe Nothing
+      [ String.indexOf (Pattern "*") pat
+      , String.indexOf (Pattern "?") pat
+      , String.indexOf (Pattern "[") pat
+      ]
+  in
+    case cut of
+      Nothing -> parentDirOf (resolveAgainst cwd pat)
+      Just i ->
+        let prefix = trimSlash (SCU.take i pat)
+        in if prefix == "" then Just cwd else Just (resolveAgainst cwd prefix)
+  where
+  minMaybe Nothing x = x
+  minMaybe x Nothing = x
+  minMaybe (Just a) (Just b) = Just (min a b)
+
+  trimSlash s =
+    if SCU.length s > 1 && SCU.takeRight 1 s == "/" then trimSlash (SCU.dropRight 1 s)
+    else s
+
+collectLocalWatchPaths :: String -> Boolean -> Boolean -> Array String -> Maybe SpagoProject -> Array String -> Array String
+collectLocalWatchPaths cwd useSpago spagoTest sources mbProj pursPaths =
+  let
+    globRoots = Array.mapMaybe (globStaticRoot cwd) sources
+    pkgLocalDirs = maybe [] (\proj -> Array.mapMaybe (\d -> if isSpagoCachePath d then Nothing else Just (resolveAgainst cwd d)) proj.packageDirs) mbProj
+    pkgWatch = Array.concatMap (\d ->
+      [ joinPath d "spago.yaml", joinPath d "src" ]
+        <> (if spagoTest then [ joinPath d "test" ] else [])
+        <> (if d == cwd then [] else ancestorDirs cwd d)) pkgLocalDirs
+    defaultRoots = (if useSpago then [ resolveAgainst cwd "src" ] else []) <> (if spagoTest then [ resolveAgainst cwd "test" ] else [])
+    localRoots = dedupPreserve (globRoots <> pkgLocalDirs)
+    pursDirs = Array.concatMap (\p -> if isSpagoCachePath p then [] else ancestorDirs cwd p <> Array.concatMap (\r -> if isUnderRoot r p then ancestorDirs r p else []) localRoots) pursPaths
+  in dedupPreserve (pursDirs <> defaultRoots <> globRoots <> pkgWatch)
+
 isSpagoCachePath :: String -> Boolean
-isSpagoCachePath p =
-  String.contains (Pattern "/.spago/") p || SCU.take 7 p == ".spago/"
+isSpagoCachePath p = String.contains (Pattern "/.spago/") p || SCU.take 7 p == ".spago/"
 
 pursToRsPath :: String -> Maybe String
-pursToRsPath p =
-  if SCU.takeRight 5 p == ".purs" then Just (SCU.dropRight 5 p <> ".rs")
-  else Nothing
+pursToRsPath p = if SCU.takeRight 5 p == ".purs" then Just (SCU.dropRight 5 p <> ".rs") else Nothing
 
 dedupPreserve :: Array String -> Array String
-dedupPreserve xs =
-  (foldl
-    (\acc x ->
-      if Set.member x acc.seen then acc
-      else { seen: Set.insert x acc.seen, out: Array.snoc acc.out x }
-    )
-    { seen: Set.empty, out: [] }
-    xs).out
+dedupPreserve xs = (foldl (\acc x -> if Set.member x acc.seen then acc else { seen: Set.insert x acc.seen, out: Array.snoc acc.out x }) { seen: Set.empty, out: [] } xs).out

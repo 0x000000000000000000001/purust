@@ -19,7 +19,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Array.FlatRecFns (tryEmitFlatRecCall)
 import Purust.CodeGen.Effect.TraversalCallEmit (typedTraversalCall)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbsWithLoop)
@@ -445,7 +445,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     isAnyTcoCall = case mbLoop of
       Just { name: ln, params: lp, tco: true } -> m == Array.length lp && (mbFnName == Just ln || directCallName modNameStr fn == Just ln)
       _ -> false
-    specialEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, directValLocal, lookupArity, isAnyTcoCall, isRoStrMapCall: isJust roStrMapMatch }
+    specialEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, invariantTcoVars, appTy, fn, argsArray, argsCodeArray, argsFree: effectiveArgsFree, argTypeAt, borrowEnv, directValLocal, lookupArity, isAnyTcoCall, isRoStrMapCall: isJust roStrMapMatch }
     emitTcoJump lp =
       let tempsArr = emitTcoTemps tcoEnv lp
           tempsStr = String.joinWith "" (Array.mapMaybe (\i -> Array.index tempsArr i) tcoEvalOrder)
@@ -600,7 +600,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                       else
                         let pList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i <> (if i == i0 then ": &str" else "")) sArgs)
                             aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) sArgs)
-                        in "((|__purust_cg_asc: bool, " <> pList <> "| if __purust_cg_asc { " <> fullName <> "__sborrow_ascii::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> "__sborrow_ascii::<false>(" <> aList <> ")) })(" <> av <> ", " <> String.joinWith ", " sArgs <> "))"
+                        in "((|__purust_cg_asc: bool, " <> pList <> "| if __purust_cg_asc { " <> fullName <> "__sborrow_ascii::<true>(" <> aList <> ") } else { " <> fullName <> "__sborrow_ascii::<false>(" <> aList <> ") })(" <> av <> ", " <> String.joinWith ", " sArgs <> "))"
                     Just aIdxs | not (Array.null aIdxs), Just knownAsciis <- traverse knownAsciiForIdx aIdxs ->
                       fullName <> "__sborrow_ascii(" <> String.joinWith ", " (sArgs <> knownAsciis) <> ")"
                     _ -> fullName <> "__sborrow(" <> String.joinWith ", " sArgs <> ")"
@@ -740,12 +740,13 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
           , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (inferTypeExpr modNameStr aritiesMap globalClassFields bound base)
           , Set.member k rec.fieldSet
           , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+          , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k)
           , Array.length argsCodeArray == m ->
               let baseRef = if Set.member baseNm reuseContext.borrowedRefValVars then baseNm else "&" <> baseNm
                   argBinds = Array.mapWithIndex (\i aCode -> "let __rc_a" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt i) aCode <> "; ") argsCodeArray
                   argNames = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__rc_a" <> show i) argsCodeArray)
                   fIdent = recordFieldIdent renames k
-                  callExpr = "{ " <> String.joinWith "" argBinds <> "let __rb = " <> baseRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> ") } else { purust_core::cold_call(|| (__rb.__purust_dyn_borrow_slow(" <> show k <> ")).call_func" <> show m <> "(" <> argNames <> ")) } }"
+                  callExpr = "{ " <> String.joinWith "" argBinds <> "let __rb = " <> baseRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> ") } else { __rb.__purust_dyn_call_func" <> show m <> "(" <> show k <> ", " <> argNames <> ") } }"
               in Just (wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy Any callExpr))
         _ -> Nothing
     ] (\_ -> let pr = emitPlainResult unit in if isAnyTcoCall then pr else wrapTargetBoxed pr)

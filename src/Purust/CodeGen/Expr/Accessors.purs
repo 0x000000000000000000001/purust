@@ -7,7 +7,7 @@ module Purust.CodeGen.Expr.Accessors
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, fieldKindUnwrapFromValue, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, fieldKindUnwrapFromValue, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr, refFieldTakeBoxExpr)
 import Purust.DataLayout (isValueEnum)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
@@ -22,7 +22,7 @@ import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx, WorklistSlotKind(..))
 import Purust.Opt.LoopVecOpt (worklistSlotExprType)
 import Purust.CodeGen.TypeRepr (isUnboxedRecordScalarTy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, directCallName, localVarName, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent)
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, inferTypeExpr, isUnconvertedLocal, unboxRet)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, matchUnboxedVarAccess)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, matchUnboxedVarAccess, unboxedAccessFieldTy)
 import Purust.CodeGen.Expr.RecordHelperInline (inlineLocalRecordHelperProp)
 import Purust.CodeGen.List.Analysis (matchStackListHeadAccess)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarField)
@@ -111,6 +111,31 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                   _, _, _ -> Nothing
                             in innerElTy >>= closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes
                       _ -> Nothing
+                readStructField sn ptrVar =
+                  let fIdent = recordFieldIdent renames k
+                  in case lookupRecordFieldKind reuseContext.typedRecordLayouts sn k of
+                    Just (FieldRecord childSn _ _)
+                      | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
+                          "(" <> ptrVar <> "." <> fIdent <> ")"
+                    Just fk ->
+                      if fieldKindMatchesType fk resultTy then fieldKindReadExpr currentMod fk (ptrVar <> "." <> fIdent)
+                      else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (fieldKindBoxExpr fk (ptrVar <> "." <> fIdent))
+                    Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts sn k of
+                      Just FieldString ->
+                        if unwrapType resultTy == String then ptrVar <> "." <> fIdent <> ".clone()"
+                        else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("purust_core::Value::SharedString(" <> ptrVar <> "." <> fIdent <> ".clone())")
+                      Just (FieldBoxedRecord childSn)
+                        | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
+                            "(**" <> ptrVar <> "." <> fIdent <> ".as_ref().unwrap()).clone()"
+                      Just rk ->
+                        boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (refFieldBoxExpr rk (ptrVar <> "." <> fIdent))
+                      Nothing -> case unwrapType resultTy of
+                        Int -> ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_int()"
+                        Number -> ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_number()"
+                        Boolean -> ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_bool()"
+                        Char -> ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_char()"
+                        String -> ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string()"
+                        _ -> boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (ptrVar <> "." <> fIdent <> ".as_ref().unwrap().clone()")
                 emitDirectFieldRead refExpr = case mbClosedBaseRec of
                   Just rec | Set.member k rec.fieldSet ->
                     let fIdent = recordFieldIdent renames k
@@ -124,15 +149,28 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                         else
                           let rawVal = "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> fieldKindBoxExpr fk ("__rr." <> fIdent) <> " } else { __rb.__purust_dyn_get_slow(" <> show k <> ") } }"
                           in boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawVal
-                      Nothing -> case unwrapType resultTy of
-                        Int -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_int() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_int() } }"
-                        Number -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_number() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_number() } }"
-                        Boolean -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_bool() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_bool() } }"
-                        Char -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_char() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_char() } }"
-                        String -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).into_purs_string() } }"
-                        _ ->
-                          let rawVal = "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().clone() } else { __rb.__purust_dyn_get_slow(" <> show k <> ") } }"
+                      Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                        Just FieldString ->
+                          if unwrapType resultTy == String then
+                            "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".clone() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).into_purs_string() } }"
+                          else
+                            let rawVal = "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { purust_core::Value::SharedString(__rr." <> fIdent <> ".clone()) } else { __rb.__purust_dyn_get_slow(" <> show k <> ") } }"
+                            in boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawVal
+                        Just (FieldBoxedRecord childSn)
+                          | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
+                              "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { (**__rr." <> fIdent <> ".as_ref().unwrap()).clone() } else { let __ub_v = __rb.__purust_dyn_get_slow(" <> show k <> "); if let std::option::Option::Some(__ub_r) = purust_core::" <> childSn <> "::borrow_from_value(&__ub_v) { (*__ub_r).clone() } else { *__ub_v.__purust_materialize_" <> childSn <> "() } } }"
+                        Just rk ->
+                          let rawVal = "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> refFieldBoxExpr rk ("__rr." <> fIdent) <> " } else { __rb.__purust_dyn_get_slow(" <> show k <> ") } }"
                           in boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawVal
+                        Nothing -> case unwrapType resultTy of
+                          Int -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_int() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_int() } }"
+                          Number -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_number() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_number() } }"
+                          Boolean -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_bool() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_bool() } }"
+                          Char -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_char() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).unwrap_char() } }"
+                          String -> "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string() } else { (__rb.__purust_dyn_get_slow(" <> show k <> ")).into_purs_string() } }"
+                          _ ->
+                            let rawVal = "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().clone() } else { __rb.__purust_dyn_get_slow(" <> show k <> ") } }"
+                            in boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawVal
                   _ ->
                     if reuseContext.devMode then
                       boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("(" <> refExpr <> ").__purust_get_field(" <> show k <> ").expect(\"Missing record field\")")
@@ -140,6 +178,25 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                       boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("(" <> refExpr <> ").get_" <> fieldBase renames k <> "()")
                 emitBorrowedValueBase depth target useRef
                   | depth >= 6 = Nothing
+                  | Just acc <- matchUnboxedVarAccess currentMod reuseContext.unboxedVars target =
+                      let rfVar = if depth == 0 then "__uf" else "__uf_" <> show depth
+                          tupExpr = case acc.kind of
+                            UnboxedRightTupleUnpacked tv _ _ -> tv
+                            _ -> acc.varName
+                      in case acc.kind, acc.path of
+                        UnboxedMaybeRef, "some" ->
+                          Just ("{ match " <> acc.varName <> " { std::option::Option::Some(" <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")
+                        _, _ -> case unboxedAccessFieldTy acc of
+                          Just fTy | unwrapType fTy == Any -> case acc.path of
+                            "some" -> Just ("{ match " <> acc.varName <> " { std::option::Option::Some(ref " <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")
+                            "left" -> Just ("{ match " <> acc.varName <> " { std::result::Result::Err(ref " <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")
+                            "right" -> Just ("{ match " <> acc.varName <> " { std::result::Result::Ok(ref " <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")
+                            "t0" -> Just (useRef ("(&" <> tupExpr <> ".0)"))
+                            "t1" -> Just (useRef ("(&" <> tupExpr <> ".1)"))
+                            "rt0" -> Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((ref " <> rfVar <> ", _)) => " <> useRef rfVar <> ", _ => unreachable!() } }")
+                            "rt1" -> Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref " <> rfVar <> ")) => " <> useRef rfVar <> ", _ => unreachable!() } }")
+                            _ -> Nothing
+                          _ -> Nothing
                   | otherwise = case stripCodegenWrappers target of
                       NeutralExpr (Accessor innerBase (GetCtorField (Qualified innerMbMod _) _ (ProperName innerTyStr) (Ident innerCtor) _ innerIdx))
                         | isNothing (matchStackListHeadAccess currentMod reuseContext.stackListParams target)
@@ -154,12 +211,7 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                   in case Map.lookup tVar reuseContext.directRecPtrVars of
                                     Just dr ->
                                       if depth == 0 && Set.member k dr.fieldSet then
-                                        let fIdent = recordFieldIdent renames k
-                                        in Just $ case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
-                                          Just fk ->
-                                            if fieldKindMatchesType fk resultTy then fieldKindReadExpr currentMod fk (dr.ptrVar <> "." <> fIdent)
-                                            else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (fieldKindBoxExpr fk (dr.ptrVar <> "." <> fIdent))
-                                          Nothing -> boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().clone()")
+                                        Just (readStructField dr.structName dr.ptrVar)
                                       else Nothing
                                     Nothing -> Just (useRef tVar)
                                 else Nothing
@@ -221,8 +273,16 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                  Just dr
                                    | Set.member innerK dr.fieldSet ->
                                      case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName innerK of
-                                       Nothing ->
-                                         Just (useRef (dr.ptrVar <> "." <> recordFieldIdent renames innerK <> ".as_ref().unwrap()"))
+                                       Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName innerK of
+                                         Nothing ->
+                                           Just (useRef (dr.ptrVar <> "." <> recordFieldIdent renames innerK <> ".as_ref().unwrap()"))
+                                         Just (FieldBoxedRecord childSn)
+                                           | depth == 0
+                                           , Just baseRec <- mbClosedBaseRec
+                                           , baseRec.structName == childSn
+                                           , Set.member k baseRec.fieldSet ->
+                                               Just ("{ let __br_c = " <> dr.ptrVar <> "." <> recordFieldIdent renames innerK <> ".as_deref().unwrap(); " <> readStructField childSn "__br_c" <> " }")
+                                         _ -> Nothing
                                        Just (FieldRecord childSn _ _) | depth == 0 ->
                                          let cExpr = dr.ptrVar <> "." <> recordFieldIdent renames innerK <> "." <> recordFieldIdent renames k
                                          in case lookupRecordFieldKind reuseContext.typedRecordLayouts childSn k of
@@ -242,12 +302,26 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                              cowVar = "__purust_br_cow_" <> dStr
                                              rbVar = "__purust_br_rb_" <> dStr
                                              rrVar = "__purust_br_rr_" <> dStr
-                                             wrapRef innerRef =
-                                               "{ let " <> cowVar <> ": std::borrow::Cow<'_, crate::UnknownType> = { let " <> rbVar <> " = " <> innerRef <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> innerRec.structName <> "::borrow_from_value(" <> rbVar <> ") { std::borrow::Cow::Borrowed(" <> rrVar <> "." <> fIdent <> ".as_ref().unwrap()) } else { " <> rbVar <> ".__purust_dyn_borrow_slow(" <> show innerK <> ") } }; " <> useRef (cowVar <> ".as_ref()") <> " }"
-                                         in case localVarName innerBase of
-                                           Just nm | Set.member nm reuseContext.borrowedRefValVars -> Just (wrapRef nm)
-                                           Just nm | isUnconvertedLocal operandType innerBase && not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.directRecPtrVars) -> Just (wrapRef ("&(" <> nm <> ")"))
-                                           _ -> emitBorrowedValueBase (depth + 1) innerBase wrapRef
+                                         in case lookupRecordRefFieldKind reuseContext.typedRecordLayouts innerRec.structName innerK of
+                                           Just (FieldBoxedRecord childSn)
+                                             | depth == 0
+                                             , Just baseRec <- mbClosedBaseRec
+                                             , baseRec.structName == childSn
+                                             , Set.member k baseRec.fieldSet ->
+                                                 let wrapDirect innerRef =
+                                                       "{ let " <> rbVar <> " = " <> innerRef <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> innerRec.structName <> "::borrow_from_value(" <> rbVar <> ") { let __br_c = " <> rrVar <> "." <> fIdent <> ".as_deref().unwrap(); " <> readStructField childSn "__br_c" <> " } else { let " <> cowVar <> " = " <> rbVar <> ".__purust_dyn_borrow_slow(" <> show innerK <> "); " <> useRef (cowVar <> ".as_ref()") <> " } }"
+                                                 in case localVarName innerBase of
+                                                   Just nm | Set.member nm reuseContext.borrowedRefValVars -> Just (wrapDirect nm)
+                                                   Just nm | isUnconvertedLocal operandType innerBase && not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.directRecPtrVars) -> Just (wrapDirect ("&(" <> nm <> ")"))
+                                                   _ -> emitBorrowedValueBase (depth + 1) innerBase wrapDirect
+                                           Nothing ->
+                                             let wrapRef innerRef =
+                                                   "{ let " <> cowVar <> ": std::borrow::Cow<'_, crate::UnknownType> = { let " <> rbVar <> " = " <> innerRef <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> innerRec.structName <> "::borrow_from_value(" <> rbVar <> ") { std::borrow::Cow::Borrowed(" <> rrVar <> "." <> fIdent <> ".as_ref().unwrap()) } else { " <> rbVar <> ".__purust_dyn_borrow_slow(" <> show innerK <> ") } }; " <> useRef (cowVar <> ".as_ref()") <> " }"
+                                             in case localVarName innerBase of
+                                               Just nm | Set.member nm reuseContext.borrowedRefValVars -> Just (wrapRef nm)
+                                               Just nm | isUnconvertedLocal operandType innerBase && not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.directRecPtrVars) -> Just (wrapRef ("&(" <> nm <> ")"))
+                                               _ -> emitBorrowedValueBase (depth + 1) innerBase wrapRef
+                                           _ -> Nothing
                                    _ -> Nothing
                       _ -> Nothing
                 borrowedCtorFieldBase = if not nativeFields && not reuseContext.devMode && operandType base == "crate::UnknownType" then
@@ -276,26 +350,23 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                     _, _ -> Nothing of
                   Just dr | Set.member k dr.fieldSet ->
                     let fIdent = recordFieldIdent renames k
-                    in case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
-                      Just (FieldRecord childSn _ _)
-                        | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
-                            "(" <> dr.ptrVar <> "." <> fIdent <> ")"
-                      Just fk ->
-                        if fieldKindMatchesType fk resultTy then fieldKindReadExpr currentMod fk (dr.ptrVar <> "." <> fIdent)
-                        else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (fieldKindBoxExpr fk (dr.ptrVar <> "." <> fIdent))
-                      Nothing -> case unwrapType resultTy of
-                        Int -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_int()"
-                        Number -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_number()"
-                        Boolean -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_bool()"
-                        Char -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_char()"
-                        String ->
-                          if dr.isUnboxedOwned then "{ let mut __ucr = " <> dr.ptrVar <> "; std::mem::take(&mut __ucr." <> fIdent <> ").unwrap().into_purs_string() }"
-                          else dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string()"
-                        _ ->
-                          let valExpr =
-                                if dr.isUnboxedOwned then "{ let mut __ucr = " <> dr.ptrVar <> "; std::mem::take(&mut __ucr." <> fIdent <> ").unwrap() }"
-                                else dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().clone()"
-                          in boxUnbox renames valueEnums globalClassFields currentMod resultTy Any valExpr
+                    in if not dr.isUnboxedOwned then
+                         readStructField dr.structName dr.ptrVar
+                       else case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
+                         Just _ -> readStructField dr.structName dr.ptrVar
+                         Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k of
+                           Just FieldString ->
+                             if unwrapType resultTy == String then "{ let mut __ucr = " <> dr.ptrVar <> "; std::mem::take(&mut __ucr." <> fIdent <> ") }"
+                             else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("{ let mut __ucr = " <> dr.ptrVar <> "; purust_core::Value::SharedString(std::mem::take(&mut __ucr." <> fIdent <> ")) }")
+                           Just rk ->
+                             boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("{ let mut __ucr = " <> dr.ptrVar <> "; " <> refFieldTakeBoxExpr rk ("__ucr." <> fIdent) <> " }")
+                           Nothing -> case unwrapType resultTy of
+                             Int -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_int()"
+                             Number -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_number()"
+                             Boolean -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_bool()"
+                             Char -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_char()"
+                             String -> "{ let mut __ucr = " <> dr.ptrVar <> "; std::mem::take(&mut __ucr." <> fIdent <> ").unwrap().into_purs_string() }"
+                             _ -> boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("{ let mut __ucr = " <> dr.ptrVar <> "; std::mem::take(&mut __ucr." <> fIdent <> ").unwrap() }")
                   _ -> case borrowedRefBase of
                     Just nm -> emitDirectFieldRead nm
                     Nothing ->
@@ -314,17 +385,27 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                               , not (Map.member recNm reuseContext.scalarizedRecExitVars)
                               , Set.member k rec.fieldSet ->
                                   let fIdent = recordFieldIdent renames k
-                                  in case unwrapType resultTy of
-                                    Int -> Nothing
-                                    Number -> Nothing
-                                    Boolean -> Nothing
-                                    Char -> Nothing
-                                    String ->
-                                      let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut __purust_dm) { std::option::Option::Some(std::result::Result::Ok(__rm)) => std::mem::replace(&mut __rm." <> fIdent <> ", std::option::Option::Some(purust_core::Value::Unit)).unwrap().into_purs_string(), std::option::Option::Some(std::result::Result::Err(__rr)) => __rr." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string(), std::option::Option::None => (__purust_dm.__purust_dyn_get_slow(" <> show k <> ")).into_purs_string() } }"
-                                      in Just rawMoved
-                                    _ ->
-                                      let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut __purust_dm) { std::option::Option::Some(std::result::Result::Ok(__rm)) => std::mem::replace(&mut __rm." <> fIdent <> ", std::option::Option::Some(purust_core::Value::Unit)).unwrap(), std::option::Option::Some(std::result::Result::Err(__rr)) => __rr." <> fIdent <> ".as_ref().unwrap().clone(), std::option::Option::None => __purust_dm.__purust_dyn_get_slow(" <> show k <> ") } }"
+                                  in case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                                    Just FieldString -> case unwrapType resultTy of
+                                      String ->
+                                        Just ("{ let mut __purust_dm = " <> recNm <> "; match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut __purust_dm) { std::option::Option::Some(std::result::Result::Ok(__rm)) => std::mem::take(&mut __rm." <> fIdent <> "), std::option::Option::Some(std::result::Result::Err(__rr)) => __rr." <> fIdent <> ".clone(), std::option::Option::None => (__purust_dm.__purust_dyn_get_slow(" <> show k <> ")).into_purs_string() } }")
+                                      _ ->
+                                        let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut __purust_dm) { std::option::Option::Some(std::result::Result::Ok(__rm)) => purust_core::Value::SharedString(std::mem::take(&mut __rm." <> fIdent <> ")), std::option::Option::Some(std::result::Result::Err(__rr)) => purust_core::Value::SharedString(__rr." <> fIdent <> ".clone()), std::option::Option::None => __purust_dm.__purust_dyn_get_slow(" <> show k <> ") } }"
+                                        in Just (boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawMoved)
+                                    Just rk ->
+                                      let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut __purust_dm) { std::option::Option::Some(std::result::Result::Ok(__rm)) => " <> refFieldTakeBoxExpr rk ("__rm." <> fIdent) <> ", std::option::Option::Some(std::result::Result::Err(__rr)) => " <> refFieldBoxExpr rk ("__rr." <> fIdent) <> ", std::option::Option::None => __purust_dm.__purust_dyn_get_slow(" <> show k <> ") } }"
                                       in Just (boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawMoved)
+                                    Nothing -> case unwrapType resultTy of
+                                      Int -> Nothing
+                                      Number -> Nothing
+                                      Boolean -> Nothing
+                                      Char -> Nothing
+                                      String ->
+                                        let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut __purust_dm) { std::option::Option::Some(std::result::Result::Ok(__rm)) => std::mem::replace(&mut __rm." <> fIdent <> ", std::option::Option::Some(purust_core::Value::Unit)).unwrap().into_purs_string(), std::option::Option::Some(std::result::Result::Err(__rr)) => __rr." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string(), std::option::Option::None => (__purust_dm.__purust_dyn_get_slow(" <> show k <> ")).into_purs_string() } }"
+                                        in Just rawMoved
+                                      _ ->
+                                        let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut __purust_dm) { std::option::Option::Some(std::result::Result::Ok(__rm)) => std::mem::replace(&mut __rm." <> fIdent <> ", std::option::Option::Some(purust_core::Value::Unit)).unwrap(), std::option::Option::Some(std::result::Result::Err(__rr)) => __rr." <> fIdent <> ".as_ref().unwrap().clone(), std::option::Option::None => __purust_dm.__purust_dyn_get_slow(" <> show k <> ") } }"
+                                        in Just (boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawMoved)
                             _, _, _ -> Nothing
                       in case deadMoveRead of
                         Just dm -> dm

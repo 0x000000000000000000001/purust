@@ -1,8 +1,8 @@
 {
   "generated_at": "2026-12-14",
   "platform": "darwin-arm64",
-  "modules": 303,
-  "expected_cases": 148,
+  "modules": 305,
+  "expected_cases": 150,
   "code_size": {
     "totalBytes": 11223389,
     "fileCount": 308,
@@ -203,6 +203,8 @@
     "mtl/tagless-appm-2000": 7.039,
     "rowtolist/record-codec-2000": 45.838,
     "variant/open-dispatch-2000": 32.619,
-    "fold/existential-stream-2000": 209.411
+    "fold/existential-stream-2000": 209.411,
+    "array/record-pipeline": 374.465,
+    "crypto/sha3-256": 59.391
   }
 }

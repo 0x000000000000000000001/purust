@@ -302,14 +302,12 @@ tryEmitCowTraverseMaybe { emitExpr, renames, valueEnums, currentMod, allZeroArit
     "                    }\n" <>
     "                    std::option::Option::Some(__cow_owned)\n" <>
     "                } else {\n" <>
-    "                    purust_core::cold_call(|| {\n" <>
-    "                        let mut __cow_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__cow_rc.len());\n" <>
-    "                        for __cow_ref in __cow_rc.iter() {\n" <>
-    "                            let mut " <> elParam <> " = __cow_ref.clone();\n" <>
-    "                            __cow_out.push(" <> updVal <> ");\n" <>
-    "                        }\n" <>
-    "                        std::option::Option::Some(crate::mk_array(__cow_out))\n" <>
-    "                    })\n" <>
+    "                    let mut __cow_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__cow_rc.len());\n" <>
+    "                    for __cow_ref in __cow_rc.iter() {\n" <>
+    "                        let mut " <> elParam <> " = __cow_ref.clone();\n" <>
+    "                        __cow_out.push(" <> updVal <> ");\n" <>
+    "                    }\n" <>
+    "                    std::option::Option::Some(crate::mk_array(__cow_out))\n" <>
     "                },\n" <>
     "                _ => unreachable!(),\n" <>
     "            }\n" <>
@@ -317,7 +315,7 @@ tryEmitCowTraverseMaybe { emitExpr, renames, valueEnums, currentMod, allZeroArit
     "            std::option::Option::None\n" <>
     "        }\n" <>
     "    } else {\n" <>
-    "        purust_core::cold_call(|| { " <> fallbackCode <> " })\n" <>
+    "        { " <> fallbackCode <> " }\n" <>
     "    };\n" <>
     tailCode <>
     "}"

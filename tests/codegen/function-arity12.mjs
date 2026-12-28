@@ -11,7 +11,7 @@ import { threadedPrelude } from '../../src/Purust/Threading.js';
 
 const types = Array(12).fill(Int.value), code = codegenPrelude(empty);
 assert.match(codegenExprType('Probe')(false)(new Func(types, Int.value)), /^purust_core::Func12</);
-assert.match(code, /pub enum Func12</);
+assert.match(code, /pub struct Func12</);
 const directory = mkdtempSync(join(tmpdir(), 'purust-arity12-'));
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const names = Array.from({ length: 12 }, (_, i) => `a${i}`), values = names.map((_, i) => `${i + 1}`);

@@ -506,7 +506,7 @@ test('structural codegen assertions for EffBorrow, BitPatternOpt, SWAR BCE, Stra
   assert.doesNotMatch(mulFn, /65535/, 'split16Mul must eliminate split-16 mask');
 
   const u32Fn = fnSlice(`fn ${M}_sumU32LeLoop`, `fn ${M}_match8Loop`);
-  assert.match(u32Fn, /get_u32_le_unchecked\(|from_le_bytes/, 'sumU32LeLoop must fuse 4-byte LE load');
+  assert.match(u32Fn, /get_unchecked_u32_le(?:_masked)?\(|from_le_bytes/, 'sumU32LeLoop must fuse 4-byte LE load');
   assert.match(u32Fn, /__purust_bce_slow/, 'sumU32LeLoop must outline cold BCE fallback');
 
   const m8Fn = fnSlice(`fn ${M}_match8Loop`, `fn ${M}_scanGe14Loop`);

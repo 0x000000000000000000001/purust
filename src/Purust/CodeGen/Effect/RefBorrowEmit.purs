@@ -26,7 +26,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, freeVariables, localVarName, recordFieldIdent, stripCodegenWrappers, unwrapType)
@@ -203,7 +203,8 @@ emitBorrowedFieldCall renames valueEnums currentMod reuseContext aritiesMap glob
         | Just bNm <- localVarName recBase
         , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
         , Set.member k dr.fieldSet
-        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
             Just (mkCall (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()"))
       NeutralExpr (Accessor recBase (GetProp k))
         | Just bNm <- localVarName recBase
@@ -212,7 +213,8 @@ emitBorrowedFieldCall renames valueEnums currentMod reuseContext aritiesMap glob
         , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType"
         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy
         , Set.member k rec.fieldSet
-        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
             let refE = borrowValueLocalExpr reuseContext bNm
             in Just ("{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> mkCall ("__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()") <> " } else { let __rf = __rb.__purust_dyn_borrow_slow(" <> show k <> "); " <> mkCall "&*__rf" <> " } }")
       _ -> Nothing

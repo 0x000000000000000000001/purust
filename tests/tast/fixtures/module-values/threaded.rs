@@ -14,6 +14,7 @@ fn main() {
     for handle in &handles {
         match (&handles[0], handle) {
             (Value::Class(first), Value::Class(other)) => assert!(Arc::ptr_eq(first, other)),
+            (Value::FastClass(first), Value::FastClass(other)) => assert_eq!(first.as_ptr(), other.as_ptr()),
             _ => panic!("Expected Ref handles"),
         }
     }

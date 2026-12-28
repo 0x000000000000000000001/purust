@@ -61,9 +61,9 @@ fn falsy_values_unit_arrays_and_unrelated_opaque_values_are_present() {
     assert!(!unwrap(Value::Bool(false)).unwrap_bool());
     assert_eq!(unwrap(Value::String(String::new())).unwrap_string(), "");
     assert!(matches!(unwrap(Value::Unit), Value::Unit));
-    let items = Rc::new(vec![Value::Int(7)]);
+    let items = purust_core::PerceusPtr::new(vec![Value::Int(7)]);
     let Value::Array(shared) = unwrap(Value::Array(items.clone())) else { panic!("array"); };
-    assert!(Rc::ptr_eq(&shared, &items));
+    assert!(purust_core::PerceusPtr::ptr_eq(&shared, &items));
     // A Maybe::Nothing or an unrelated opaque Option::None is not Nullable::null.
     let maybe = Rc::new(Maybe::Nothing);
     let result = unwrap(Value::Class(Rc::new(maybe.clone())));

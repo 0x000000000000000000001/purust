@@ -279,7 +279,7 @@ test('structural assertions for __vborrow, borrowed LetRec captures, short-circu
   assert.match(generated, /BorrowedCapsShortCircuit_readFieldHelper__vborrow\(purs_local_0,/);
   assert.match(generated, /fn purs_local_3_rec_0_impl\([^)]*: &crate::UnknownType, [^)]*: &std::rc::Rc<crate::Node>/);
   assert.match(generated, /Record_field_flag_label_weight::try_unique_mut_in_value/);
-  assert.match(generated, /IntItemsRef::from\(&__aa_arr\)/);
+  assert.match(generated, /IntItemsRef::from\(&?__aa_arr\)/);
   assert.match(generated, /\(purs_local_0\)\.invoke\(purs_local_1, purs_local_2\)/);
   const andFn = generated.slice(
     generated.indexOf(`pub fn ${M}_shortCircuitAnd`),

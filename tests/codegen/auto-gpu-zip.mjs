@@ -128,10 +128,26 @@ function buildZipModule() {
         arrN,
       )));
 
+  const zipFoldAny = typed(new Func([anyTy, anyTy], iTy),
+    new Abs([p('xs', 90), p('ys', 91)],
+      arrayFoldl(
+        typed(new Func([iTy, iTy], iTy), new Abs([p('acc', 92), p('v', 93)],
+          binI(OpAdd.value, loc(iTy, 'acc', 92), loc(iTy, 'v', 93)))),
+        litI(0),
+        arrayZipWith(
+          typed(new Func([anyTy, anyTy], iTy), new Abs([p('a', 94), p('b', 95)],
+            binI(OpAdd.value, loc(iTy, 'a', 94), loc(iTy, 'b', 95)))),
+          loc(anyTy, 'xs', 90),
+          loc(anyTy, 'ys', 91),
+          arrI,
+        ),
+        iTy,
+      )));
+
   const emptySpan = { start: { line: 1, column: 1 }, end: { line: 1, column: 1 } };
   const coreFnMod = {
     span: emptySpan, name: M, path: 'src/ZipMod.purs',
-    imports: [], exports: ['zipHeavy', 'zipBool', 'zipFoldSum', 'zipNumCpu'],
+    imports: [], exports: ['zipHeavy', 'zipBool', 'zipFoldSum', 'zipNumCpu', 'zipFoldAny'],
     reExports: emptyMap, foreign: [], decls: [], dataDecls: [], classDecls: [],
   };
   const backendMod = {
@@ -141,8 +157,9 @@ function buildZipModule() {
       { recursive: false, bindings: [new Tuple('zipBool', zipBool)] },
       { recursive: false, bindings: [new Tuple('zipFoldSum', zipFoldSum)] },
       { recursive: false, bindings: [new Tuple('zipNumCpu', zipNumCpu)] },
+      { recursive: false, bindings: [new Tuple('zipFoldAny', zipFoldAny)] },
     ],
-    exports: setFromFoldable(foldableArray)(ordString)(['zipHeavy', 'zipBool', 'zipFoldSum', 'zipNumCpu']),
+    exports: setFromFoldable(foldableArray)(ordString)(['zipHeavy', 'zipBool', 'zipFoldSum', 'zipNumCpu', 'zipFoldAny']),
     reExports: emptyMap, dataDecls: [], classDecls: [],
     foreign: emptyMap, implementations: emptyMap, directives: emptyMap,
   };
@@ -156,11 +173,12 @@ function compileZip({ autoGpu = true, threaded = false, explainRouting = false }
     new Tuple('ZipMod_zipBool', new Func([arrI, arrI], arrB)),
     new Tuple('ZipMod_zipFoldSum', new Func([iTy, arrI, arrI], iTy)),
     new Tuple('ZipMod_zipNumCpu', new Func([arrN, arrN], arrN)),
+    new Tuple('ZipMod_zipFoldAny', new Func([anyTy, anyTy], iTy)),
   ]);
   const cfg = {
     threaded,
     moduleValues: emptyMap,
-    moduleExports: setFromFoldable(foldableArray)(ordString)(['zipHeavy', 'zipBool', 'zipFoldSum', 'zipNumCpu']),
+    moduleExports: setFromFoldable(foldableArray)(ordString)(['zipHeavy', 'zipBool', 'zipFoldSum', 'zipNumCpu', 'zipFoldAny']),
     fieldRenames: emptyMap,
     knownRecordShapes: emptySet,
     jsonSchemas: false,
@@ -291,6 +309,8 @@ fn main() {
     }
     _ => panic!("expected Numbers"),
   }
+  // Generic (Any-typed) fused foldl (+) 0 (zipWith (+) ...) emits Numbers arm with f64 __zf_y
+  assert_eq!(ZipMod_zipFoldAny(crate::mk_int32_array(vec![1, 2, 3]), crate::mk_int32_array(vec![10, 20, 30])), 66);
   println!("PHASE91_OK");
 }
 `;

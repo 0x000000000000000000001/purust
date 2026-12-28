@@ -5,11 +5,16 @@ module Purust.Cache.ModuleSummary
   , computeModuleSummary
   , hashGlobalLayout
   , emptyStubModule
+  , scanCacheInput
+  , sanitizeModKey
+  , canonicalShape
+  , dedupShapes
   ) where
 
 import Prelude
 
 import Data.Array as Array
+import Data.Either (Either(..))
 import Data.Foldable (foldl)
 import Data.List as List
 import Data.Map (Map)
@@ -22,6 +27,8 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
+import Effect.Exception as Exception
+import Mu.Api as Mu
 import PureScript.Backend.Optimizer.CoreFn
   ( Ann(..)
   , Bind(..)
@@ -40,13 +47,16 @@ import PureScript.Backend.Optimizer.CoreFn
   , Qualified(..)
   , importName
   )
+import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
 import Purust.Analysis.ASTCollector as ASTCollector
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns)
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts)
+import Purust.Cache.Store (ModuleCacheInput)
+import Purust.Cargo.Deps (checkLegacyCargoSidecar)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, copyLayoutsOf, refLayoutsOf)
 import Purust.Cache.Bin as Bin
 import Purust.Cache.Wire.ExprType (writeExprType)
-import Purust.Cache.Wire.Primitives (writeArray, writeMap, writeSet)
+import Purust.Cache.Wire.Primitives (writeArray, writeMap)
 import Purust.DataLayout (ValueEnums, foreignHandleKey, opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, valueEnumsForModules)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Threading (ffiRequiresThreaded, scanPurustCoreUsageRaw)
@@ -136,8 +146,7 @@ computeMonoSigHash (Module m) arities = do
   ) m.classDecls
   let polyArities = Map.filter isPolyOrConstrained arities
   writeMap w Bin.writeStr writeExprType polyArities
-  let extRefs = collectExtRefs (unwrap m.name) m.decls
-  writeSet w Bin.writeStr extRefs
+  emitExtCallSites (unwrap m.name) w m.decls
   Bin.sha256BinBytes <$> Bin.finishWriter w
 
 isPolyOrConstrained :: ExprType -> Boolean
@@ -156,30 +165,33 @@ isPolyOrConstrained = go
     TypeLam _ t -> go t
     _ -> false
 
-collectExtRefs :: String -> Array (Bind Ann) -> Set String
-collectExtRefs selfMod decls = foldl onBind Set.empty decls
+emitExtCallSites :: String -> Bin.BinWriter -> Array (Bind Ann) -> Effect Unit
+emitExtCallSites selfMod w decls = Array.foldM (\_ bn -> onBind bn) unit decls
   where
-  onBind acc = case _ of
-    NonRec (Binding _ _ e) -> onExpr acc e
-    Rec bs -> foldl (\a (Binding _ _ e) -> onExpr a e) acc bs
-  onExpr acc = case _ of
-    ExprVar _ (Qualified (Just (ModuleName mn)) (Ident id_))
-      | mn /= selfMod -> Set.insert (mn <> "." <> id_) acc
-    ExprVar _ _ -> acc
-    ExprLit _ lit -> foldl onExpr acc lit
-    ExprApp _ f x -> onExpr (onExpr acc f) x
-    ExprAbs _ _ b -> onExpr acc b
-    ExprTypeApp _ i _ -> onExpr acc i
-    ExprAccessor _ i _ -> onExpr acc i
-    ExprUpdate _ b ps -> foldl (\a (Prop _ v) -> onExpr a v) (onExpr acc b) ps
-    ExprConstructor _ _ _ _ -> acc
-    ExprLet _ bs b -> onExpr (foldl onBind acc bs) b
+  onBind = case _ of
+    NonRec (Binding _ _ e) -> onExpr e
+    Rec bs -> Array.foldM (\_ (Binding _ _ e) -> onExpr e) unit bs
+  onAnn (Ann a) = case a.type of
+    Just ty -> writeExprType w ty
+    Nothing -> Bin.writeStr w ""
+  onExpr = case _ of
+    ExprVar ann (Qualified (Just (ModuleName mn)) (Ident id_))
+      | mn /= selfMod -> Bin.writeStr w (mn <> "." <> id_) *> onAnn ann
+    ExprVar _ _ -> pure unit
+    ExprLit _ lit -> Array.foldM (\_ e -> onExpr e) unit (Array.fromFoldable lit)
+    ExprApp _ f x -> onExpr f *> onExpr x
+    ExprAbs _ _ b -> onExpr b
+    ExprTypeApp _ i ty -> onExpr i *> Bin.writeStr w "@" *> writeExprType w ty
+    ExprAccessor _ i _ -> onExpr i
+    ExprUpdate _ b ps -> onExpr b *> Array.foldM (\_ (Prop _ v) -> onExpr v) unit ps
+    ExprConstructor _ _ _ _ -> pure unit
+    ExprLet _ bs b -> Array.foldM (\_ bn -> onBind bn) unit bs *> onExpr b
     ExprCase _ ss alts ->
-      let acc1 = foldl onExpr acc ss
-      in foldl (\a (CaseAlternative _ g) -> case g of
-           Unconditional e -> onExpr a e
-           Guarded gs -> foldl (\a2 (Guard c e) -> onExpr (onExpr a2 c) e) a gs
-         ) acc1 alts
+      Array.foldM (\_ s -> onExpr s) unit ss *>
+      Array.foldM (\_ (CaseAlternative _ g) -> case g of
+        Unconditional e -> onExpr e
+        Guarded gs -> Array.foldM (\_ (Guard c e) -> onExpr c *> onExpr e) unit gs
+      ) unit alts
 
 computeRecordTypesHash :: Module Ann -> Effect String
 computeRecordTypesHash (Module m) = do
@@ -264,11 +276,19 @@ hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayo
       FieldChar -> "C"
       FieldValueEnum mn en id_ -> "E:" <> mn <> ":" <> en <> ":" <> show id_
       FieldRecord sn b a -> "R:" <> sn <> ":" <> show b <> ":" <> show a
+    refKindTag = case _ of
+      FieldString -> "S"
+      FieldBoxedRecord sn -> "BR:" <> sn
+      FieldPerceus -> "P"
+      FieldBoxedArray -> "BA"
     layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
-    ) (Map.toUnfoldable typedRecordLayouts :: Array _)
+    ) (Map.toUnfoldable (copyLayoutsOf typedRecordLayouts) :: Array _)
+    refLayoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
+      sn <> ":" <> String.joinWith "," (map (\(Tuple f rk) -> f <> "=" <> refKindTag rk) (Map.toUnfoldable fm :: Array _))
+    ) (Map.toUnfoldable (refLayoutsOf typedRecordLayouts) :: Array _)
   in
-    Bin.sha256Utf8 (String.joinWith "\x00" [ show threaded, renStr, shapesStr, layoutsStr ])
+    Bin.sha256Utf8 (String.joinWith "\x00" [ show threaded, renStr, shapesStr, layoutsStr, refLayoutsStr ])
 
 emptyStubModule :: String -> Array String -> Module Ann
 emptyStubModule name imports =
@@ -286,3 +306,58 @@ emptyStubModule name imports =
     , dataDecls: []
     , classDecls: []
     }
+
+scanCacheInput :: Maybe String -> Mu.ModuleManifestEntry -> Effect ModuleCacheInput
+scanCacheInput ffiDir entry = do
+  overrideRes <- case ffiDir of
+    Nothing -> pure Nothing
+    Just dir -> do
+      let rel = String.replaceAll (Pattern ".") (Replacement "/") entry.name <> ".rs"
+          p1 = dir <> "/" <> rel
+          p2 = dir <> "/src/" <> rel
+      s1 <- Bin.fileStamp p1
+      if s1 /= "" then pure (Just (Tuple p1 s1))
+      else do
+        s2 <- Bin.fileStamp p2
+        pure (if s2 /= "" then Just (Tuple p2 s2) else Nothing)
+  Tuple ffiPath ffiStamp <- case overrideRes of
+    Just (Tuple p st) -> pure (Tuple (Just p) st)
+    Nothing -> do
+      let adjRs = case String.stripSuffix (Pattern ".purs") entry.path of
+            Just base -> base <> ".rs"
+            Nothing -> ""
+      adjStamp <- if adjRs == "" then pure "" else Bin.fileStamp adjRs
+      if adjStamp /= "" then pure (Tuple (Just adjRs) adjStamp)
+      else case ffiDir of
+        Nothing -> pure (Tuple Nothing "")
+        Just _ -> findFfiFile ".rs" [] ffiDir entry.name (Just entry.path) >>= case _ of
+          Nothing -> pure (Tuple Nothing "")
+          Just p -> Tuple (Just p) <$> Bin.fileStamp p
+  case ffiPath of
+    Just p -> checkLegacyCargoSidecar p >>= case _ of
+      Left err -> Exception.throw err
+      Right _ -> pure unit
+    Nothing -> pure unit
+  pure
+    { name: entry.name
+    , path: entry.path
+    , digest: entry.digest
+    , deps: entry.deps
+    , ffiPath
+    , ffiStamp
+    }
+
+sanitizeModKey :: String -> String
+sanitizeModKey = String.replaceAll (Pattern ".") (Replacement "_")
+
+canonicalShape :: String -> String
+canonicalShape shape =
+  String.joinWith "," (Array.nub (Array.sortBy compare (Array.filter (not <<< String.null) (String.split (Pattern ",") shape))))
+
+dedupShapes :: Array { literal :: Boolean, shape :: String } -> Array { literal :: Boolean, shape :: String }
+dedupShapes occs =
+  (foldl (\acc occ ->
+    let k = Tuple occ.literal occ.shape
+    in if Set.member k acc.seen then acc
+       else { seen: Set.insert k acc.seen, out: Array.snoc acc.out occ }
+  ) { seen: Set.empty, out: [] } occs).out

@@ -5,7 +5,9 @@ module Purust.PerceusLowering
   ( ModulePerceusInfo
   , PerceusPlan
   , extractModulePerceusInfo
+  , extractModulePerceusInfoFromParts
   , computePerceusPlan
+  , precomputePerceusTypes
   , loadPerceusCache
   , savePerceusCache
   , perceusPlanKey
@@ -59,10 +61,13 @@ perceusCachePath outDir = outDir <> "/.purust-perceus-plan.tsv"
 -- | module's generated Rust source (before threaded lowering).
 extractModulePerceusInfo :: String -> String -> ModulePerceusInfo
 extractModulePerceusInfo modKey code =
-  let
-    adts = extractAdtDecls code
-    mbFfi = extractUserFfiSection code
-  in
+  extractModulePerceusInfoFromParts modKey (extractAdtDecls code) (extractUserFfiSection code)
+
+-- | Compute `ModulePerceusInfo` directly from pre-codegen ADT names and raw `.rs`
+-- | FFI content so layout analyses can query the exact threaded `perceusTypes` set
+-- | prior to emitting `purust_core` and module crates.
+extractModulePerceusInfoFromParts :: String -> Array String -> Maybe String -> ModulePerceusInfo
+extractModulePerceusInfoFromParts modKey adts mbFfi =
     case mbFfi of
       Nothing ->
         { adts
@@ -437,6 +442,7 @@ extractRcTargets src = go 0 []
         , { idx: SCU.indexOf' (Pattern "Arc<") i src, len: 3, wordBoundary: true }
         , { idx: SCU.indexOf' (Pattern "unwrap_class_shared::<") i src, len: 21, wordBoundary: false }
         , { idx: SCU.indexOf' (Pattern "into_class_shared::<") i src, len: 19, wordBoundary: false }
+        , { idx: SCU.indexOf' (Pattern "borrow_class_shared::<") i src, len: 21, wordBoundary: false }
         ]
       valid = Array.mapMaybe (\c -> case c.idx of
         Just idx -> Just { idx, len: c.len, wordBoundary: c.wordBoundary }
@@ -582,6 +588,17 @@ computePerceusPlan infoByMod =
 
 perceusPlanKey :: PerceusPlan -> String
 perceusPlanKey = _.planKey
+
+precomputePerceusTypes :: Array { modKey :: String, adts :: Array String, ffiContent :: String } -> Set String
+precomputePerceusTypes mods =
+  let
+    infoMap = Map.fromFoldable $ map (\m ->
+      let mbFfi = if String.null (String.trim m.ffiContent) then Nothing else Just m.ffiContent
+      in Tuple m.modKey (extractModulePerceusInfoFromParts m.modKey m.adts mbFfi)
+    ) mods
+    plan = computePerceusPlan infoMap
+  in
+    Set.fromFoldable plan.perceusTypes
 
 loadPerceusCache :: String -> Effect (Maybe SavedPerceusCache)
 loadPerceusCache outDir = do

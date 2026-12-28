@@ -540,6 +540,7 @@ func transformGeneratedPerceus(modKey string, perceusSet map[string]struct{}, re
 	for _, pair := range [][2]string{
 		{".unwrap_class_shared::<", ".unwrap_class_perceus::<"},
 		{".into_class_shared::<", ".into_class_perceus::<"},
+		{".borrow_class_shared::<", ".borrow_class_perceus::<"},
 	} {
 		needle, repl := pair[0], pair[1]
 		if !strings.Contains(s, needle) {
@@ -784,43 +785,8 @@ func ThreadedModuleRust(modKey string, perceusTypes []string, upgradeFfiRc bool,
 	return out.String()
 }
 
-const threadedFuncAdaptersStorage = "    static TABLE: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>>> = std::sync::OnceLock::new();\n" +
-	"    #[inline]\n" +
-	"    fn table() -> &'static std::sync::Mutex<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>> {\n" +
-	"        TABLE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))\n" +
-	"    }\n" +
-	"    #[inline]\n" +
-	"    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any + Send + Sync>) {\n" +
-	"        if let Ok(mut map) = table().lock() { map.insert(ptr, orig); }\n" +
-	"    }\n" +
-	"    #[inline]\n" +
-	"    pub fn get_cloned<F: Clone + Send + Sync + 'static>(ptr: usize) -> Option<F> {\n" +
-	"        let map = table().lock().ok()?;\n" +
-	"        if map.is_empty() { return None; }\n" +
-	"        map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()\n" +
-	"    }\n" +
-	"    #[inline]\n" +
-	"    pub fn remove(ptr: usize) {\n" +
-	"        if let Ok(mut map) = table().lock() { let _ = map.remove(&ptr); }\n" +
-	"    }"
-
-func rewriteThreadedFuncAdapters(source string) string {
-	const startMarker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_BEGIN__\n"
-	const endMarker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_END__"
-	startIdx := strings.Index(source, startMarker)
-	if startIdx < 0 {
-		return source
-	}
-	relEnd := strings.Index(source[startIdx+len(startMarker):], endMarker)
-	if relEnd < 0 {
-		return source
-	}
-	endIdx := startIdx + len(startMarker) + relEnd + len(endMarker)
-	return source[:startIdx] + threadedFuncAdaptersStorage + "\n" + source[endIdx:]
-}
-
 func ThreadedPrelude(source string) string {
-	return rewriteThreadedFuncAdapters(mapCode(source, func(code string) string {
+	out := mapCode(source, func(code string) string {
 		s := ownershipWithPrefix(code, "crate::")
 		s = strings.ReplaceAll(s, ") -> R>),", ") -> R + Send + Sync>),")
 		s = strings.ReplaceAll(s, "dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
@@ -830,7 +796,11 @@ func ThreadedPrelude(source string) string {
 			"std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }",
 		)
 		return s
-	}))
+	})
+	out = strings.ReplaceAll(out, "/*__PURUST_FN_SS__*/", " + Send + Sync")
+	out = strings.ReplaceAll(out, "/*__PURUST_THREADED_ONLY_START__\n", "")
+	out = strings.ReplaceAll(out, "__PURUST_THREADED_ONLY_END__*/\n", "")
+	return out
 }
 
 func RustModules(source string) []string {
@@ -970,7 +940,7 @@ func ScanPurustCoreUsageRaw(sources []string) []string {
 					if j > i+7 {
 						name := src[i:j]
 						structs[name] = struct{}{}
-						if strings.HasPrefix(src[j:], "::make_mut_in_value(") {
+						if strings.HasPrefix(src[j:], "::make_mut_in_value(") || (strings.HasPrefix(src[j:], "::try_unique_mut_in_value(") && !strings.HasPrefix(src[j:], "::try_unique_mut_in_value(&mut __purust_dm")) {
 							mutated[name] = struct{}{}
 						}
 					}
@@ -984,7 +954,7 @@ func ScanPurustCoreUsageRaw(sources []string) []string {
 					if j > i+12 {
 						name := src[i:j]
 						structs[name] = struct{}{}
-						if strings.HasPrefix(src[j:], "::make_mut_in_value(") {
+						if strings.HasPrefix(src[j:], "::make_mut_in_value(") || (strings.HasPrefix(src[j:], "::try_unique_mut_in_value(") && !strings.HasPrefix(src[j:], "::try_unique_mut_in_value(&mut __purust_dm")) {
 							mutated[name] = struct{}{}
 						}
 					}
@@ -992,7 +962,7 @@ func ScanPurustCoreUsageRaw(sources []string) []string {
 					continue
 				} else if b == 'C' && strings.HasPrefix(src[i:], "ClosedRecord_a") && (i+14 == n || !isWordByte(src[i+14])) {
 					structs["ClosedRecord_a"] = struct{}{}
-					if strings.HasPrefix(src[i+14:], "::make_mut_in_value(") {
+					if strings.HasPrefix(src[i+14:], "::make_mut_in_value(") || (strings.HasPrefix(src[i+14:], "::try_unique_mut_in_value(") && !strings.HasPrefix(src[i+14:], "::try_unique_mut_in_value(&mut __purust_dm")) {
 						mutated["ClosedRecord_a"] = struct{}{}
 					}
 					i += 14

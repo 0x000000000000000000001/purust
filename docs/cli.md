@@ -31,7 +31,7 @@ Manages the opt-in persistent background build daemon (Unix native binary only; 
 - `status`: prints the running daemon's PID, uptime, build request count, cached workspaces (LRU cap of 4), and socket path (exits `1` if not running).
 - `stop`: shuts down the daemon cleanly and removes its socket file.
 
-The daemon automatically shuts down after 30 minutes of inactivity by default (`PURUST_DAEMON_IDLE_SECS`), cleans up its socket on `SIGINT`/`SIGTERM`, and falls back transparently to a normal in-process build on unsupported hosts (Windows or `PURUST_JS=1`).
+The daemon automatically shuts down after 30 minutes of inactivity by default (`PURUST_DAEMON_IDLE_SECS`), cleans up its socket on `SIGINT`/`SIGTERM`, preserves unchanged `.rs` and `Cargo.toml` timestamps (so no-op `-o` checks skip `cargo build` completely, while single-file edits with `-o` remain mostly bound by `cargo build`), and falls back transparently to a normal in-process build on unsupported hosts (Windows or `PURUST_JS=1`).
 
 ## Options
 
@@ -42,13 +42,15 @@ The daemon automatically shuts down after 30 minutes of inactivity by default (`
 | `--main <Module>` | `Main` | Entry PureScript module. Prunes unreachable modules automatically (unless `Test.Spec.Discovery` is reachable or `PURUST_NO_PRUNE=1`). |
 | `--output <dir>` | `output` | Build and cache directory (`.mu-cache`, optional `corefn.json`). |
 | `--out <dir>` | `<output>/purust_output` | Generated Rust Cargo workspace directory. |
-| `-o <path>`, `--bin <path>` | - | Run `cargo build` on the emitted workspace and atomically install the binary to `<path>`. |
-| `--build` | - | Run `cargo build` and install the binary to `<output>/app`. |
+| `-o <path>`, `--bin <path>` | - | Run `cargo build` on the emitted workspace and atomically install the binary to `<path>`. Mutually exclusive with `--lib`. |
+| `--build` | - | Run `cargo build` and install the binary to `<output>/app`. Mutually exclusive with `--lib`. |
+| `--lib` | off | Emit an embeddable Rust library crate (`src/lib.rs`, no `main()`, no `#[global_allocator]` or `mimalloc` dependency, auto-enables thread-safe `--threaded` unless `--single-threaded` is passed) with `purust_init()`, `purust_run(...)`, and `purust_run_with_stack(...)`. |
+| `--lib-name <name>` | `purust_output` | Cargo package name for the root library crate (implies `--lib`). |
 | `--dev` | - | Fast development profile: Cargo debug build, monomorphization disabled. Mutually exclusive with `--release`. |
 | `--release` | *(default)* | Optimized release profile: Cargo `--release` (`opt-level = 3`, `lto = "thin"`, `debug = false`). Mutually exclusive with `--dev`. |
 | `--monomorphize` | off | Enable the PBO global monomorphization pass (disabled automatically under `--dev`). |
 | `--watch` | off | Foreground watch loop: rebuild incrementally whenever `.purs`, `.rs`, `Cargo.toml`, `Cargo.lock`, `spago.yaml`, or `spago.lock` changes. |
-| `--daemon` | off | Opt-in persistent build daemon: keeps Spago discovery, `mu` interfaces, PBO metadata, and workspace file snapshots warm in RAM (auto-starts on first use, falls back locally if unavailable). Mutually exclusive with `--no-daemon`. |
+| `--daemon` | off | Opt-in persistent build daemon: keeps Spago discovery, `mu` interfaces, PBO metadata, and workspace file snapshots warm in RAM (auto-starts on first use, falls back locally if unavailable). Mutually exclusive with `--no-daemon` and `--watch`. |
 | `--no-daemon` | off | Disable persistent daemon mode for this invocation (overrides `PURUST_DAEMON=1` and suppresses interactive daemon tips). Mutually exclusive with `--daemon`. |
 | `--socket <path>` | auto | Override the Unix socket path used by `--daemon` and `purust daemon <start\|stop\|status>`. |
 | `--force` | off | Bypass `<output>/.mu-cache` and recompile every module from source. |

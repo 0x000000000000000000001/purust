@@ -27,7 +27,7 @@ import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelBoxedSliceParams, colle
 import Purust.CodeGen.Expr.CpsDefuncEmit (tryEmitCpsDefunc)
 import Purust.CodeGen.Expr.CtorHelperExpand (analyzeInvariantIntArrayParam, expandLocalCtorHelpers)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapColdFallback, wrapInt32LoopBodies, wrapOutlineBranch)
-import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, exprSizeWithin, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType, tcoLoopHead)
+import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, buildCallBindingGroupAt, dedupArgs, exprSizeWithin, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType, tcoLoopHead, unboxRet)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, tryCurriedEffectWorker)
 import Purust.CodeGen.List.TrmcEmit (tryEmitTopTrmcSpine)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, wrapClosedLoopCellWithSelf)
@@ -550,7 +550,10 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
                   bodyExpectedTy = shapeFunctionType modNameStr mergedArities globalClassFields prefixBound bodyBaseTy body
                   remainingArgs = Array.mapWithIndex (\i ty -> Tuple ty ("__purust_arg_" <> show i)) remainingTypes
                   Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr remainingArgs bodyExpectedTy bodyCode 0
-              in Tuple (foldMap identity captures <> foldMap identity aliases <> boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode) false
+                  finalCall = case mbUnboxedRet of
+                    Just uk -> unboxRet renames valueEnums globalClassFields modNameStr uk (boxUnbox renames valueEnums globalClassFields modNameStr (boxedTyForUnboxed uk) actualRetTy callCode)
+                    Nothing -> boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
+              in Tuple (foldMap identity captures <> foldMap identity aliases <> finalCall) false
         ) (extractAbsParams prefixArity expr)
       else Nothing
     tryZeroPrefixLetRec _ =
@@ -632,7 +635,9 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
            let actualFnTy = inferTypeExpr modNameStr mergedArities globalClassFields Map.empty expr
                fnCodeForCell = boxUnbox renames valueEnums globalClassFields modNameStr fnTy actualFnTy fnCode
                Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy "__purust_caf_fn" 0
-               finalCall = boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
+               finalCall = case mbUnboxedRet of
+                 Just uk -> unboxRet renames valueEnums globalClassFields modNameStr uk (boxUnbox renames valueEnums globalClassFields modNameStr (boxedTyForUnboxed uk) actualRetTy callCode)
+                 Nothing -> boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
                canInvokeByRef = case unwrapType fnTy of
                  Func fArgs _ ->
                    let ar = Array.length fArgs
@@ -645,5 +650,8 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
                 in Tuple ("{\n    let __purust_caf_fn: " <> fnRustTy <> " = {\n" <> memoCell <> "\n    };\n    " <> finalCall <> "\n}") false
          else
            let Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy fnCode 0
-           in Tuple (boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode) false
+               finalCall = case mbUnboxedRet of
+                 Just uk -> unboxRet renames valueEnums globalClassFields modNameStr uk (boxUnbox renames valueEnums globalClassFields modNameStr (boxedTyForUnboxed uk) actualRetTy callCode)
+                 Nothing -> boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
+           in Tuple finalCall false
   in firstLazyOr [ trySelfRecPrefix, tryPartialEta, tryZeroPrefixLetRec, tryEqAlias ] emitGeneralEta

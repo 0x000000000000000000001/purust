@@ -27,7 +27,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr, refFieldClearStmt, refFieldTakeBoxExpr)
 import Purust.CodeGen.Ir.Analysis (matchUnboxedVarAccess)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, extractFinalRetType, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ReuseContext, UnboxedRetKind(..))
@@ -636,7 +636,9 @@ setupDeadRec renames valueEnums currentMod reuseContext bound shadowReuse dp bas
       detachCode = if Array.null dp.detachedList && Array.null dp.dropFields then "" else
         case dp.mbSrcClosed of
           Just rec | Array.all (\k -> Set.member k rec.fieldSet) dp.detachedList && Array.all (\k -> Set.member k rec.fieldSet) dp.dropFields ->
-            let fastDrops = map (\k -> "__rm." <> recordFieldIdent renames k <> " = std::option::Option::None;") dp.dropFields
+            let fastDrops = map (\k -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                  Just rk -> refFieldClearStmt rk ("__rm." <> recordFieldIdent renames k)
+                  Nothing -> "__rm." <> recordFieldIdent renames k <> " = std::option::Option::None;") dp.dropFields
                 slowDrops = map (\k -> dp.baseVar <> ".set_" <> fieldBase renames k <> "(purust_core::Value::Unit);") dp.dropFields
                 fastDropPrefix = if Array.null fastDrops then "" else String.joinWith " " fastDrops <> " "
                 slowDropPrefix = if Array.null slowDrops then "" else String.joinWith " " slowDrops <> " "
@@ -648,13 +650,17 @@ setupDeadRec renames valueEnums currentMod reuseContext bound shadowReuse dp bas
                        ks -> "let (" <> String.joinWith ", " (map (\k -> "mut " <> detachVarOf k) ks) <> ")"
                      fastExprs = map (\k -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
                        Just fk -> fieldKindBoxExpr fk ("__rm." <> recordFieldIdent renames k)
-                       Nothing -> "__rm." <> recordFieldIdent renames k <> ".take().unwrap()") dp.detachedList
+                       Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                         Just rk -> refFieldTakeBoxExpr rk ("__rm." <> recordFieldIdent renames k)
+                         Nothing -> "__rm." <> recordFieldIdent renames k <> ".take().unwrap()") dp.detachedList
                      fastBody = case fastExprs of
                        [ e0 ] -> e0
                        es -> "(" <> String.joinWith ", " es <> ")"
                      sharedExprs = map (\k -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
                        Just fk -> fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames k)
-                       Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()") dp.detachedList
+                       Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                         Just rk -> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames k)
+                         Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()") dp.detachedList
                      sharedBody = case sharedExprs of
                        [ e0 ] -> e0
                        es -> "(" <> String.joinWith ", " es <> ")"

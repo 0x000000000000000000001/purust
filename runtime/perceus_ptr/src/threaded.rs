@@ -155,105 +155,18 @@ impl<T> CellLock<T> {
     }
 }
 
-/// Zero-atomic interior-mutable cell dedicated to rank-2 `ST` state (`STArray`, `STRef`).
-/// PureScript's rank-2 `forall r. ST r a` confines `STArray` and `STRef` to the thread
-/// executing `ST.run`, so release builds perform zero atomic operations. Debug builds
-/// verify creator `ThreadId` and non-reentrant borrowing.
-pub struct STCell<T> {
-    value: UnsafeCell<T>,
-    #[cfg(debug_assertions)]
-    owner: ThreadId,
-    #[cfg(debug_assertions)]
-    borrowed: AtomicBool,
-}
+/// Interior-mutable cell dedicated to `ST` state (`STArray`, `STRef`).
+///
+/// In single-threaded mode (`local.rs`), `STCell<T>` uses a zero-overhead `UnsafeCell<T>`.
+/// In `--threaded` mode, PureScript's `Control.Monad.ST.Global.toEffect` allows an
+/// `STArray Global` or `STRef Global` to be created on one `Aff` worker thread and mutated
+/// from another (e.g. stream event callbacks), so `STCell<T>` aliases the lightweight
+/// lock-free-fast-path `CellLock<T>` for 100% sound `Send + Sync` thread safety.
+/// Pure rank-2 `ST.run` arrays are unboxed directly into stack `Vec<T>` / `&mut Vec<T>`
+/// by `LocalSTArrayOpt` and `STWorkerAnalysis`, bypassing `STCell` altogether.
+pub type STCell<T> = CellLock<T>;
 
-unsafe impl<T: Send> Send for STCell<T> {}
-unsafe impl<T: Send> Sync for STCell<T> {}
-
-pub struct STCellGuard<'a, T> {
-    cell: &'a STCell<T>,
-    #[cfg(loom)]
-    ptr: ManuallyDrop<loom::cell::MutPtr<T>>,
-}
-
-impl<T> Deref for STCellGuard<'_, T> {
-    type Target = T;
-    #[inline(always)]
-    fn deref(&self) -> &T {
-        #[cfg(not(loom))]
-        {
-            unsafe { &*self.cell.value.get() }
-        }
-        #[cfg(loom)]
-        {
-            unsafe { (&*self.ptr).deref() }
-        }
-    }
-}
-
-impl<T> DerefMut for STCellGuard<'_, T> {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut T {
-        #[cfg(not(loom))]
-        {
-            unsafe { &mut *self.cell.value.get() }
-        }
-        #[cfg(loom)]
-        {
-            unsafe { (&*self.ptr).deref() }
-        }
-    }
-}
-
-impl<T> Drop for STCellGuard<'_, T> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        #[cfg(loom)]
-        unsafe {
-            ManuallyDrop::drop(&mut self.ptr);
-        }
-        #[cfg(debug_assertions)]
-        self.cell.borrowed.store(false, Ordering::Release);
-    }
-}
-
-impl<T> STCell<T> {
-    #[inline(always)]
-    pub fn new(value: T) -> Self {
-        Self {
-            value: UnsafeCell::new(value),
-            #[cfg(debug_assertions)]
-            owner: thread::current().id(),
-            #[cfg(debug_assertions)]
-            borrowed: AtomicBool::new(false),
-        }
-    }
-
-    #[inline(always)]
-    pub fn lock(&self) -> STCellGuard<'_, T> {
-        #[cfg(debug_assertions)]
-        {
-            assert_eq!(
-                self.owner,
-                thread::current().id(),
-                "STCell: cross-thread access outside owning ST thread"
-            );
-            assert!(
-                !self.borrowed.swap(true, Ordering::Acquire),
-                "STCell: reentrant borrow"
-            );
-        }
-        #[cfg(not(loom))]
-        {
-            STCellGuard { cell: self }
-        }
-        #[cfg(loom)]
-        {
-            let ptr = ManuallyDrop::new(self.value.get_mut());
-            STCellGuard { cell: self, ptr }
-        }
-    }
-}
+pub type STCellGuard<'a, T> = CellLockGuard<'a, T>;
 
 enum ThreadedLazyState<F> {
     Pending(F),
@@ -366,7 +279,10 @@ impl<F, T> LazyCell<F, T> {
                         }
                     }
                     let mut guard = Restore(self, Some(callback));
-                    let value = eval(guard.1.as_ref().unwrap());
+                    let value = {
+                        let _pause = PauseArenaGuard::new();
+                        eval(guard.1.as_ref().unwrap())
+                    };
                     let memo = value.clone();
                     let cb = {
                         let mut st = self
@@ -487,17 +403,95 @@ struct PerceusBox<T> {
 /// Bit 30 marks an allocation that has been cloned at least once (potentially shared
 /// across threads). Fresh `PerceusPtr::new` allocations start with `count == 1`
 /// (bit 30 clear), proving single-owner exclusivity until first clone.
+///
+/// Layout of shared counts (`0x4000_0000 .. 0x7FFF_FFFF`):
+/// - Bit 30:      `SHARED_BIT`
+/// - Bits 25..29: 5-bit cross-thread handoff counter (`0..31`)
+/// - Bits 20..24: 5-bit owner thread stack-region tag (`0..31`, 16 MiB aligned)
+/// - Bits  0..19: live reference count (`1..1_048_575`)
 const SHARED_BIT: u32 = 0x4000_0000;
-/// Maximum non-sticky raw refcount before promoting to `STICKY_SENTINEL`.
-/// Keeping normal shared refcounts strictly below `0x8000_0000` preserves exact
-/// `raw & !SHARED_BIT` decoding and guarantees that jumping directly to
-/// `STICKY_SENTINEL` (`0xE000_0000`) leaves >536M margin above `STICKY_THRESHOLD`,
-/// so concurrent decrements can never pull a sticky count back below `STICKY_THRESHOLD`.
-const SHARED_SATURATE_THRESHOLD: u32 = 0x7FFF_0000;
-/// Counts at or above this threshold are permanently immortal (never decremented or freed).
-const STICKY_THRESHOLD: u32 = 0xC000_0000;
-/// Midpoint inside `[STICKY_THRESHOLD, u32::MAX]` giving >536M margin against racing inc/dec.
-const STICKY_SENTINEL: u32 = 0xE000_0000;
+/// Counts at or above this threshold (bit 31 set) are permanently immortal
+/// (never decremented or freed), allowing a single sign-bit branch (`tbnz #31`).
+const STICKY_THRESHOLD: u32 = 0x8000_0000;
+/// Midpoint inside `[STICKY_THRESHOLD, u32::MAX]` giving >1B margin against racing inc/dec.
+const STICKY_SENTINEL: u32 = 0xC000_0000;
+const REF_MASK: u32 = 0x000F_FFFF;
+const OVERFLOW_GUARD_BIT: u32 = 0x0008_0000;
+const TID_MASK: u32 = 0x01F0_0000;
+const HITS_SHIFT: u32 = 25;
+const HITS_MASK: u32 = 0x3E00_0000;
+const CROSS_STICKY_HITS: u32 = 1;
+
+#[cfg(not(loom))]
+static PROCESS_STICKY: AtomicBool = AtomicBool::new(false);
+
+#[inline(always)]
+fn stack_tid_bits() -> u32 {
+    #[cfg(any(miri, loom))]
+    {
+        #[cfg(not(loom))]
+        {
+            static NEXT_MIRI_TID: AtomicU32 = AtomicU32::new(1);
+            thread_local! {
+                static MIRI_TID: u32 = ((NEXT_MIRI_TID.fetch_add(1, Ordering::Relaxed) & 0x1F) << 20) & TID_MASK;
+            }
+            return MIRI_TID.try_with(|t| *t).unwrap_or(0);
+        }
+        #[cfg(loom)]
+        {
+            return 0;
+        }
+    }
+    #[cfg(all(not(miri), not(loom), target_arch = "aarch64", target_os = "macos"))]
+    {
+        // TPIDRRO_EL0 holds macOS's per-thread TSD base pointer: 1-cycle register
+        // read, invariant across arbitrary stack depth (never false-triggers cross-
+        // thread sticky promotion when a deep recursion crosses a 16 MiB boundary).
+        // Fibonacci-hash above the 16 KiB page offset so power-of-two thread strides
+        // cannot alias onto the same 5-bit tag.
+        let tp: usize;
+        unsafe {
+            core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
+        }
+        (((tp >> 14) as u32).wrapping_mul(0x9E37_79B1_u32) >> 7) & TID_MASK
+    }
+    #[cfg(all(not(miri), not(loom), target_arch = "aarch64", target_os = "linux"))]
+    {
+        // TPIDR_EL0 holds glibc/musl's per-thread TCB pointer (top of thread stack).
+        // Fibonacci-hash above the 4 KiB page offset so power-of-two stack sizes
+        // (such as 16 MiB) never collide modulo 32 * 4 KiB = 128 KiB.
+        let tp: usize;
+        unsafe {
+            core::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
+        }
+        (((tp >> 14) as u32).wrapping_mul(0x9E37_79B1_u32) >> 7) & TID_MASK
+    }
+    #[cfg(all(not(miri), not(loom), target_arch = "x86_64", target_os = "linux"))]
+    {
+        // fs:[0] holds the ELF TLS Thread Pointer (TCB self-pointer on glibc and musl):
+        // 1-cycle segment load, invariant across arbitrary stack depth.
+        // Fibonacci-hash above the 16 KiB offset so power-of-two stack strides
+        // never collide onto the same 5-bit tag.
+        let tp: usize;
+        unsafe {
+            core::arch::asm!("mov {}, qword ptr fs:[0]", out(reg) tp, options(readonly, nostack, preserves_flags));
+        }
+        (((tp >> 14) as u32).wrapping_mul(0x9E37_79B1_u32) >> 7) & TID_MASK
+    }
+    #[cfg(all(
+        not(miri),
+        not(loom),
+        not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))),
+        not(all(target_arch = "x86_64", target_os = "linux")),
+    ))]
+    {
+        static NEXT_FALLBACK_TID: AtomicU32 = AtomicU32::new(1);
+        thread_local! {
+            static FALLBACK_TID: u32 = ((NEXT_FALLBACK_TID.fetch_add(1, Ordering::Relaxed) & 0x1F) << 20) & TID_MASK;
+        }
+        FALLBACK_TID.try_with(|t| *t).unwrap_or(0)
+    }
+}
 
 // --- Reclaimable scoped phase arena (lock-free thread-local bump slabs) ---
 
@@ -510,7 +504,7 @@ const ARENA_MAX_ALLOC_SIZE: usize = 16 * 1024;
 #[cfg(not(loom))]
 const ARENA_DROP_CHUNK_CAP: usize = 2048;
 #[cfg(not(loom))]
-const ARENA_DEFAULT_MAX_MB: usize = 256;
+const ARENA_DEFAULT_MAX_MB: usize = 8;
 #[cfg(not(loom))]
 const ARENA_HARD_CEILING_MB: usize = 1024;
 
@@ -555,7 +549,27 @@ struct ArenaDropChunk {
 unsafe impl Send for ArenaDropChunk {}
 
 #[cfg(not(loom))]
+#[inline]
+fn arena_disabled() -> bool {
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var_os("PURUST_PHASE_ARENA")
+            .as_deref()
+            .and_then(|v| v.to_str())
+            == Some("0")
+    })
+}
+
+#[cfg(not(loom))]
 const ARENA_FREE_POOL_MAX_SLABS: usize = 256; // 64 MiB hot recycled slab pool for scoped/daemon phases
+#[cfg(not(loom))]
+const TASK_ARENA_RETAIN_SLABS: usize = 16; // 4 MiB hot L2/L3-warm slab retention per worker thread
+#[cfg(not(loom))]
+const TASK_ARENA_MAX_SLABS: usize = 256; // 64 MiB per-task safety cap
+#[cfg(not(loom))]
+const GLOBAL_EPOCH_SHIFT: u32 = 32;
+#[cfg(not(loom))]
+const TASK_COUNT_MASK: u64 = 0xFFFF_FFFF;
 
 #[cfg(not(loom))]
 struct ArenaRegistry {
@@ -581,10 +595,9 @@ impl ArenaRegistry {
 
 #[cfg(not(loom))]
 static NEXT_ARENA_EPOCH: AtomicU64 = AtomicU64::new(1);
-/// Encoded arena state:
-/// - `0`: inactive or cap reached (fast-path skips TLS and slow refill completely).
-/// - `epoch << 1`: active scoped arena with full payload drop tracking.
-/// - `(epoch << 1) | 1`: active process-lifetime arena (zero drop-chunk overhead; OS reclaims at exit).
+/// Encoded arena state (single 64-bit relaxed load in `PerceusPtr::new_arena`):
+/// - High 32 bits (`state >> 32`): global `PhaseArena` `(epoch << 1) | no_drop`, or `0` when inactive.
+/// - Low 32 bits (`state & TASK_COUNT_MASK`): count of threads currently inside `PhaseArena::task_scope()`.
 #[cfg(not(loom))]
 static ACTIVE_ARENA_STATE: AtomicU64 = AtomicU64::new(0);
 #[cfg(not(loom))]
@@ -603,6 +616,12 @@ struct TlsArena {
     drop_idx: usize,
     drop_cap: usize,
     drop_len: *const AtomicUsize,
+    task_depth: u32,
+    task_slabs: Vec<ArenaSlab>,
+    task_slab_idx: usize,
+    task_cur: *mut u8,
+    task_end: *mut u8,
+    task_drops: Vec<ArenaDropEntry>,
 }
 
 #[cfg(not(loom))]
@@ -618,8 +637,71 @@ impl TlsArena {
             drop_idx: 0,
             drop_cap: 0,
             drop_len: std::ptr::null(),
+            task_depth: 0,
+            task_slabs: Vec::new(),
+            task_slab_idx: 0,
+            task_cur: std::ptr::null_mut(),
+            task_end: std::ptr::null_mut(),
+            task_drops: Vec::new(),
         }
     }
+}
+
+#[cfg(not(loom))]
+impl Drop for TlsArena {
+    fn drop(&mut self) {
+        for slab in self.task_slabs.drain(..) {
+            unsafe {
+                dealloc(slab.ptr, slab.layout);
+            }
+        }
+    }
+}
+
+struct PauseArenaGuard;
+
+impl PauseArenaGuard {
+    #[inline(always)]
+    fn new() -> Self {
+        pause_phase_arena();
+        Self
+    }
+}
+
+impl Drop for PauseArenaGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        resume_phase_arena();
+    }
+}
+
+#[cfg(not(loom))]
+#[inline(always)]
+fn set_global_arena_state(global_bits: u64) {
+    let hi = global_bits << GLOBAL_EPOCH_SHIFT;
+    #[allow(deprecated)]
+    let _ = ACTIVE_ARENA_STATE.fetch_update(Ordering::Release, Ordering::Relaxed, |cur| {
+        Some((cur & TASK_COUNT_MASK) | hi)
+    });
+}
+
+#[cfg(not(loom))]
+#[inline(always)]
+fn clear_global_arena_state() {
+    ACTIVE_ARENA_STATE.fetch_and(TASK_COUNT_MASK, Ordering::Release);
+}
+
+#[cfg(not(loom))]
+#[inline(always)]
+fn clear_global_arena_state_if_epoch(expected_epoch: u64) {
+    #[allow(deprecated)]
+    let _ = ACTIVE_ARENA_STATE.fetch_update(Ordering::Release, Ordering::Relaxed, |cur| {
+        if ((cur >> GLOBAL_EPOCH_SHIFT) >> 1) == expected_epoch {
+            Some(cur & TASK_COUNT_MASK)
+        } else {
+            None
+        }
+    });
 }
 
 #[cfg(not(loom))]
@@ -680,17 +762,25 @@ pub struct PhaseArenaGuard {
     no_drop: bool,
 }
 
+/// Thread-local lock-free recycled slab arena guard for independent worker tasks.
+///
+/// While active on the current thread (and unpaused), `PerceusPtr::new_arena` bump-allocates
+/// from thread-private 256 KiB slabs with zero mutexes, zero global cap contention, and zero
+/// atomic RC RMWs. Dropping the guard runs all recorded payload destructors while slabs stay
+/// mapped, then rewinds the slab cursor in O(1) so subsequent tasks reuse hot L2/L3 slabs
+/// with zero OS page faults.
+#[cfg(not(loom))]
+pub struct TaskArenaGuard {
+    owns: bool,
+}
+
 #[cfg(not(loom))]
 pub struct PhaseArena;
 
 #[cfg(not(loom))]
 impl PhaseArena {
     fn enter_inner(no_drop: bool) -> PhaseArenaGuard {
-        if std::env::var_os("PURUST_PHASE_ARENA")
-            .as_deref()
-            .and_then(|v| v.to_str())
-            == Some("0")
-        {
+        if arena_disabled() {
             return PhaseArenaGuard {
                 epoch: 0,
                 owns: false,
@@ -709,7 +799,10 @@ impl PhaseArena {
         reg.epoch = epoch;
         ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
         let state = (epoch << 1) | u64::from(no_drop);
-        ACTIVE_ARENA_STATE.store(state, Ordering::Release);
+        set_global_arena_state(state);
+        if no_drop {
+            PROCESS_STICKY.store(true, Ordering::Relaxed);
+        }
         PhaseArenaGuard {
             epoch,
             owns: true,
@@ -730,12 +823,58 @@ impl PhaseArena {
         Self::enter_inner(true)
     }
 
+    /// Enter a thread-local lock-free recycled slab arena for a bounded task whose
+    /// result contains no escaping `PerceusPtr` arena pointers. Re-entrant calls on
+    /// the same thread are an O(1) no-op guard with zero global atomic writes.
+    #[inline]
+    pub fn task_scope() -> TaskArenaGuard {
+        if arena_disabled() {
+            return TaskArenaGuard { owns: false };
+        }
+        let owns = TLS_ARENA
+            .try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                if tls.task_depth > 0 || tls.paused > 0 {
+                    false
+                } else {
+                    tls.task_depth = 1;
+                    tls.task_slab_idx = 0;
+                    if let Some(first) = tls.task_slabs.first() {
+                        tls.task_cur = first.ptr;
+                        tls.task_end = unsafe { first.ptr.add(ARENA_SLAB_SIZE) };
+                    } else {
+                        tls.task_cur = std::ptr::null_mut();
+                        tls.task_end = std::ptr::null_mut();
+                    }
+                    true
+                }
+            })
+            .unwrap_or(false);
+        if owns {
+            ACTIVE_ARENA_STATE.fetch_add(1, Ordering::Relaxed);
+        }
+        TaskArenaGuard { owns }
+    }
+
+    /// Enter a thread-local recycled task arena only when a process-lifetime `no_drop`
+    /// arena is not currently active (e.g., daemon mode, standalone calls, or once the
+    /// global 256 MiB process-arena cap has been reached).
+    #[inline]
+    pub fn task_scope_if_reclaimable() -> TaskArenaGuard {
+        let global_state = ACTIVE_ARENA_STATE.load(Ordering::Relaxed) >> GLOBAL_EPOCH_SHIFT;
+        if global_state != 0 && (global_state & 1) != 0 {
+            return TaskArenaGuard { owns: false };
+        }
+        Self::task_scope()
+    }
+
     /// Deactivate an active process-lifetime arena (used by long-lived daemon mode
     /// right after CLI dispatch) so subsequent allocations use reclaimable `PerceusPtr`
     /// or scoped `PhaseArena::enter()` without pinning memory across requests.
     /// Any slabs already allocated during startup remain safely pinned for process lifetime.
     pub fn exit_process() {
-        let state = ACTIVE_ARENA_STATE.load(Ordering::Acquire);
+        PROCESS_STICKY.store(false, Ordering::Relaxed);
+        let state = ACTIVE_ARENA_STATE.load(Ordering::Acquire) >> GLOBAL_EPOCH_SHIFT;
         if state == 0 || (state & 1) == 0 {
             return;
         }
@@ -744,11 +883,71 @@ impl PhaseArena {
         if reg.epoch != epoch {
             return;
         }
-        ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+        clear_global_arena_state();
         reg.epoch = 0;
         let startup_slabs = std::mem::take(&mut reg.slabs);
         reg.pinned_slabs.extend(startup_slabs);
         ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(loom))]
+impl Drop for TaskArenaGuard {
+    fn drop(&mut self) {
+        if !self.owns {
+            return;
+        }
+        ACTIVE_ARENA_STATE.fetch_sub(1, Ordering::Release);
+        let mut drops = TLS_ARENA
+            .try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                tls.task_depth = 0;
+                if tls.task_drops.is_empty() {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut tls.task_drops)
+                }
+            })
+            .unwrap_or_default();
+        if !drops.is_empty() {
+            // Run payload destructors in reverse order while every task slab remains mapped
+            // and without holding a TLS borrow across arbitrary Drop impls.
+            let _pause = PauseArenaGuard::new();
+            for entry in drops.iter().rev() {
+                unsafe { (entry.drop_fn)(entry.ptr) };
+            }
+            drops.clear();
+            if drops.capacity() > 65536 {
+                drops.shrink_to(16384);
+            }
+        }
+        let excess_slabs: Vec<ArenaSlab> = TLS_ARENA
+            .try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                if drops.capacity() > tls.task_drops.capacity() {
+                    tls.task_drops = drops;
+                }
+                tls.task_slab_idx = 0;
+                let excess = if tls.task_slabs.len() > TASK_ARENA_RETAIN_SLABS {
+                    tls.task_slabs.split_off(TASK_ARENA_RETAIN_SLABS)
+                } else {
+                    Vec::new()
+                };
+                if let Some(first) = tls.task_slabs.first() {
+                    tls.task_cur = first.ptr;
+                    tls.task_end = unsafe { first.ptr.add(ARENA_SLAB_SIZE) };
+                } else {
+                    tls.task_cur = std::ptr::null_mut();
+                    tls.task_end = std::ptr::null_mut();
+                }
+                excess
+            })
+            .unwrap_or_default();
+        for slab in excess_slabs {
+            unsafe {
+                dealloc(slab.ptr, slab.layout);
+            }
+        }
     }
 }
 
@@ -760,9 +959,10 @@ impl Drop for PhaseArenaGuard {
         }
         let epoch = self.epoch;
         if self.no_drop {
+            PROCESS_STICKY.store(false, Ordering::Relaxed);
             let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
             if reg.epoch == epoch {
-                ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+                clear_global_arena_state();
                 reg.epoch = 0;
                 let slabs = std::mem::take(&mut reg.slabs);
                 reg.pinned_slabs.extend(slabs);
@@ -775,7 +975,7 @@ impl Drop for PhaseArenaGuard {
             if reg.epoch != epoch {
                 return;
             }
-            ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+            clear_global_arena_state();
             reg.epoch = 0;
             fence(Ordering::Acquire);
             (
@@ -891,13 +1091,13 @@ unsafe fn drop_arena_payload<T>(ptr: *mut u8) {
 fn arena_refill_slab(active: u64) -> Option<(*mut u8, *mut u8)> {
     let max_bytes = arena_max_total_bytes();
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     let prev = ARENA_TOTAL_BYTES.fetch_add(ARENA_SLAB_SIZE, Ordering::Relaxed);
     if prev >= max_bytes {
         ARENA_TOTAL_BYTES.fetch_sub(ARENA_SLAB_SIZE, Ordering::Relaxed);
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     {
@@ -937,13 +1137,13 @@ fn arena_refill_drop_chunk(active: u64) -> Option<(*mut ArenaDropEntry, usize, *
     let bytes = layout.size();
     let max_bytes = arena_max_total_bytes();
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     let prev = ARENA_TOTAL_BYTES.fetch_add(bytes, Ordering::Relaxed);
     if prev >= max_bytes {
         ARENA_TOTAL_BYTES.fetch_sub(bytes, Ordering::Relaxed);
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     let ptr = unsafe { alloc(layout) as *mut ArenaDropEntry };
@@ -1049,6 +1249,78 @@ fn arena_alloc_slow(active: u64, size: usize, align: usize, needs_drop: bool) ->
 /// Threaded `PerceusPtr<T>` uses a `#[repr(C)]` leading `AtomicU32` refcount header.
 pub const INLINE_PERCEUS_U32: bool = true;
 
+/// Header values at or above this threshold are permanently immortal.
+pub const STICKY_HEADER_THRESHOLD: u32 = STICKY_THRESHOLD;
+
+/// Load the raw `u32` refcount header of a `PerceusPtr` payload pointer (Relaxed).
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn load_header_raw_u32(ptr: *mut u8) -> u32 {
+    unsafe { (*(ptr as *const AtomicU32)).load(Ordering::Relaxed) }
+}
+
+#[inline(always)]
+pub unsafe fn inc_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) {
+    unsafe {
+        let count = &*(ptr as *const AtomicU32);
+        let my_tid = stack_tid_bits();
+        if cur >= SHARED_BIT {
+            let prev = count.fetch_add(1, Ordering::Relaxed);
+            if (((prev ^ my_tid) & TID_MASK) | (prev & OVERFLOW_GUARD_BIT)) != 0 {
+                try_cross_thread_sticky(count, my_tid);
+            }
+            return;
+        }
+        if count
+            .compare_exchange(1, SHARED_BIT | my_tid | 2, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            inc_first_clone_slow(count);
+        }
+    }
+}
+
+/// Out-of-line increment for a non-immortal (`cur < STICKY_HEADER_THRESHOLD`) raw `PerceusPtr`.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(never)]
+pub unsafe fn inc_non_immortal_raw_u32(ptr: *mut u8, cur: u32) {
+    unsafe { inc_non_immortal_raw_u32_inline(ptr, cur) }
+}
+
+#[inline(always)]
+pub unsafe fn dec_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) -> bool {
+    unsafe {
+        if cur == 1 {
+            return false;
+        }
+        if (cur & REF_MASK) == 1 {
+            fence(Ordering::Acquire);
+            return false;
+        }
+        let count = &*(ptr as *const AtomicU32);
+        let prev = count.fetch_sub(1, Ordering::Release);
+        if prev < STICKY_THRESHOLD && (prev & REF_MASK) == 1 {
+            fence(Ordering::Acquire);
+            return false;
+        }
+        true
+    }
+}
+
+/// Out-of-line decrement for a non-immortal (`cur < STICKY_HEADER_THRESHOLD`) raw `PerceusPtr`.
+/// Returns `true` if another owner remains (or it became immortal), `false` if caller must free.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(never)]
+pub unsafe fn dec_non_immortal_raw_u32(ptr: *mut u8, cur: u32) -> bool {
+    unsafe { dec_non_immortal_raw_u32_inline(ptr, cur) }
+}
+
 /// Mark a raw `PerceusPtr` header pointer as immortal (never decremented or freed).
 /// Returns `true` if this call transitioned the allocation from mutable to immortal,
 /// or `false` if it was already immortal.
@@ -1066,6 +1338,50 @@ pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
     }
 }
 
+#[cold]
+#[inline(never)]
+unsafe fn inc_first_clone_slow(count: &AtomicU32) {
+    if count.load(Ordering::Relaxed) < STICKY_THRESHOLD {
+        let prev = count.fetch_add(1, Ordering::Relaxed);
+        if prev < STICKY_THRESHOLD && (prev & OVERFLOW_GUARD_BIT) != 0 {
+            count.swap(STICKY_SENTINEL, Ordering::AcqRel);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) {
+    let cur = count.load(Ordering::Relaxed);
+    if cur < STICKY_THRESHOLD && (cur & OVERFLOW_GUARD_BIT) != 0 {
+        count.swap(STICKY_SENTINEL, Ordering::AcqRel);
+        return;
+    }
+    #[cfg(loom)]
+    {
+        let _ = my_tid_bits;
+        return;
+    }
+    #[cfg(not(loom))]
+    {
+        if !PROCESS_STICKY.load(Ordering::Relaxed) {
+            return;
+        }
+        #[allow(deprecated)]
+        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |c| {
+            if c >= STICKY_THRESHOLD || (c & TID_MASK) == my_tid_bits {
+                return None;
+            }
+            let hits = (c & HITS_MASK) >> HITS_SHIFT;
+            if hits >= CROSS_STICKY_HITS {
+                Some(STICKY_SENTINEL)
+            } else {
+                Some((c & !(HITS_MASK | TID_MASK)) | ((hits + 1) << HITS_SHIFT) | my_tid_bits)
+            }
+        });
+    }
+}
+
 /// Increment the atomic refcount of a raw `PerceusPtr` header pointer directly.
 ///
 /// Immortal allocations (`count >= STICKY_THRESHOLD`) perform only a relaxed read,
@@ -1078,43 +1394,11 @@ pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
 #[inline(always)]
 pub unsafe fn inc_raw_u32(ptr: *mut u8) {
     unsafe {
-        let count = &*(ptr as *const AtomicU32);
-        let cur = count.load(Ordering::Relaxed);
+        let cur = (*(ptr as *const AtomicU32)).load(Ordering::Relaxed);
         if cur >= STICKY_THRESHOLD {
             return;
         }
-        if cur >= SHARED_BIT {
-            if cur >= SHARED_SATURATE_THRESHOLD {
-                count.swap(STICKY_SENTINEL, Ordering::AcqRel);
-                return;
-            }
-            let prev = count.fetch_add(1, Ordering::Relaxed);
-            if prev >= SHARED_SATURATE_THRESHOLD && prev < STICKY_THRESHOLD {
-                count.swap(STICKY_SENTINEL, Ordering::AcqRel);
-            }
-            return;
-        }
-        // First clone of a never-shared allocation (`cur == 1`): atomically set
-        // `SHARED_BIT` and bump count to 2. Because `PerceusPtr` is `Sync`, two
-        // threads may race through `&PerceusPtr`; if CAS fails, `SHARED_BIT` (or
-        // `STICKY_SENTINEL`) is already set and cannot revert.
-        if let Err(cur2) = count.compare_exchange(
-            1,
-            SHARED_BIT | 2,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            if cur2 < STICKY_THRESHOLD {
-                if cur2 >= SHARED_SATURATE_THRESHOLD {
-                    count.swap(STICKY_SENTINEL, Ordering::AcqRel);
-                } else {
-                    let prev = count.fetch_add(1, Ordering::Relaxed);
-                    if prev >= SHARED_SATURATE_THRESHOLD && prev < STICKY_THRESHOLD {
-                        count.swap(STICKY_SENTINEL, Ordering::AcqRel);
-                    }
-                }
-            }
-        }
+        inc_non_immortal_raw_u32(ptr, cur);
     }
 }
 
@@ -1128,22 +1412,20 @@ pub unsafe fn inc_raw_u32(ptr: *mut u8) {
 #[inline(always)]
 pub unsafe fn dec_shared_raw_u32(ptr: *mut u8) -> bool {
     unsafe {
-        let count = &*(ptr as *const AtomicU32);
-        let cur = count.load(Ordering::Relaxed);
+        let cur = (*(ptr as *const AtomicU32)).load(Ordering::Relaxed);
+        if cur >= STICKY_THRESHOLD {
+            return true;
+        }
         if cur == 1 {
             // Never cloned: zero atomic RMW, zero Acquire fence.
             return false;
         }
-        if cur >= STICKY_THRESHOLD {
-            return true;
-        }
-        if cur == (SHARED_BIT | 1) {
-            // Last reference to a previously shared allocation: synchronize with
-            // prior Release decrements from other threads without an RMW.
+        if (cur & REF_MASK) == 1 {
             fence(Ordering::Acquire);
             return false;
         }
-        if count.fetch_sub(1, Ordering::Release) == (SHARED_BIT | 1) {
+        let prev = (*(ptr as *const AtomicU32)).fetch_sub(1, Ordering::Release);
+        if prev < STICKY_THRESHOLD && (prev & REF_MASK) == 1 {
             fence(Ordering::Acquire);
             return false;
         }
@@ -1157,11 +1439,92 @@ unsafe fn is_unique_atomic(count: &AtomicU32) -> bool {
     if cur == 1 {
         return true;
     }
-    if cur == (SHARED_BIT | 1) {
+    if cur < STICKY_THRESHOLD && (cur & REF_MASK) == 1 {
         fence(Ordering::Acquire);
         return true;
     }
     false
+}
+
+/// Check if a raw `PerceusPtr` header pointer is uniquely owned (Acquire-ordered).
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn is_unique_raw_u32(ptr: *mut u8) -> bool {
+    unsafe { is_unique_atomic(&*(ptr as *const AtomicU32)) }
+}
+
+#[cfg(not(loom))]
+enum TaskAllocRes {
+    Hit(*mut u8),
+    Inactive,
+    FallbackHeap,
+}
+
+#[cfg(not(loom))]
+#[inline]
+unsafe fn task_arena_alloc_box(
+    size: usize,
+    align: usize,
+    data_offset: usize,
+    drop_fn: Option<unsafe fn(*mut u8)>,
+) -> TaskAllocRes {
+    TLS_ARENA
+        .try_with(|cell| {
+            let tls = unsafe { &mut *cell.get() };
+            if tls.paused > 0 {
+                return TaskAllocRes::FallbackHeap;
+            }
+            if tls.task_depth == 0 {
+                return TaskAllocRes::Inactive;
+            }
+            let (raw, next_cur) = match unsafe { bump_align_ptr(tls.task_cur, tls.task_end, align, size) } {
+                Some(hit) => hit,
+                None => {
+                    // Advance to next already-retained hot slab if available, else allocate one.
+                    if !tls.task_cur.is_null() {
+                        tls.task_slab_idx += 1;
+                    }
+                    if tls.task_slab_idx >= TASK_ARENA_MAX_SLABS {
+                        return TaskAllocRes::FallbackHeap;
+                    }
+                    if tls.task_slab_idx < tls.task_slabs.len() {
+                        let ptr = tls.task_slabs[tls.task_slab_idx].ptr;
+                        tls.task_cur = ptr;
+                        tls.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                    } else {
+                        let Ok(layout) = Layout::from_size_align(ARENA_SLAB_SIZE, ARENA_SLAB_ALIGN) else {
+                            return TaskAllocRes::FallbackHeap;
+                        };
+                        let ptr = unsafe { alloc(layout) };
+                        if ptr.is_null() {
+                            return TaskAllocRes::FallbackHeap;
+                        }
+                        tls.task_slabs.push(ArenaSlab { ptr, layout });
+                        tls.task_slab_idx = tls.task_slabs.len() - 1;
+                        tls.task_cur = ptr;
+                        tls.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                    }
+                    match unsafe { bump_align_ptr(tls.task_cur, tls.task_end, align, size) } {
+                        Some(hit) => hit,
+                        None => return TaskAllocRes::FallbackHeap,
+                    }
+                }
+            };
+            tls.task_cur = next_cur;
+            unsafe {
+                std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(STICKY_SENTINEL));
+                if let Some(dfn) = drop_fn {
+                    tls.task_drops.push(ArenaDropEntry {
+                        ptr: raw.add(data_offset),
+                        drop_fn: dfn,
+                    });
+                }
+            }
+            TaskAllocRes::Hit(raw)
+        })
+        .unwrap_or(TaskAllocRes::Inactive)
 }
 
 /// Shared immutable data with copy-on-write updates in concurrent programs.
@@ -1174,52 +1537,72 @@ unsafe fn arena_alloc_box(
     data_offset: usize,
     drop_fn: Option<unsafe fn(*mut u8)>,
 ) -> *mut u8 {
-    let active = state >> 1;
-    let no_drop = (state & 1) != 0;
-    if active != 0 && align <= ARENA_SLAB_ALIGN && size <= ARENA_MAX_ALLOC_SIZE {
-        let needs_drop = !no_drop && drop_fn.is_some();
-        let fast = TLS_ARENA.try_with(|cell| {
-            let tls = unsafe { &mut *cell.get() };
-            if tls.paused > 0 {
-                return Err(());
-            }
-            if tls.epoch == active && (!needs_drop || tls.drop_idx < tls.drop_cap) {
-                if let Some((aligned_ptr, next_cur)) =
-                    unsafe { bump_align_ptr(tls.cur, tls.end, align, size) }
-                {
-                    tls.cur = next_cur;
-                    let drop_slot = if needs_drop {
-                        let idx = tls.drop_idx;
-                        tls.drop_idx = idx + 1;
-                        Some((tls.drop_ptr, idx, tls.drop_len))
-                    } else {
-                        None
-                    };
-                    return Ok(Some((aligned_ptr, drop_slot)));
+    if align <= ARENA_SLAB_ALIGN && size <= ARENA_MAX_ALLOC_SIZE {
+        if (state & TASK_COUNT_MASK) != 0 {
+            match unsafe { task_arena_alloc_box(size, align, data_offset, drop_fn) } {
+                TaskAllocRes::Hit(raw) => return raw,
+                TaskAllocRes::FallbackHeap => {
+                    let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
+                    let raw = unsafe { alloc(layout) };
+                    if raw.is_null() {
+                        std::alloc::handle_alloc_error(layout);
+                    }
+                    unsafe {
+                        std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(1));
+                    }
+                    return raw;
                 }
+                TaskAllocRes::Inactive => {}
             }
-            Ok(None)
-        });
-        let alloc_res = match fast {
-            Ok(Ok(Some(hit))) => Some(hit),
-            Ok(Ok(None)) => arena_alloc_slow(active, size, align, needs_drop),
-            _ => None,
-        };
-        if let Some((raw, drop_slot)) = alloc_res {
-            unsafe {
-                std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(STICKY_SENTINEL));
-                if let (Some((dp, idx, dlen)), Some(dfn)) = (drop_slot, drop_fn) {
-                    std::ptr::write(
-                        dp.add(idx),
-                        ArenaDropEntry {
-                            ptr: raw.add(data_offset),
-                            drop_fn: dfn,
-                        },
-                    );
-                    (*dlen).store(idx + 1, Ordering::Release);
+        }
+        let global_state = state >> GLOBAL_EPOCH_SHIFT;
+        let active = global_state >> 1;
+        let no_drop = (global_state & 1) != 0;
+        if active != 0 {
+            let needs_drop = !no_drop && drop_fn.is_some();
+            let fast = TLS_ARENA.try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                if tls.paused > 0 {
+                    return Err(());
                 }
+                if tls.epoch == active && (!needs_drop || tls.drop_idx < tls.drop_cap) {
+                    if let Some((raw, next_cur)) =
+                        unsafe { bump_align_ptr(tls.cur, tls.end, align, size) }
+                    {
+                        tls.cur = next_cur;
+                        let drop_slot = if needs_drop {
+                            let idx = tls.drop_idx;
+                            tls.drop_idx = idx + 1;
+                            Some((tls.drop_ptr, idx, tls.drop_len))
+                        } else {
+                            None
+                        };
+                        return Ok(Some((raw, drop_slot)));
+                    }
+                }
+                Ok(None)
+            });
+            let alloc_res = match fast {
+                Ok(Ok(Some(hit))) => Some(hit),
+                Ok(Ok(None)) => arena_alloc_slow(active, size, align, needs_drop),
+                _ => None,
+            };
+            if let Some((raw, drop_slot)) = alloc_res {
+                unsafe {
+                    std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(STICKY_SENTINEL));
+                    if let (Some((dp, idx, dlen)), Some(dfn)) = (drop_slot, drop_fn) {
+                        std::ptr::write(
+                            dp.add(idx),
+                            ArenaDropEntry {
+                                ptr: raw.add(data_offset),
+                                drop_fn: dfn,
+                            },
+                        );
+                        (*dlen).store(idx + 1, Ordering::Release);
+                    }
+                }
+                return raw;
             }
-            return raw;
         }
     }
     let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
@@ -1233,6 +1616,7 @@ unsafe fn arena_alloc_box(
     raw
 }
 
+#[repr(transparent)]
 pub struct PerceusPtr<T> {
     ptr: NonNull<PerceusBox<T>>,
 }
@@ -1297,7 +1681,9 @@ impl<T> PerceusPtr<T> {
         if state == 0 {
             return Self::new(data);
         }
-        let drop_fn: Option<unsafe fn(*mut u8)> = if (state & 1) == 0 && std::mem::needs_drop::<T>() {
+        let need_drop_fn = std::mem::needs_drop::<T>()
+            && ((state & TASK_COUNT_MASK) != 0 || ((state >> GLOBAL_EPOCH_SHIFT) & 1) == 0);
+        let drop_fn: Option<unsafe fn(*mut u8)> = if need_drop_fn {
             Some(drop_arena_payload::<T>)
         } else {
             None
@@ -1344,7 +1730,7 @@ impl<T> PerceusPtr<T> {
 
     #[inline(always)]
     pub fn as_identity_ptr(&self) -> usize {
-        self.ptr.as_ptr() as usize
+        self.ptr.as_ptr().addr()
     }
 
     #[inline(always)]
@@ -1407,6 +1793,12 @@ impl<T> PerceusPtr<T> {
         unsafe { drop_perceus_slow(raw as *mut PerceusBox<T>); }
     }
 
+    /// Byte offset of `data: T` inside `PerceusBox<T>`.
+    #[inline(always)]
+    pub const fn data_offset() -> u16 {
+        std::mem::offset_of!(PerceusBox<T>, data) as u16
+    }
+
     #[inline(always)]
     pub unsafe fn ref_from_raw<'a>(raw: *mut u8) -> &'a T {
         unsafe { &(*(raw as *const PerceusBox<T>)).data }
@@ -1460,7 +1852,7 @@ impl<T> PerceusPtr<T> {
     #[inline(always)]
     pub fn count(&self) -> u32 {
         let raw = unsafe { (*self.ptr.as_ptr()).count.load(Ordering::Relaxed) };
-        if raw >= STICKY_THRESHOLD { raw } else { raw & !SHARED_BIT }
+        if raw >= STICKY_THRESHOLD { raw } else { raw & REF_MASK }
     }
 
     #[inline(always)]
@@ -1517,6 +1909,13 @@ impl<T: Clone> PerceusPtr<T> {
             unsafe { Self::make_mut_raw_slow(slot); }
         }
         unsafe { &mut (*(*slot as *mut PerceusBox<T>)).data }
+    }
+
+    /// Ensure the raw pointer slot is uniquely owned (cloning if shared), discarding the reference.
+    #[cold]
+    #[inline(never)]
+    pub unsafe fn ensure_unique_raw(slot: &mut *mut u8) {
+        let _ = unsafe { Self::make_mut_raw(slot) };
     }
 }
 
@@ -1676,6 +2075,7 @@ mod tests {
 
     #[test]
     fn test_send_sync_cross_thread() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
         let drop_count = Arc::new(AtomicUsize::new(0));
         let ptr = PerceusPtr::new((123_i64, DropTracker(drop_count.clone())));
         let mut handles = Vec::new();
@@ -1776,15 +2176,16 @@ mod tests {
 
     #[test]
     fn test_immortal_and_concurrent_drop_unique_raw() {
+        #[derive(Copy, Clone)]
         struct SendRaw(*mut u8);
         unsafe impl Send for SendRaw {}
 
-        let threads = if cfg!(miri) { 3 } else { 8 };
-        let iters = if cfg!(miri) { 12 } else { 2000 };
         let immortal_drops = Arc::new(AtomicUsize::new(0));
         let immortal = PerceusPtr::new_immortal((42_i64, DropTracker(immortal_drops.clone())));
         let immortal_raw = immortal.as_raw_u8();
         assert_eq!(immortal.count(), PerceusPtr::<(i64, DropTracker)>::STICKY_COUNT);
+        let iters = if cfg!(miri) { 12_usize } else { 2000_usize };
+        let threads = if cfg!(miri) { 3_usize } else { 8_usize };
         let mut handles = Vec::new();
         for _ in 0..threads {
             let p = immortal.clone();
@@ -1802,28 +2203,25 @@ mod tests {
         assert_eq!(immortal.count(), PerceusPtr::<(i64, DropTracker)>::STICKY_COUNT);
         drop(immortal);
         assert_eq!(immortal_drops.load(Ordering::SeqCst), 0);
-        unsafe {
-            PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(immortal_raw);
-        }
+        unsafe { PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(immortal_raw) };
         assert_eq!(immortal_drops.load(Ordering::SeqCst), 1);
 
         // Concurrent raw clone / dec_shared_raw_u32 / drop_unique_raw race test.
         let drops = Arc::new(AtomicUsize::new(0));
         let rounds = if cfg!(miri) { 12_usize } else { 2000_usize };
-        let workers = if cfg!(miri) { 3 } else { 4 };
+        let workers = if cfg!(miri) { 3_usize } else { 4_usize };
         for i in 0..rounds {
             let raw = PerceusPtr::new((i as i64, DropTracker(drops.clone()))).into_raw();
+            let raw_send = SendRaw(raw);
             let mut hs = Vec::new();
             for _ in 0..workers {
                 unsafe { inc_raw_u32(raw); }
-                let send_raw = SendRaw(raw);
                 hs.push(thread::spawn(move || {
-                    let send_raw = send_raw;
-                    let p = send_raw.0;
+                    let p = raw_send;
                     unsafe {
-                        assert_eq!(PerceusPtr::<(i64, DropTracker)>::ref_from_raw(p).0, i as i64);
-                        if !dec_shared_raw_u32(p) {
-                            PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(p);
+                        assert_eq!(PerceusPtr::<(i64, DropTracker)>::ref_from_raw(p.0).0, i as i64);
+                        if !dec_shared_raw_u32(p.0) {
+                            PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(p.0);
                         }
                     }
                 }));
@@ -1887,19 +2285,18 @@ mod tests {
         assert!(!p.is_unique());
         drop(p);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
-        unsafe {
-            PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(raw);
-        }
+        unsafe { PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(raw) };
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn test_concurrent_clone_from_shared_ref_at_count_one() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
         // PerceusPtr is Sync: multiple threads can borrow &PerceusPtr when count == 1
         // and call clone() concurrently. Refcount must never lose an increment.
-        let rounds = if cfg!(miri) { 4 } else { 200 };
-        let threads = if cfg!(miri) { 3 } else { 8 };
-        let iters = if cfg!(miri) { 10 } else { 500 };
+        let rounds = if cfg!(miri) { 4_usize } else { 200_usize };
+        let threads = if cfg!(miri) { 3_usize } else { 8_usize };
+        let iters = if cfg!(miri) { 10_usize } else { 500_usize };
         for _ in 0..rounds {
             let dropped = Arc::new(AtomicUsize::new(0));
             let p = PerceusPtr::new((77_i64, DropTracker(dropped.clone())));
@@ -1925,8 +2322,9 @@ mod tests {
 
     #[test]
     fn test_shared_bit_unique_after_concurrent_release_and_reuse() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
         let rounds = if cfg!(miri) { 10_usize } else { 500_usize };
-        let threads = if cfg!(miri) { 3 } else { 4 };
+        let threads = if cfg!(miri) { 3_usize } else { 4_usize };
         for round in 0..rounds {
             let dropped = Arc::new(AtomicUsize::new(0));
             let mut p = PerceusPtr::new((vec![round as i64], DropTracker(dropped.clone())));
@@ -2123,10 +2521,97 @@ mod tests {
     }
 
     #[test]
+    fn test_auto_sticky_process_mode_and_exit() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let local_drops = Arc::new(AtomicUsize::new(0));
+        let shared_drops = Arc::new(AtomicUsize::new(0));
+        let post_drops = Arc::new(AtomicUsize::new(0));
+        {
+            let _proc = PhaseArena::enter_process();
+            // 1. Single-thread heavy cloning must NOT auto-promote and must drop 100% cleanly.
+            {
+                let local_only = PerceusPtr::new((String::from("single-thread"), DropTracker(local_drops.clone())));
+                let mut clones = Vec::new();
+                for _ in 0..24 {
+                    clones.push(local_only.clone());
+                }
+                assert!(!local_only.is_immortal(), "single-thread clones must remain reclaimable");
+                drop(clones);
+                drop(local_only);
+            }
+            assert_eq!(local_drops.load(Ordering::SeqCst), 1);
+
+            // 2. Repeated cross-thread sharing across distinct worker stacks promotes to sticky.
+            let hot = PerceusPtr::new((String::from("cross-thread-hot"), DropTracker(shared_drops.clone())));
+            let hot_raw = hot.as_raw_u8();
+            let _first_clone = hot.clone();
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let hot_iters = if cfg!(miri) { 40_usize } else { 1000_usize };
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let p = hot.clone();
+                let b = barrier.clone();
+                handles.push(
+                    thread::Builder::new()
+                        .stack_size(16 * 1024 * 1024)
+                        .spawn(move || {
+                            b.wait();
+                            for _ in 0..hot_iters {
+                                let c = p.clone();
+                                std::hint::black_box(&*c);
+                                drop(c);
+                            }
+                            drop(p);
+                        })
+                        .unwrap(),
+                );
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            assert!(hot.is_immortal(), "multi-thread contended node should auto-promote in process mode");
+            drop(_first_clone);
+            drop(hot);
+            assert_eq!(shared_drops.load(Ordering::SeqCst), 0);
+            unsafe { PerceusPtr::<(String, DropTracker)>::drop_unique_raw(hot_raw) };
+            assert_eq!(shared_drops.load(Ordering::SeqCst), 1);
+            PhaseArena::exit_process();
+        }
+        // 3. After exit_process(), cross-thread sharing must NOT promote and must drop cleanly.
+        {
+            let normal = PerceusPtr::new((String::from("reclaimable"), DropTracker(post_drops.clone())));
+            let post_iters = if cfg!(miri) { 25_usize } else { 200_usize };
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let p = normal.clone();
+                handles.push(
+                    thread::Builder::new()
+                        .stack_size(16 * 1024 * 1024)
+                        .spawn(move || {
+                            for _ in 0..post_iters {
+                                let c = p.clone();
+                                std::hint::black_box(&*c);
+                                drop(c);
+                            }
+                            drop(p);
+                        })
+                        .unwrap(),
+                );
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            assert!(!normal.is_immortal(), "auto-sticky must be disabled after exit_process()");
+            drop(normal);
+        }
+        assert_eq!(post_drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn test_cell_lock_multithreaded_contention() {
-        let threads = if cfg!(miri) { 3_usize } else { 8_usize };
-        let iters = if cfg!(miri) { 25_usize } else { 2000_usize };
         let cell = Arc::new(CellLock::new(Vec::<usize>::new()));
+        let threads = if cfg!(miri) { 4_usize } else { 8_usize };
+        let iters = if cfg!(miri) { 40_usize } else { 2000_usize };
         let mut hs = Vec::new();
         for tid in 0..threads {
             let c = cell.clone();
@@ -2148,15 +2633,17 @@ mod tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let p = PerceusPtr::new(DropTracker(dropped.clone()));
         let raw = p.as_raw_u8();
+        let my_tid = stack_tid_bits();
         unsafe {
-            // Set count just below SHARED_SATURATE_THRESHOLD and verify promotion to STICKY_SENTINEL.
-            p.set_raw_count(SHARED_SATURATE_THRESHOLD - 1);
+            // Set count just below OVERFLOW_GUARD_BIT and verify promotion to STICKY_SENTINEL.
+            let near = SHARED_BIT | my_tid | (OVERFLOW_GUARD_BIT - 1);
+            p.set_raw_count(near);
             assert!(!p.is_immortal());
             let c1 = p.clone();
-            assert_eq!(p.raw_count(), SHARED_SATURATE_THRESHOLD);
+            assert_eq!(p.raw_count(), SHARED_BIT | my_tid | OVERFLOW_GUARD_BIT);
             assert!(!p.is_immortal());
 
-            // Next clone reaches SHARED_SATURATE_THRESHOLD and promotes to STICKY_SENTINEL.
+            // Next clone observes OVERFLOW_GUARD_BIT and promotes to STICKY_SENTINEL.
             let c2 = p.clone();
             assert_eq!(p.raw_count(), STICKY_SENTINEL);
             assert!(p.is_immortal());
@@ -2577,21 +3064,130 @@ mod tests {
         assert_eq!(*cell.lock(), vec![1, 2, 3, 4]);
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn test_st_cell_debug_reentrant_and_cross_thread_panics() {
-        let cell = Arc::new(STCell::new(10_i64));
-        {
-            let _g1 = cell.lock();
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _g2 = cell.lock();
+    fn test_st_cell_cross_thread_st_global_safety() {
+        // ST Global (`Control.Monad.ST.Global.toEffect`) can legally create an STArray/STRef
+        // on one Aff worker thread and mutate it on another. Verify lock safety across threads.
+        let cell = Arc::new(STCell::new(Vec::<i64>::new()));
+        let iters = if cfg!(miri) { 40_i64 } else { 2000_i64 };
+        let mut handles = Vec::new();
+        for t in 0..4_i64 {
+            let c = cell.clone();
+            handles.push(thread::spawn(move || {
+                for i in 0..iters {
+                    c.lock().push(t * 10000 + i);
+                }
             }));
-            assert!(res.is_err());
         }
-        let cell_c = cell.clone();
-        let h = thread::spawn(move || {
-            let _g = cell_c.lock();
-        });
-        assert!(h.join().is_err());
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(cell.lock().len(), (4 * iters) as usize);
+    }
+
+    #[test]
+    fn test_task_scope_parallel_recycle_lazy_and_unwind() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let lazy_drops = Arc::new(AtomicUsize::new(0));
+        let lazy = Arc::new(LazyCell::new({
+            let ld = lazy_drops.clone();
+            move || PerceusPtr::new_arena((String::from("from-lazy"), DropTracker(ld.clone())))
+        }));
+
+        // Run 8 worker threads x 20 tasks each in parallel, verifying:
+        // 1. Slabs recycle in O(1) (identical base address across consecutive tasks)
+        // 2. 100% of arena payloads drop cleanly at each task boundary
+        // 3. Re-entrant task_scope() is a safe no-op
+        // 4. LazyCell::force inside task_scope() pauses the arena so memoized values survive
+        // 5. Panic unwind still runs all drops and resets task_depth cleanly
+        let threads = if cfg!(miri) { 4_usize } else { 8_usize };
+        let rounds = if cfg!(miri) { 4_usize } else { 20_usize };
+        let nodes_per_round = if cfg!(miri) { 8_usize } else { 32_usize };
+        let mut handles = Vec::new();
+        for tid in 0..threads {
+            let d = drops.clone();
+            let lz = lazy.clone();
+            handles.push(thread::spawn(move || {
+                let mut first_base = 0usize;
+                for round in 0..rounds {
+                    let _task = PhaseArena::task_scope();
+                    let _nested = PhaseArena::task_scope();
+                    let p0 = PerceusPtr::new_arena((format!("t{tid}-r{round}"), DropTracker(d.clone())));
+                    assert!(p0.is_immortal());
+                    let addr = p0.as_raw_u8().addr();
+                    if round == 0 {
+                        first_base = addr;
+                    } else {
+                        assert_eq!(addr, first_base, "task_scope must recycle slab 0 in O(1)");
+                    }
+                    for i in 0..nodes_per_round {
+                        let _n = PerceusPtr::new_arena((vec![i; 4], DropTracker(d.clone())));
+                    }
+                    let lv = lz.force(|f| f());
+                    assert!(!lv.is_immortal(), "LazyCell::force must pause task_scope");
+                    assert_eq!(lv.0, "from-lazy");
+                }
+                let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _task = PhaseArena::task_scope();
+                    let _p = PerceusPtr::new_arena((String::from("unwind"), DropTracker(d.clone())));
+                    panic!("expected task unwind");
+                }));
+                assert!(unwind_res.is_err());
+                // After unwind, task_scope must still work cleanly on the same thread.
+                {
+                    let _task = PhaseArena::task_scope();
+                    let p = PerceusPtr::new_arena((String::from("after-unwind"), DropTracker(d.clone())));
+                    assert!(p.is_immortal());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), threads * (rounds * (nodes_per_round + 1) + 2));
+        // LazyCell memoized value survived all task scopes and drops cleanly once lazy drops.
+        assert_eq!(lazy_drops.load(Ordering::SeqCst), 0);
+        let check = lazy.force(|f| f());
+        assert_eq!(check.0, "from-lazy");
+        drop(check);
+        drop(lazy);
+        assert_eq!(lazy_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(ACTIVE_ARENA_STATE.load(Ordering::SeqCst) & TASK_COUNT_MASK, 0);
+    }
+
+    #[test]
+    fn stack_tid_bits_invariant_across_recursion_and_threads() {
+        #[inline(never)]
+        fn check_deep(depth: usize, expected: u32, p: &PerceusPtr<u64>) {
+            let mut buf = [0u8; 8192];
+            std::hint::black_box(&mut buf);
+            assert_eq!(stack_tid_bits(), expected, "stack_tid_bits drifted at depth {depth}");
+            let c = p.clone();
+            assert!(!c.is_immortal(), "single-thread clone promoted to sticky at depth {depth}");
+            drop(c);
+            if depth > 0 {
+                check_deep(depth - 1, expected, p);
+            }
+        }
+
+        let threads = if cfg!(miri) { 2 } else { 16 };
+        let depth = if cfg!(miri) { 2 } else { 40 };
+        let mut handles = Vec::new();
+        for _ in 0..threads {
+            handles.push(thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
+                let expected = stack_tid_bits();
+                let p = PerceusPtr::new(42u64);
+                let _keep = p.clone(); // transition to SHARED_BIT with owner TID
+                check_deep(depth, expected, &p);
+                assert!(!p.is_immortal(), "single-thread ptr must stay non-immortal");
+                expected
+            }).unwrap());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for h in handles {
+            seen.insert(h.join().unwrap());
+        }
+        assert!(seen.len() >= 2, "distinct worker threads must produce distinct stack_tid_bits tags");
     }
 }
