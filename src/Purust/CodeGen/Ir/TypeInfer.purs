@@ -135,7 +135,7 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
     let baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
         isUnknownReprRefinement t = case unwrapType t of
           Record (Row _ Nothing) -> true
-          Array el | Record (Row _ Nothing) <- unwrapType el -> true
+          Array _ -> true
           ADT nm fqn _ ->
             nm == "STRef" || nm == "Ref"
               || nm == "Control.Monad.ST.Internal.STRef"

@@ -43,8 +43,69 @@ exprOnlyBorrowsScalarFields valueEnums modNameStr aritiesMap target = go
     Lit _ -> Array.all go (exprChildren e)
     _ -> not (Set.member target (freeVariables e))
 
+directCtorFieldBorrow
+  :: BorrowArgEnv
+  -> String
+  -> Int
+  -> Qualified Ident
+  -> ProperName
+  -> Ident
+  -> Int
+  -> NeutralExpr
+  -> Maybe String
+directCtorFieldBorrow { valueEnums, modNameStr, reuseContext, aritiesMap, bound, alive, argsArray, argsFree } expectedRepr i (Qualified mbMod _) (ProperName bTy) (Ident bCn) fIdx base = do
+  bNm <- localVarName base
+  let bMod = case mbMod of
+        Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+        Nothing -> modNameStr
+      bCtor = sanitizeIdent bCn
+      bEnum = if bMod == modNameStr then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
+  guard (not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map"))
+  guard (not (isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm))
+  guard (not (Set.member bNm reuseContext.borrowedStrVars))
+  guard (not (Set.member bNm reuseContext.stackStrVars))
+  guard (not (Set.member bNm reuseContext.borrowedRefValVars))
+  guard (not (Map.member bNm reuseContext.unboxedVars))
+  guard (not (Map.member bNm reuseContext.unboxedRecStateVars))
+  guard (not (Map.member bNm reuseContext.directRecPtrVars))
+  guard (not (Map.member bNm reuseContext.scalarizedRecExitVars))
+  guard (not (Map.member bNm reuseContext.deferredDirectEffVars))
+  guard (not (Map.member bNm reuseContext.hoParamVars))
+  guard (not (Map.member bNm reuseContext.snocVecParams))
+  guard (not (Map.member bNm reuseContext.snocStrParams))
+  guard (not (Map.member bNm reuseContext.worklistTupleParams))
+  guard (not (Map.member bNm reuseContext.linearLoopMaps))
+  guard (not (Map.member bNm reuseContext.stackListParams))
+  guard (not (Map.member bNm reuseContext.borrowedTupleVars))
+  guard (not (Map.member bNm reuseContext.downcastAdtVars))
+  cTy <- Map.lookup (bMod <> "_" <> bCtor) aritiesMap
+  declFieldTy <- Array.index (extractAllArgTypes cTy) fIdx
+  guard (codegenExprTypeWithValueEnums valueEnums modNameStr false declFieldTy == expectedRepr)
+  let laterArgsSafe =
+        Set.member bNm alive
+          || Set.member bNm reuseContext.borrowedAdtVars
+          || Set.member bNm reuseContext.borrowedRcAdtVars
+          || Array.all (\j ->
+               if j <= i then true
+               else case Array.index argsFree j, Array.index argsArray j of
+                 Just fs, Just aE -> not (Set.member bNm fs) || exprOnlyBorrowsScalarFields valueEnums modNameStr aritiesMap bNm aE
+                 _, _ -> true
+             ) (Array.range 0 (Array.length argsArray - 1))
+  guard laterArgsSafe
+  bRef <-
+    if Set.member bNm reuseContext.borrowedAdtVars then Just bNm
+    else if Set.member bNm reuseContext.borrowedRcAdtVars then Just ("(" <> bNm <> ").as_ref()")
+    else do
+      bVarTy <- Map.lookup bNm bound
+      let bRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false bVarTy
+      if bRepr == "std::rc::Rc<" <> bEnum <> ">" then Just ("(" <> bNm <> ").as_ref()")
+      else if bRepr == "crate::UnknownType" || bRepr == "purust_core::Value" then Just ("(" <> bNm <> ").unwrap_class::<" <> bEnum <> ">()")
+      else Nothing
+  let matchPats = String.joinWith ", " (map (\k -> if k == fIdx then "ref __bf0" else "_") (Array.range 0 fIdx)) <> ", .."
+  pure ("{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf0, _ => unreachable!() } }")
+
 directPborrowArg :: BorrowArgEnv -> String -> Int -> NeutralExpr -> Maybe String
-directPborrowArg env@{ renames, valueEnums, modNameStr, reuseContext, aritiesMap, bound, alive, argsArray, argsFree } fullName i argExpr = do
+directPborrowArg env@{ renames, valueEnums, modNameStr, reuseContext, aritiesMap, bound, alive, argsFree } fullName i argExpr = do
   calleeFnTy <- Map.lookup fullName aritiesMap
   expectedArgTy <- Array.index (extractAllArgTypes calleeFnTy) i
   let expectedRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false expectedArgTy
@@ -136,56 +197,8 @@ directPborrowArg env@{ renames, valueEnums, modNameStr, reuseContext, aritiesMap
               Just ("(match &" <> mbNm <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
             _ -> Nothing) ->
           pure (borrowExpectedValRef mbRef)
-      NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx)) -> do
-        bNm <- localVarName base
-        let bMod = case mbMod of
-              Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-              Nothing -> modNameStr
-            bCtor = sanitizeIdent bCn
-            bEnum = if bMod == modNameStr then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
-        guard (not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map"))
-        guard (not (isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm))
-        guard (not (Set.member bNm reuseContext.borrowedStrVars))
-        guard (not (Set.member bNm reuseContext.stackStrVars))
-        guard (not (Set.member bNm reuseContext.borrowedRefValVars))
-        guard (not (Map.member bNm reuseContext.unboxedVars))
-        guard (not (Map.member bNm reuseContext.unboxedRecStateVars))
-        guard (not (Map.member bNm reuseContext.directRecPtrVars))
-        guard (not (Map.member bNm reuseContext.scalarizedRecExitVars))
-        guard (not (Map.member bNm reuseContext.deferredDirectEffVars))
-        guard (not (Map.member bNm reuseContext.hoParamVars))
-        guard (not (Map.member bNm reuseContext.snocVecParams))
-        guard (not (Map.member bNm reuseContext.snocStrParams))
-        guard (not (Map.member bNm reuseContext.worklistTupleParams))
-        guard (not (Map.member bNm reuseContext.linearLoopMaps))
-        guard (not (Map.member bNm reuseContext.stackListParams))
-        guard (not (Map.member bNm reuseContext.borrowedTupleVars))
-        guard (not (Map.member bNm reuseContext.downcastAdtVars))
-        cTy <- Map.lookup (bMod <> "_" <> bCtor) aritiesMap
-        declFieldTy <- Array.index (extractAllArgTypes cTy) fIdx
-        guard (codegenExprTypeWithValueEnums valueEnums modNameStr false declFieldTy == expectedRepr)
-        let laterArgsSafe =
-              Set.member bNm alive
-                || Set.member bNm reuseContext.borrowedAdtVars
-                || Set.member bNm reuseContext.borrowedRcAdtVars
-                || Array.all (\j ->
-                     if j <= i then true
-                     else case Array.index argsFree j, Array.index argsArray j of
-                       Just fs, Just aE -> not (Set.member bNm fs) || exprOnlyBorrowsScalarFields valueEnums modNameStr aritiesMap bNm aE
-                       _, _ -> true
-                   ) (Array.range 0 (Array.length argsArray - 1))
-        guard laterArgsSafe
-        bRef <-
-          if Set.member bNm reuseContext.borrowedAdtVars then Just bNm
-          else if Set.member bNm reuseContext.borrowedRcAdtVars then Just ("(" <> bNm <> ").as_ref()")
-          else do
-            bVarTy <- Map.lookup bNm bound
-            let bRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false bVarTy
-            if bRepr == "std::rc::Rc<" <> bEnum <> ">" then Just ("(" <> bNm <> ").as_ref()")
-            else if bRepr == "crate::UnknownType" || bRepr == "purust_core::Value" then Just ("(" <> bNm <> ").unwrap_class::<" <> bEnum <> ">()")
-            else Nothing
-        let matchPats = String.joinWith ", " (map (\k -> if k == fIdx then "ref __bf0" else "_") (Array.range 0 fIdx)) <> ", .."
-        pure ("{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf0, _ => unreachable!() } }")
+      NeutralExpr (Accessor base (GetCtorField qCtor _ bTy bCn _ fIdx)) ->
+        directCtorFieldBorrow env expectedRepr i qCtor bTy bCn fIdx base
       _ -> Nothing
 
 directVborrowArg :: BorrowArgEnv -> String -> Int -> NeutralExpr -> Maybe String
@@ -227,22 +240,26 @@ directVborrowArg env@{ renames, valueEnums, modNameStr, reuseContext, aritiesMap
           guard (not (Map.member v reuseContext.downcastAdtVars))
           pure ("&" <> v)
       Nothing -> case stripCodegenWrappers argExpr of
-        NeutralExpr (Accessor rec (GetProp field))
-          | Just rNm <- localVarName rec
-          , Just dr <- Map.lookup rNm reuseContext.directRecPtrVars
-          , Set.member field dr.fieldSet
-          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field)
-          , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
-            Just (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()")
+        NeutralExpr (Accessor rec (GetProp field)) ->
+          case localVarName rec >>= \rNm -> Map.lookup rNm reuseContext.directRecPtrVars of
+            Just dr
+              | Set.member field dr.fieldSet
+              , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field)
+              , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
+                Just (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()")
+            _ -> map (\fv -> "(" <> fv <> ").as_ref()") (borrowClosedRecFieldVal env argAlive rec field)
         NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod _) _ (ProperName "Maybe") (Ident "Just") _ 0))
           | (mbMod == Just (ModuleName "Data.Maybe") || (isNothing mbMod && modNameStr == "Data_Maybe"))
           , Just mbNm <- localVarName mbBase
-          , safeToBorrowLocalRoot env argAlive mbNm ->
-            case Map.lookup mbNm reuseContext.unboxedVars of
+          , safeToBorrowLocalRoot env argAlive mbNm
+          , Just mbRef <- (case Map.lookup mbNm reuseContext.unboxedVars of
               Just UnboxedMaybeRef -> Just ("(match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() })")
               Just (UnboxedMaybe fTy) | codegenExprTypeWithValueEnums valueEnums modNameStr false fTy == "crate::UnknownType" ->
                 Just ("(match &" <> mbNm <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
-              _ -> Nothing
+              _ -> Nothing) ->
+            Just mbRef
+        NeutralExpr (Accessor base (GetCtorField qCtor _ bTy bCn _ fIdx)) ->
+          directCtorFieldBorrow env expectedRepr i qCtor bTy bCn fIdx base
         _ -> Nothing
   else if isFuncExpected then
     case localVarName argExpr of
