@@ -342,6 +342,10 @@ inlineLocalCtorHelperLet currentMod helpers targetName targetMbId targetLvl val 
           Lit (LitArray xs) -> xs
           Lit (LitRecord ps) -> map (\(Prop _ v) -> v) ps
           _ -> [])
+    renameParam (Tuple m l) =
+      let nm = identOf m l
+      in if nm == "_" then { nm, fresh: "_", p: Tuple m l }
+         else let fresh = alphaPrefix <> nm in { nm, fresh, p: Tuple (Just (Ident fresh)) (Level (-961)) }
     alphaRename env e@(NeutralExpr syn) = case syn of
       Local mbId lvl ->
         let nm = identOf mbId lvl
@@ -367,17 +371,24 @@ inlineLocalCtorHelperLet currentMod helpers targetName targetMbId targetLvl val 
             b' = alphaRename (Map.insert nm { fresh, mbTy: Nothing } env) b
         in NeutralExpr (EffectBind (Just (Ident fresh)) (Level (-961)) v' b')
       Abs ps b ->
-        let env' = Array.foldl (\acc (Tuple m l) -> Map.delete (identOf m l) acc) env (NonEmptyArray.toArray ps)
-        in NeutralExpr (Abs ps (alphaRename env' b))
+        let rps = map renameParam ps
+            env' = Array.foldl (\acc r -> if r.nm == "_" then acc else Map.insert r.nm { fresh: r.fresh, mbTy: Nothing } acc) env (NonEmptyArray.toArray rps)
+        in NeutralExpr (Abs (map _.p rps) (alphaRename env' b))
       UncurriedAbs ps b ->
-        let env' = Array.foldl (\acc (Tuple m l) -> Map.delete (identOf m l) acc) env ps
-        in NeutralExpr (UncurriedAbs ps (alphaRename env' b))
+        let rps = map renameParam ps
+            env' = Array.foldl (\acc r -> if r.nm == "_" then acc else Map.insert r.nm { fresh: r.fresh, mbTy: Nothing } acc) env rps
+        in NeutralExpr (UncurriedAbs (map _.p rps) (alphaRename env' b))
       UncurriedEffectAbs ps b ->
-        let env' = Array.foldl (\acc (Tuple m l) -> Map.delete (identOf m l) acc) env ps
-        in NeutralExpr (UncurriedEffectAbs ps (alphaRename env' b))
+        let rps = map renameParam ps
+            env' = Array.foldl (\acc r -> if r.nm == "_" then acc else Map.insert r.nm { fresh: r.fresh, mbTy: Nothing } acc) env rps
+        in NeutralExpr (UncurriedEffectAbs (map _.p rps) (alphaRename env' b))
       LetRec l bs b ->
-        let env' = Array.foldl (\acc (Tuple (Ident n) _) -> Map.delete (sanitizeIdent n) acc) env (NonEmptyArray.toArray bs)
-        in NeutralExpr (LetRec l (map (\(Tuple n v) -> Tuple n (alphaRename env' v)) bs) (alphaRename env' b))
+        let rbs = map (\(Tuple (Ident n) v) ->
+              let nm = sanitizeIdent n
+                  fresh = alphaPrefix <> nm
+              in { nm, fresh, id: Ident fresh, v }) bs
+            env' = Array.foldl (\acc r -> Map.insert r.nm { fresh: r.fresh, mbTy: Nothing } acc) env (NonEmptyArray.toArray rbs)
+        in NeutralExpr (LetRec l (map (\r -> Tuple r.id (alphaRename env' r.v)) rbs) (alphaRename env' b))
       _ -> NeutralExpr (map (alphaRename env) syn)
   in if not isTagBranchOnTarget then Nothing
      else case collectAppSpine val of
