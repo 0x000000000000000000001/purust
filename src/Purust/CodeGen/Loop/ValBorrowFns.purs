@@ -629,9 +629,8 @@ computeSyncedLocalValBorrowFns
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map.Map String (Set.Set Int)
 computeSyncedLocalValBorrowFns valueEnums modNameStr aritiesMap knownBorrowsSeed exportedIdents localExcluded exportBlocked backendMod namedGroups =
-  let exportedNames = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
-      exportedMap = computeModuleExportedValBorrowFnsWithExports valueEnums aritiesMap exportBlocked exportedIdents backendMod
-      rawLocal = computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap knownBorrowsSeed exportedNames localExcluded namedGroups
-      nonExportedLocal = Map.filterWithKey (\k _ -> not (Set.member k exportedNames)) rawLocal
+  let exportedMap = computeModuleExportedValBorrowFnsWithExports valueEnums aritiesMap exportBlocked exportedIdents backendMod
+      rawLocal = computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap knownBorrowsSeed Set.empty localExcluded namedGroups
+      privateLocal = Map.filterWithKey (\k _ -> not (Map.member k exportedMap)) rawLocal
       safeExported = Map.filterWithKey (\k _ -> not (Set.member k localExcluded)) exportedMap
-  in Map.union safeExported nonExportedLocal
+  in Map.union safeExported privateLocal
