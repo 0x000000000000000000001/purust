@@ -279,11 +279,26 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
         else
           emitExpr renames valueEnums currentMod allZeroArity r newMbLoop aritiesMap globalClassFields newBound bodyAlive inEffectBlock body
   in case localVarName val of
-    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && usedInBody && (onlyBorrowedRefPropUsesInEff bodyExecInline name body || onlyBorrowedRefValUseInEff currentMod bodyReuse newMbLoop bodyExecInline name body) ->
-      let aliasReuse = propagateSliceAlias reuseContext srcNm name (bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars })
-      in Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitBody aliasReuse alive <> "\n}")
+    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && usedInBody ->
+      let valTy = fromMaybe (inferTypeExpr currentMod aritiesMap globalClassFields bound val) (Map.lookup name newBound)
+          valRepr = codegenExprTypeWithValueEnums valueEnums currentMod false valTy
+      in if (valRepr == "crate::UnknownType" || valRepr == "purust_core::Value")
+            && (onlyBorrowedRefPropUsesInEff bodyExecInline name body || onlyBorrowedRefValUseInEff currentMod bodyReuse newMbLoop bodyExecInline name body) then
+           let aliasReuse = propagateSliceAlias reuseContext srcNm name (bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars })
+           in Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitBody aliasReuse alive <> "\n}")
+         else if isBorrowableAdtRepr valRepr && onlyBorrowedAdtUse currentMod bodyReuse bodyExecInline valRepr name body then
+           let innerAdt = SCU.dropRight 1 (SCU.drop 12 valRepr)
+               baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }
+           in Just ("{\n    let " <> name <> ": &" <> innerAdt <> " = (" <> srcNm <> ").unwrap_class::<" <> innerAdt <> ">();\n    " <> emitBody baReuse alive <> "\n}")
+         else Nothing
     Just srcNm | Set.member srcNm reuseContext.borrowedAdtVars && usedInBody ->
-      Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitBody (bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }) alive <> "\n}")
+      let srcTy = fromMaybe Any (Map.lookup srcNm bound)
+          valTy = fromMaybe (inferTypeExpr currentMod aritiesMap globalClassFields bound val) (Map.lookup name newBound)
+          srcRepr = codegenExprTypeWithValueEnums valueEnums currentMod false srcTy
+          valRepr = codegenExprTypeWithValueEnums valueEnums currentMod false valTy
+      in if srcRepr == valRepr && isBorrowableAdtRepr valRepr then
+           Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitBody (bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }) alive <> "\n}")
+         else Nothing
     _ ->
       let borrowedAdtBaseRef base bEnum = case stripCodegenWrappers base of
             NeutralExpr (Local _ _) ->

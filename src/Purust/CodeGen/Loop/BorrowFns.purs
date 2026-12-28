@@ -2,6 +2,7 @@
 module Purust.CodeGen.Loop.BorrowFns
   ( computeStrBorrowFns
   , computeModuleStrBorrowFns
+  , computeModuleStrBorrowFnsWithExports
   , computeLocalAndExportedStrBorrowFns
   , computeAdtBorrowFns
   , module Purust.CodeGen.Loop.ValBorrowFns
@@ -140,11 +141,20 @@ computeModuleStrBorrowFns
   -> BackendModule
   -> Map.Map String (Set.Set Int)
 computeModuleStrBorrowFns aritiesMap globalClassFields externalStrBorrowFns (Module coreFnMod) backendMod =
+  computeModuleStrBorrowFnsWithExports aritiesMap globalClassFields externalStrBorrowFns (Set.fromFoldable coreFnMod.exports) backendMod
+
+computeModuleStrBorrowFnsWithExports
+  :: Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String (Set.Set Int)
+  -> Set.Set Ident
+  -> BackendModule
+  -> Map.Map String (Set.Set Int)
+computeModuleStrBorrowFnsWithExports aritiesMap globalClassFields externalStrBorrowFns exportedIdents backendMod =
   let modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
   in if modNameStr == "Data_Map_Internal" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" then Map.empty
      else
-       let exportedIdents = Set.fromFoldable coreFnMod.exports
-           nonRecExportedNames = Set.fromFoldable $ Array.concatMap (\g ->
+       let nonRecExportedNames = Set.fromFoldable $ Array.concatMap (\g ->
              if g.recursive then []
              else Array.mapMaybe (\(Tuple ident@(Ident n) _) ->
                if Set.member ident exportedIdents then Just (modNameStr <> "_" <> sanitizeIdent n) else Nothing

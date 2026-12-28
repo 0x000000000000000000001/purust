@@ -1,6 +1,9 @@
 -- | Cross-module `StringInto` export discovery and speculative `Maybe String` `__opt_into` companions.
 module Purust.Opt.StringIntoOpt
   ( computeModuleExportedStringInto
+  , computeModuleExportedStringIntoWithExports
+  , computeSyncedLocalStringIntoFns
+  , emitStringIntoWrapper
   , computeOptStringIntoFns
   , emitOptStringIntoCompanion
   , tryEmitSpeculativeOptPush
@@ -22,13 +25,14 @@ import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Module
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
-import Purust.CodeGen.Ir.Core (exprSizeWithin, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr)
+import Purust.CodeGen.Loop.BorrowFns (computeModuleStrBorrowFnsWithExports)
 import Purust.CodeGen.Loop.EffBorrow (inferPureValBorrowParams)
 import Purust.CodeGen.ReuseContextOps (shadowReuseVars)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, OptStringIntoSpec, ReuseContext, StringIntoSpec, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
-import Purust.Opt.StringInto (emitExprIntoStringBuilder, hasStringBuildExpr, isSimpleCrossStringIntoRepr)
+import Purust.Opt.StringInto (computeStringIntoFns, emitExprIntoStringBuilder, hasStringBuildExpr, isSimpleCrossStringIntoRepr)
 
 -- | Exported cross-module `__into` companions whose signatures are crate-independent.
 computeModuleExportedStringInto
@@ -40,9 +44,19 @@ computeModuleExportedStringInto
   -> BackendModule
   -> Map.Map String StringIntoSpec
 computeModuleExportedStringInto valueEnums globalArities modBor modRcPbor (Module coreFnMod) backendMod =
+  computeModuleExportedStringIntoWithExports valueEnums globalArities (Set.union (Map.keys modBor) (Map.keys modRcPbor)) (Set.fromFoldable coreFnMod.exports) backendMod
+
+computeModuleExportedStringIntoWithExports
+  :: ValueEnums
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Set.Set Ident
+  -> BackendModule
+  -> Map.Map String StringIntoSpec
+computeModuleExportedStringIntoWithExports valueEnums globalArities blockedBorNames exportedIdents backendMod =
   let modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
-      exportedNames = Set.fromFoldable (map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) coreFnMod.exports)
-  in if modNameStr == "Data_Map_Internal" || modNameStr == "Data_Map" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" then Map.empty
+      exportedNames = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
+  in if modNameStr == "Data_Map_Internal" || modNameStr == "Data_Map" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" || modNameStr == "Data_String_CodePoints" then Map.empty
      else Map.fromFoldable $ Array.concatMap (\g ->
        Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
          let identName = modNameStr <> "_" <> sanitizeIdent rawNm
@@ -56,18 +70,65 @@ computeModuleExportedStringInto valueEnums globalArities modBor modRcPbor (Modul
                || not (Set.member identName exportedNames)
                || Array.null argTypes
                || unwrapType retType /= String
-               || Map.member identName modBor
-               || Map.member identName modRcPbor
+               || Set.member identName blockedBorNames
                || isEffectNode innerExpr
                || not (Array.all (\ty -> isSimpleCrossStringIntoRepr (codegenExprTypeWithValueEnums valueEnums modNameStr true ty)) argTypes)
             then Nothing
             else case extractAbsParams (Array.length argTypes) innerExpr of
               Just (Tuple params body) | not (isEffectNode body) && hasStringBuildExpr modNameStr body ->
-                let valBorrow = inferPureValBorrowParams valueEnums modNameStr identName params argTypes body
+                let valBorrow = inferPureValBorrowParams valueEnums modNameStr identName (dedupArgs params) argTypes body
                 in Just (Tuple identName { arity: Array.length argTypes, fnPath: "Purs_" <> modNameStr <> "::" <> identName <> "__into", isPublic: true, adtBorrow: Nothing, strBorrow: Nothing, valBorrow, asciiIdxs: [] })
               _ -> Nothing
        ) g.bindings
      ) backendMod.bindings
+
+-- | Sync local `stringIntoFns` with `computeModuleExportedStringInto` so every
+-- | cross-module advertised `pub fn <name>__into` is emitted with identical ABI.
+computeSyncedLocalStringIntoFns
+  :: ValueEnums
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String (Set.Set Int)
+  -> Set.Set String
+  -> BackendModule
+  -> ValueEnums
+  -> String
+  -> Map.Map String ExprType
+  -> Map.Map String (Set.Set Int)
+  -> Map.Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  -> Map.Map String (Array Int)
+  -> Set.Set Ident
+  -> Set.Set String
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map.Map String StringIntoSpec
+computeSyncedLocalStringIntoFns inputValueEnums inputArities globalClassFields externalStrBorrowFns exportedPborrowFns inputMod valueEnums modNameStr aritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns exportedIdents blockedNames namedGroups =
+  let exportedStrBor = computeModuleStrBorrowFnsWithExports inputArities globalClassFields externalStrBorrowFns exportedIdents inputMod
+      exportedRaw = computeModuleExportedStringIntoWithExports inputValueEnums inputArities (Set.union (Map.keys exportedStrBor) exportedPborrowFns) exportedIdents inputMod
+      exportedLocal = Map.fromFoldable (map (\(Tuple identName s) -> Tuple identName (s { fnPath = identName <> "__into" })) (Map.toUnfoldable exportedRaw :: Array (Tuple String StringIntoSpec)))
+      rawLocal = computeStringIntoFns valueEnums modNameStr aritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns exportedIdents blockedNames namedGroups
+      privateLocal = map (\s -> s { isPublic = false }) rawLocal
+  in Map.union exportedLocal privateLocal
+
+-- | Fallback public `__into` wrapper when an intra-module rewrite leaves no
+-- | direct lambda body for an exported cross-module `StringIntoSpec`.
+emitStringIntoWrapper
+  :: ValueEnums
+  -> String
+  -> String
+  -> StringIntoSpec
+  -> Array (Tuple String ExprType)
+  -> String
+emitStringIntoWrapper valueEnums modNameStr identName spec paramPairs =
+  let paramDecls = Array.mapWithIndex (\i (Tuple pName ty) ->
+        let p = sanitizeIdent pName
+            tyStr = if Set.member i spec.valBorrow then "&crate::UnknownType" else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+        in p <> ": " <> tyStr
+      ) paramPairs
+      callArgs = Array.mapWithIndex (\i (Tuple pName _) ->
+        let p = sanitizeIdent pName
+        in if Set.member i spec.valBorrow then "(*" <> p <> ").clone()" else p
+      ) paramPairs
+  in "#[inline]\npub fn " <> identName <> "__into(" <> String.joinWith ", " (Array.snoc paramDecls "__purust_out: &mut String") <> ") {\n    __purust_out.push_str(" <> identName <> "(" <> String.joinWith ", " callArgs <> ").as_str());\n}\n\n"
 
 stripForAll :: ExprType -> ExprType
 stripForAll (ForAll _ t) = stripForAll t

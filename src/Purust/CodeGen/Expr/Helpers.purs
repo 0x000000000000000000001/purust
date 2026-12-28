@@ -390,7 +390,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
             Just v | Set.member v reuseContext.borrowedAdtVars -> Just v
             Just v | Set.member v reuseContext.borrowedRcAdtVars -> Just ("(" <> v <> ").as_ref()")
             Just v | Just d <- Map.lookup v reuseContext.downcastAdtVars, d.innerAdt == enumName -> Just d.refVar
-            Just v | Set.member v reuseContext.borrowedRefValVars && expectedIsBoxedAdt && targetIsAny ->
+            Just v | Set.member v reuseContext.borrowedRefValVars && expectedIsBoxedAdt ->
               Just ("(" <> v <> ").unwrap_class::<" <> enumName <> ">()")
             _ -> Nothing
           downcastMaybeRef = case matchUnboxedVarAccess currentMod reuseContext.unboxedVars innerTarget of

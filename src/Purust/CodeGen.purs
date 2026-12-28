@@ -94,8 +94,7 @@ import Purust.CodeGen.Loop.SliceForwardFns (computeSliceForwardFns)
 import Purust.CodeGen.CompanionAnalysis (computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
 import Purust.CodeGen.CompanionPruning (computeAsciiBorrowMaps, pruneDeadPrivateCompanions)
 import Purust.CodeGen.Bindings (PrivateCompanion, codegenBindingGroup, codegenBindingGroupSplit)
-import Purust.Opt.StringInto (computeStringIntoFns)
-import Purust.Opt.StringIntoOpt (computeOptStringIntoFns)
+import Purust.Opt.StringIntoOpt (computeOptStringIntoFns, computeSyncedLocalStringIntoFns)
 import Purust.Opt.STStringBuilder (computeModuleSTStringBuilderWorkersWithExports)
 import Purust.CodeGen.Expr (codegenExpr_)
 import Purust.CodeGen.TypeRepr (codegenPrelude, codegenPreludeWithRenames, codegenPreludeWithRenamesAndLayouts, fieldRenames, recordFieldIdent, recordStructName, sanitizeIdent, getArity, extractAllArgTypes, extractFinalRetType, codegenExprType, codegenExprTypeWithValueEnums, uncurriedFnSignature) as TypeReprReExport
@@ -597,7 +596,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
     arenaInfo = if Set.isEmpty privateArcAdts then arenaInfo0 else arenaInfo0 { arenaAdts = Map.filterWithKey (\k _ -> not (Set.member k privateArcAdts)) arenaInfo0.arenaAdts, arenaFns = Map.filterWithKey (\k _ -> not (Set.member k privateArcAdts)) arenaInfo0.arenaFns }
     allArenaFnNames = Array.foldl (\acc m -> Set.union acc (Map.keys m)) Set.empty (Array.fromFoldable (Map.values arenaInfo.arenaFns))
     scopedEnvFns = if devMode then Map.empty else collectScopedEnvFns valueEnums modNameStr globalAritiesMap localOrdKinds (Set.unions [ arenaBlockedNames, Map.keys localUnboxedRetFns, Map.keys strBorrowFns ]) namedGroups
-    localStringIntoFns = if devMode then Map.empty else computeStringIntoFns valueEnums modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns exportedIdents (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns0, Map.keys hoSpecFns, Map.keys localUnboxedRetFns, Map.keys roStrMapFns ]) namedGroups
+    localStringIntoFns = if devMode then Map.empty else computeSyncedLocalStringIntoFns inputValueEnums inputArities globalClassFields options.externalStrBorrowFns exportedPborrowFns inputMod valueEnums modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns exportedIdents (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns0, Map.keys hoSpecFns, Map.keys localUnboxedRetFns, Map.keys roStrMapFns ]) namedGroups
     stringIntoFns = if devMode then Map.empty else Map.union localStringIntoFns crossRouting.externalStringInto
     optStringIntoFns = if devMode then Map.empty else computeOptStringIntoFns modNameStr globalAritiesMap localUnboxedRetFns (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns0, Map.keys hoSpecFns, Map.keys roStrMapFns ]) namedGroups
     localValBorrowFns = if devMode || hasStandardMap || hasStandardListTypes || hasStandardListMod then Map.empty else computeSyncedLocalValBorrowFns valueEnums modNameStr globalAritiesMap exportedIdents (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys scopedEnvFns, Map.keys localStringIntoFns, allArenaFnNames, Map.keys linearListInfo.headPeelListFns, Map.keys linearListInfo.rangeListFns ]) (Set.unions [ Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys localUnboxedRetFns, Map.keys directEffFns0, Map.keys localStringIntoFns ]) backendMod namedGroups

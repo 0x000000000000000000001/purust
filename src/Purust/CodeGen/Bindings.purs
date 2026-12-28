@@ -38,7 +38,7 @@ import Purust.ModuleValues as ModuleValues
 import Purust.Opt.UnboxedRecState (emitUnboxedRecStateCompanion)
 import Purust.Opt.ScopedEnvMap (scopedEnvNewExpr, scopedEnvRustType)
 import Purust.Opt.StringInto (emitStringIntoCompanion)
-import Purust.Opt.StringIntoOpt (emitOptStringIntoCompanion)
+import Purust.Opt.StringIntoOpt (emitOptStringIntoCompanion, emitStringIntoWrapper)
 
 type BindingOptions =
   { threaded :: Boolean
@@ -434,9 +434,13 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
         let c = emitTcoRecValCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext: fnReuseContext, mergedArities, globalClassFields, bound, identName, deduped, argTypes, paramPairs, retType, body: rvBody, rvInfo }
         in if c == "" then [] else [ { names: [ identName <> "__rec_val" ], code: c } ]
       _, _ -> []
-    strIntoPubComp = case extracted of
-      Just (Tuple _ siBody) | isNothing nativeOverride && isNothing mbDirectEff && map _.isPublic (Map.lookup identName reuseContext.stringIntoFns) == Just true ->
-        emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName isSelfRecursive paramPairs siBody
+    strIntoPubComp = case Map.lookup identName reuseContext.stringIntoFns of
+      Just spec | spec.isPublic && isNothing nativeOverride && isNothing mbDirectEff && Array.length paramPairs == spec.arity ->
+        case extracted of
+          Just (Tuple _ siBody) ->
+            emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName isSelfRecursive paramPairs siBody
+          Nothing ->
+            emitStringIntoWrapper valueEnums modNameStr identName spec paramPairs
       _ -> ""
     strIntoComp = case extracted of
       Just (Tuple _ siBody) | isNothing nativeOverride && isNothing mbDirectEff ->
