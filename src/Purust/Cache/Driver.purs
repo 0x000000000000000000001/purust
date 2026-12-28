@@ -31,6 +31,7 @@ import Effect.Exception as Exception
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Main.Options (CliOptions)
+import Node.Process as Process
 import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile, untypedPrivateGlobals)
 import PureScript.Backend.Optimizer.Cache as PboCache
 import PureScript.Backend.Optimizer.Convert (BackendModule)
@@ -40,6 +41,7 @@ import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), 
 import PureScript.Backend.Optimizer.Semantics as Semantics
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
+import Purust.Analysis.PurlogDemand (PurlogDemandResult, computePurlogDemand, demandHashForModule, emptyPurlogDemand, pruneModuleWithDemand)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (loadCargoCatalog)
@@ -83,6 +85,7 @@ type PreparedData =
   , threaded :: Boolean
   , autoThreadedReason :: Maybe String
   , globalLayoutHash :: String
+  , purlogDemand :: PurlogDemandResult
   }
 
 runCachedBuild :: CliOptions -> Boolean -> (String -> Effect Unit) -> Number -> Aff Unit
@@ -119,7 +122,7 @@ runCachedBuildWithWarm mbWarmRef opts pruneToMain logProgress tRunStart = do
   go (Array.length lazy.orderedKeys + 1) lazy tFeStart tFeEnd
   where
   go retriesLeft lazy tFeStart tFeEnd = do
-    res <- attempt (runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd)
+    res <- attempt (runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart tFeEnd)
     case res of
       Right _ -> pure unit
       Left err
@@ -128,8 +131,8 @@ runCachedBuildWithWarm mbWarmRef opts pruneToMain logProgress tRunStart = do
         | otherwise -> throwError err
 
 runCachedAttempt
-  :: Maybe (Ref DaemonWarmState) -> CliOptions -> LazyFrontendResult -> (String -> Effect Unit) -> Number -> Number -> Number -> Aff Unit
-runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
+  :: Maybe (Ref DaemonWarmState) -> CliOptions -> Boolean -> LazyFrontendResult -> (String -> Effect Unit) -> Number -> Number -> Number -> Aff Unit
+runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart tFeEnd = do
   cargoCatalog <- liftEffect (loadCargoCatalog opts.cargoToml) >>= case _ of
     Left err -> throwError (Exception.error err)
     Right c -> pure c
@@ -165,15 +168,29 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
       Right s -> pure s
 
   warmState <- liftEffect $ maybe (pure emptyDaemonWarmState) Ref.read mbWarmRef
+  noPurlogEnv <- liftEffect $ Process.lookupEnv "PURUST_NO_PURLOG"
+  let usePurlog = not opts.devMode && not opts.libMode && pruneToMain && noPurlogEnv /= Just "1"
   { loaded: rawLoaded, warmMeta: preloadedWarmMeta } <- liftEffect $ Store.preloadMetaWithWarm jobs session warmState.metaCache
-  prep <- prepareBuildData opts jobs lazy session rawLoaded warmState.globalState
+  prep <- prepareBuildData opts usePurlog jobs lazy session rawLoaded warmState.globalState
   case prep.autoThreadedReason of
     Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
     Nothing -> pure unit
+  when prep.purlogDemand.enabled $ liftEffect do
+    let st = prep.purlogDemand.stats
+    when opts.verbose $
+      logProgress ("[purust] purlog demand: live=" <> show st.liveDecls <> "/" <> show st.totalDecls <> " dead=" <> show st.deadDecls <> " ext=" <> show st.liveExtDemanded <> " wholeMods=" <> show st.wholeMods)
   let directives = if opts.devMode then baseDirectives0 else decoderSchemaDirectives opts.jsonSchemas prep.globalArities baseDirectives0
       session' = session { baseDirectives = directives }
       validLoaded =
-        if opts.devMode || prep.usedFastPath then rawLoaded
+        if opts.devMode then rawLoaded
+        else if prep.usedFastPath then
+          Map.filterWithKey (\name entry ->
+            if not prep.purlogDemand.enabled then
+              not (String.contains (Pattern ":pl:") entry.meta.monoSigHash)
+            else
+              let dTag = ":pl:" <> demandHashForModule prep.purlogDemand name
+              in String.contains (Pattern dTag) entry.meta.monoSigHash
+          ) rawLoaded
         else Map.filterWithKey (\name entry ->
           Map.lookup name prep.effectiveMonoSigByMod == Just entry.meta.monoSigHash
         ) rawLoaded
@@ -271,7 +288,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
           Nothing -> computeModuleSummary opts.devMode mod inp.source inp.ffiContent
     modulesList = List.fromFoldable $ map (\name ->
       case Map.lookup name prep.freshModules of
-        Just m -> m
+        Just m -> pruneModuleWithDemand prep.purlogDemand m
         Nothing -> case Map.lookup name rawLoaded of
           Just e -> emptyStubModule name e.meta.imports
           Nothing -> emptyStubModule name []
@@ -280,7 +297,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
       if m.path /= "" || not (Array.null m.decls) || not (Map.isEmpty m.foreign) then pure mod
       else liftEffect (lazy.materializeOne (unwrap m.name)) >>= case _ of
         Left err -> throwError (Exception.error err)
-        Right realMod -> pure realMod
+        Right realMod -> pure (pruneModuleWithDemand prep.purlogDemand realMod)
 
   pboPool <- liftEffect $ Parallel.newJobPool jobs
   let
@@ -479,7 +496,12 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , rcPborrowFns: item.modCross.rcPborrow
             , unboxedRetFns: item.modCross.unboxedRet
             , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers, stringIntoFns: item.modCross.stringInto, strBuilderWorkers: item.modCross.strBuilderWorkers, valBorrowFns: item.modCross.valBorrow
-            , monoSigHash: fromMaybe sum.monoSigHash (Map.lookup name prep.effectiveMonoSigByMod)
+            , monoSigHash:
+                let rawBase = fromMaybe sum.monoSigHash (Map.lookup name prep.effectiveMonoSigByMod)
+                    base = case String.indexOf (Pattern ":pl:") rawBase of
+                      Just i -> String.take i rawBase
+                      Nothing -> rawBase
+                in if not prep.purlogDemand.enabled then base else base <> ":pl:" <> demandHashForModule prep.purlogDemand name
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
             , crateImports: item.res.generated.imports
@@ -554,8 +576,8 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
     error ("[purust] build-profile: " <> profJson)
 
 prepareBuildData
-  :: CliOptions -> Int -> LazyFrontendResult -> NativeSession -> Map String LoadedEntry -> Maybe GlobalCacheState -> Aff PreparedData
-prepareBuildData opts jobs lazy session rawLoaded warmGlobalState = do
+  :: CliOptions -> Boolean -> Int -> LazyFrontendResult -> NativeSession -> Map String LoadedEntry -> Maybe GlobalCacheState -> Aff PreparedData
+prepareBuildData opts usePurlog jobs lazy session rawLoaded warmGlobalState = do
   let missingFromCache = Array.filter (\k -> not (Map.member k lazy.compiledMap) && not (Map.member k rawLoaded)) lazy.orderedKeys
   if Array.null missingFromCache then do
     let dirtyMods = Array.mapMaybe (\k -> Map.lookup k lazy.compiledMap) lazy.orderedKeys
@@ -581,20 +603,21 @@ prepareBuildData opts jobs lazy session rawLoaded warmGlobalState = do
           in pure (if ok then Just gst.typedRecordLayouts else Nothing)
     case fastLayouts of
       Just layouts ->
-        liftEffect $ pure $ finalizePrepared opts true lazy.compiledMap dirtyInputs dirtySummaries rawLoaded Map.empty Map.empty Map.empty layouts session.orderedNames
+        liftEffect $ pure $ finalizePrepared opts usePurlog true lazy.compiledMap dirtyInputs dirtySummaries rawLoaded Map.empty Map.empty Map.empty layouts session.orderedNames
       Nothing ->
-        prepareFull opts jobs lazy rawLoaded session.orderedNames
+        prepareFull opts usePurlog jobs lazy rawLoaded session.orderedNames
   else
-    prepareFull opts jobs lazy rawLoaded session.orderedNames
+    prepareFull opts usePurlog jobs lazy rawLoaded session.orderedNames
 
 prepareFull
   :: CliOptions
+  -> Boolean
   -> Int
   -> LazyFrontendResult
   -> Map String LoadedEntry
   -> Array String
   -> Aff PreparedData
-prepareFull opts jobs lazy rawLoaded orderedNames = do
+prepareFull opts usePurlog jobs lazy rawLoaded orderedNames = do
   let missingKeys = Array.filter (\k -> not (Map.member k lazy.compiledMap)) orderedNames
   matMap <- lazy.materializeKeys missingKeys
   let fullMap = Map.union lazy.compiledMap matMap
@@ -669,10 +692,11 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
         else (computeValueReachability opts.mainModule (map (\(Tuple _ s) -> s.reachability) sumsArr)).threadedReason
       earlyThreaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust earlyAutoThreadedReason)
       typedRecordLayouts = if opts.devMode then emptyTypedRecordLayouts else computeTypedRecordLayoutsWith earlyThreaded ffiByMod knownStructNames (recordStructName fieldRenameMap) (Set.union classStructs collidingStructs) allFfiContent finalArr
-  liftEffect $ pure $ finalizePrepared opts false freshModMap inputsMap sumsMap rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames
+  liftEffect $ pure $ finalizePrepared opts usePurlog false freshModMap inputsMap sumsMap rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames
 
 finalizePrepared
   :: CliOptions
+  -> Boolean
   -> Boolean
   -> Map String (Module Ann)
   -> Map String ModuleInput
@@ -684,7 +708,7 @@ finalizePrepared
   -> TypedRecordLayouts
   -> Array String
   -> PreparedData
-finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames =
+finalizePrepared opts usePurlog usedFastPath freshModules freshInputs freshSummaries rawLoaded monoSigByMod effectiveMonoSigByMod recordTypesByMod typedRecordLayouts orderedNames =
   let
     metaFor name = case Map.lookup name freshSummaries of
       Just s -> Just
@@ -729,10 +753,17 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     globalClassFields = foldl (\acc (Tuple _ m) -> Map.union m.classFields acc) Map.empty allMetas
     globalValueEnums = foldl (\acc (Tuple _ m) -> Set.union m.valueEnums acc) Set.empty allMetas
     globalUncurriedFns = foldl (\acc (Tuple _ m) -> Set.union m.uncurriedFns acc) Set.empty allMetas
+    allReachSummaries = map (\(Tuple _ m) -> m.reachability) allMetas
     autoThreadedReason =
       if opts.threadedFlag || opts.singleThreadedFlag then Nothing
       else if opts.libMode then Just "--lib"
-      else (computeValueReachability opts.mainModule (map (\(Tuple _ m) -> m.reachability) allMetas)).threadedReason
+      else (computeValueReachability opts.mainModule allReachSummaries).threadedReason
+    purlogDemand =
+      if not usePurlog then emptyPurlogDemand
+      else computePurlogDemand opts.mainModule allReachSummaries
+    effectiveMonoSigByMod' =
+      if not purlogDemand.enabled then effectiveMonoSigByMod
+      else Map.fromFoldable (map (\(Tuple name sig) -> Tuple name (sig <> ":pl:" <> demandHashForModule purlogDemand name)) (Map.toUnfoldable effectiveMonoSigByMod :: Array _))
     threaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust autoThreadedReason)
     ffiDirectByMod =
       if opts.devMode then Map.empty
@@ -760,7 +791,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     , freshInputs
     , freshSummaries
     , monoSigByMod
-    , effectiveMonoSigByMod
+    , effectiveMonoSigByMod: effectiveMonoSigByMod'
     , recordTypesByMod
     , typedRecordLayouts
     , allShapes
@@ -774,4 +805,5 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     , threaded
     , autoThreadedReason
     , globalLayoutHash
+    , purlogDemand
     }

@@ -22,6 +22,7 @@ package:
     - node-process
     - parallel
     - prelude
+    - purlog
     - purwgsl-kernel
     - strings
     - backend-optimizer
@@ -33,6 +34,8 @@ workspace:
       path: "../../purescript-backend-optimizer-purust"
     mu:
       path: "../../mu-purust"
+    purlog:
+      path: "../../purlog"
     purwgsl-kernel:
       path: "../../purwgsl/kernel"
     st:

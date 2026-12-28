@@ -34,6 +34,7 @@ import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
+import Purust.Analysis.PurlogDemand (computePurlogDemand, emptyPurlogDemand, pruneModuleWithDemand)
 import Purust.Analysis.RecordLayouts (computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Build (buildModulesInScopeWithProfile)
 import Purust.CLI (usageText)
@@ -370,15 +371,24 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
     pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, crossRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes }
 
   let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, crossRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes } = prepared
+  noPurlogEnv <- liftEffect $ Process.lookupEnv "PURUST_NO_PURLOG"
   let
+    reachSummaries = map (\mod@(Module m) ->
+      let dotted = unwrap m.name
+          ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
+      in extractModuleReachabilitySummary mod ffiContent
+    ) finalModulesArr
     autoThreadedReason =
       if threadedFlag || singleThreadedFlag then Nothing
       else if libMode then Just "--lib"
-      else (computeValueReachability mainModule $ map (\mod@(Module m) ->
-        let dotted = unwrap m.name
-            ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
-        in extractModuleReachabilitySummary mod ffiContent
-      ) finalModulesArr).threadedReason
+      else (computeValueReachability mainModule reachSummaries).threadedReason
+    usePurlog = not devMode && not libMode && pruneToMain && noPurlogEnv /= Just "1"
+    purlogDemand =
+      if usePurlog then computePurlogDemand mainModule reachSummaries
+      else emptyPurlogDemand
+    prunedModules =
+      if purlogDemand.enabled then map (pruneModuleWithDemand purlogDemand) finalModules
+      else finalModules
     threaded = threadedFlag || (not singleThreadedFlag && isJust autoThreadedReason)
     ffiDirectInfos = if devMode then [] else Array.catMaybes (MuHost.parMap (\(Module m) ->
       let dotted = unwrap m.name
@@ -441,7 +451,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
               liftEffect $ Ref.modify_ (mergeCrossModState modCross) crossRef
             enqueue { coreFnMod, backendMod, externalCross: curCross }
         }
-        finalModules
+        prunedModules
 
   tOptEnd <- liftEffect Metrics.now
   Metrics.measureVerbose "finalize + emit" \_ -> liftEffect do

@@ -239,13 +239,14 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
         , resolvedAll: map (\r -> { directDeps: r.directDeps, cargo: r.cargo, fresh: r.fresh }) resolvedAll
         }
       activeModSet = Set.fromFoldable activeModKeys
+      activeCodeSize = foldl (\acc k -> acc + fromMaybe 0 (map _.codeSize (Map.lookup k allGroupNodes))) 0 activeModKeys
   releaseLtoEnv <- Process.lookupEnv "PURUST_RELEASE_LTO"
   let releaseProfileExtra = case releaseLtoEnv of
         Just "thin" -> "lto = \"thin\"\nincremental = false\ncodegen-units = 16\n"
         Just "fat" -> "lto = \"fat\"\nincremental = false\ncodegen-units = 1\n"
         Just "off" -> "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
         _ ->
-          if Array.length activeModKeys <= 512 then "lto = \"thin\"\n"
+          if Array.length activeModKeys <= 512 && activeCodeSize <= 12000000 then "lto = \"thin\"\n"
           else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
       rawCrateRefs = Array.mapMaybe (\k ->
         map (\r -> { modKey: k, ffiPath: Map.lookup k ffiPaths, crates: decodeCrateList r.cargo }) (Map.lookup k resolvedAll)

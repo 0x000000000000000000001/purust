@@ -23,6 +23,7 @@
             "node-process",
             "parallel",
             "prelude",
+            "purlog",
             "purwgsl-kernel",
             "strings"
           ]
@@ -689,6 +690,9 @@
       },
       "mu": {
         "path": "../../mu-purust"
+      },
+      "purlog": {
+        "path": "../../purlog"
       },
       "purwgsl-kernel": {
         "path": "../../purwgsl/kernel"
@@ -1579,6 +1583,22 @@
         "safe-coerce",
         "transformers",
         "tuples"
+      ]
+    },
+    "purlog": {
+      "type": "local",
+      "path": "../../purlog",
+      "dependencies": [
+        "arrays",
+        "foldable-traversable",
+        "integers",
+        "maybe",
+        "ordered-collections",
+        "partial",
+        "prelude",
+        "st",
+        "tuples",
+        "unsafe-coerce"
       ]
     },
     "purwgsl-kernel": {
