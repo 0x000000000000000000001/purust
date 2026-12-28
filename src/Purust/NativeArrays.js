@@ -418,8 +418,16 @@ impl ArrayItemsBacking {
             Self::Native(v) => v.len(),
         }
     }
-    #[inline]
+    #[inline(always)]
     fn raw(&self, index: usize) -> UnknownType {
+        match self {
+            Self::Boxed(v) => unsafe { v.get_unchecked(index) }.clone(),
+            _ => self.raw_slow(index),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn raw_slow(&self, index: usize) -> UnknownType {
         match self {
             Self::Boxed(v) => v[index].clone(),
             Self::Bytes(v) => Value::Int(v[index] as i64),
@@ -446,6 +454,21 @@ impl std::iter::Iterator for ArrayItems {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let length = self.back - self.front;
         (length, Some(length))
+    }
+    #[inline]
+    fn fold<B, F>(self, mut init: B, mut f: F) -> B
+    where F: FnMut(B, Value) -> B {
+        if self.front == self.back { return init; }
+        match &self.value {
+            ArrayItemsBacking::Boxed(v) => {
+                for item in &v[self.front..self.back] { init = f(init, item.clone()); }
+                init
+            }
+            _ => {
+                for i in self.front..self.back { init = f(init, self.value.raw_slow(i)); }
+                init
+            }
+        }
     }
 }
 impl std::iter::DoubleEndedIterator for ArrayItems {

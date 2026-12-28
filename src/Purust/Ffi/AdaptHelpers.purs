@@ -5,6 +5,7 @@ module Purust.Ffi.AdaptHelpers
   , rawStrRef
   , utf8LossyExpr
   , adaptStrRef
+  , wrapPureStrRefs
   , adaptBytesSlice
   , adaptBytesVecExpr
   , smartPtrFromStr
@@ -23,9 +24,10 @@ module Purust.Ffi.AdaptHelpers
 import Prelude
 
 import Data.Array as Array
+import Data.Foldable (foldl, foldr)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String as String
-import Data.String.Pattern (Pattern(..))
+import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import Purust.DataLayout (isForeignHandle, isValueEnum)
@@ -70,6 +72,38 @@ adaptStrRef abiTy varExpr tmp =
     { pre: ["let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(" <> varExpr <> ".as_str());"], expr: tmp <> "_cow.as_ref()" }
   else
     { pre: ["let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();", "let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(&" <> tmp <> "_raw);"], expr: tmp <> "_cow.as_ref()" }
+
+parseCowPre :: String -> Maybe (Tuple String String)
+parseCowPre line = do
+  rest <- String.stripPrefix (Pattern "let ") line
+  let parts = String.split (Pattern " = ") rest
+  case parts of
+    [ cowVar, rhs ] | startsWith "__arg" cowVar && String.contains (Pattern "_cow") cowVar -> do
+      srcVar <- String.stripSuffix (Pattern ".to_utf8_cow();") rhs
+      if startsWith "a" srcVar && not (String.contains (Pattern " ") srcVar) then Just (Tuple cowVar srcVar)
+      else Nothing
+    _ -> Nothing
+
+wrapPureStrRefs :: Array String -> String -> String -> String
+wrapPureStrRefs pre rawCall retExpr =
+  let
+    splitLine acc l = case parseCowPre l of
+      Just b -> { cows: Array.snoc acc.cows b, other: acc.other }
+      Nothing -> { cows: acc.cows, other: Array.snoc acc.other l }
+    part = foldl splitLine { cows: [], other: [] } pre
+    otherUsesCow = Array.any (\(Tuple cv _) -> Array.any (String.contains (Pattern cv)) part.other) part.cows
+    preLines ls = if Array.null ls then "" else String.joinWith "\n" (map (\l -> "    " <> l) ls) <> "\n"
+  in if Array.length part.cows >= 1 && Array.length part.cows <= 2 && not otherUsesCow then
+    let
+      rawCall' = foldl (\s (Tuple cv _) -> String.replaceAll (Pattern (cv <> ".as_ref()")) (Replacement (cv <> "_s")) s) rawCall part.cows
+      inner = "let __res = " <> rawCall' <> "; let __out = " <> retExpr <> "; __out"
+      wrapped = foldr (\(Tuple cv sv) body -> sv <> ".with_utf8_ref(|" <> cv <> "_s| { " <> body <> " })") inner part.cows
+    in preLines part.other <> "    " <> wrapped
+  else
+    preLines pre <>
+    "    let __res = " <> rawCall <> ";\n" <>
+    "    let __out = " <> retExpr <> ";\n" <>
+    "    __out"
 
 smartPtrFromStr :: String -> String -> String
 smartPtrFromStr kind utf8Expr = case kind of

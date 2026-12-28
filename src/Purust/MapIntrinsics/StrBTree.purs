@@ -8,9 +8,9 @@ import Purust.MapIntrinsics.StrBTreeTail (strBTreeTailLines)
 
 strBTreeLines :: Array String
 strBTreeLines =
-  [ "// Persistent copy-on-write ordered 2-3-4 B-tree for String keys with inline 8-byte BE prefixes and inline children."
-  , "const __PURUST_STR_BTREE_MAX: usize = 3;"
-  , "const __PURUST_STR_BTREE_MIN: usize = 1;"
+  [ "// Persistent copy-on-write ordered 4-8 B-tree for String keys with inline 8-byte BE prefixes and inline children."
+  , "const __PURUST_STR_BTREE_MAX: usize = 7;"
+  , "const __PURUST_STR_BTREE_MIN: usize = 3;"
   , "const __PURUST_STR_BTREE_DROPPED: u8 = 0xFF;"
   , ""
   , "pub enum __PurustStrBNode {"
@@ -210,7 +210,6 @@ strBTreeLines =
   , ""
   , "impl __PurustStrBTree {"
   , "    #[inline] pub fn new() -> Self { Self { root: std::option::Option::None, size: 0 } }"
-  , "    #[inline]"
   , "    pub fn get(&self, k: &str) -> std::option::Option<&crate::UnknownType> {"
   , "        let mut cur = self.root.as_deref()?;"
   , "        let kp = __purust_str_prefix8_be(k);"

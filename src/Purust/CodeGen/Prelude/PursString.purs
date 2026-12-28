@@ -421,14 +421,27 @@ pursStringRuntimeSource =
   "    }\n" <>
   "    #[cold] #[inline(never)]\n" <>
   "    fn to_utf8_cow_slow(&self) -> std::borrow::Cow<'_, str> { purust_string_to_utf8_cow(self.as_str()) }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn to_utf8_cow(&self) -> std::borrow::Cow<'_, str> {\n" <>
-  "        let fast = if self.is_inline() { (self.tag_byte() & 0x40) != 0 }\n" <>
-  "            else if self.is_shared_slice() || self.is_large() { unsafe { self.buf_ref().flags() <= 2 } }\n" <>
-  "            else { self.meta()[0] != 0 };\n" <>
-  "        if fast { return std::borrow::Cow::Borrowed(self.as_str()); }\n" <>
-  "        self.to_utf8_cow_slow()\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn as_utf8_fast(&self) -> Option<&str> {\n" <>
+  "        if self.is_inline() {\n" <>
+  "            let tag = self.tag_byte();\n" <>
+  "            if (tag & 0x40) != 0 { return Some(unsafe { std::str::from_utf8_unchecked(self.repr.inline.get_unchecked(..(tag & 0x0F) as usize)) }); }\n" <>
+  "            None\n" <>
+  "        } else if self.is_shared_slice() {\n" <>
+  "            let buf = unsafe { self.buf_ref() };\n" <>
+  "            if buf.flags() <= 2 { let s = self.start_raw() as usize; let l = (self.len_word() & 0x3FFF_FFFF) as usize; return Some(unsafe { buf.data.get_unchecked(s..s + l) }); }\n" <>
+  "            None\n" <>
+  "        } else if self.is_static() {\n" <>
+  "            if self.meta()[0] != 0 { return Some(unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.static_ptr(), (self.len_word() & 0x1FFF_FFFF) as usize)) }); }\n" <>
+  "            None\n" <>
+  "        } else { let buf = unsafe { self.buf_ref() }; if buf.flags() <= 2 { Some(buf.data.as_str()) } else { None } }\n" <>
   "    }\n" <>
+  "    #[cold] #[inline(never)]\n" <>
+  "    fn with_utf8_ref_slow<R, F: FnOnce(&str) -> R>(&self, f: F) -> R { let cow = self.to_utf8_cow_slow(); f(cow.as_ref()) }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn with_utf8_ref<R, F: FnOnce(&str) -> R>(&self, f: F) -> R { if let Some(s) = self.as_utf8_fast() { f(s) } else { self.with_utf8_ref_slow(f) } }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn to_utf8_cow(&self) -> std::borrow::Cow<'_, str> { if let Some(s) = self.as_utf8_fast() { std::borrow::Cow::Borrowed(s) } else { self.to_utf8_cow_slow() } }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn to_utf8_lossy(&self) -> String {\n" <>
   "        self.to_utf8_cow().into_owned()\n" <>

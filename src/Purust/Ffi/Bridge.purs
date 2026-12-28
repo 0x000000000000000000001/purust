@@ -24,6 +24,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import Purust.CodeGen (codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
 import Purust.Ffi.Adapt (adaptParamList, adaptReturn)
+import Purust.Ffi.AdaptHelpers (wrapPureStrRefs)
 import Purust.Ffi.Handles
   ( CallCtx(..)
   , HandleMode(..)
@@ -762,12 +763,7 @@ emitPureBody cfg rustSource parsed handleModes pborrowIdxs rawName fn argTypes a
           "        })).clone()\n" <>
           "    })"
       else
-        let preLines = map (\l -> "    " <> l) adapted.pre
-        in
-          joinLines preLines <>
-          "    let __res = " <> rawCall <> ";\n" <>
-          "    let __out = " <> retExpr <> ";\n" <>
-          "    __out"
+        wrapPureStrRefs adapted.pre rawCall retExpr
 
 joinLines :: Array String -> String
 joinLines ls = if Array.null ls then "" else String.joinWith "\n" ls <> "\n"
