@@ -103,7 +103,7 @@ workspace:
       ref: 74642e3d99669f3a5a5b2e991e47369bdc36f7f2
     js-bigints:
       git: https://github.com/0x000000000000000000001/purust-js-bigints.git
-      ref: b645b17aa1bf5d7f6b557446f5a2ea8324cb2014
+      ref: 9ab601698273921ebbfb867f0b9e174e669dda85
     js-date:
       git: https://github.com/0x000000000000000000001/purust-js-date.git
       ref: f35a873e43aa29052b7184328a237249b740511c
@@ -238,7 +238,7 @@ workspace:
 | `free` | [purust-free](https://github.com/0x000000000000000000001/purust-free) | `8f03e10b3db2` |
 | `functions` | [purust-functions](https://github.com/0x000000000000000000001/purust-functions) | `2e1acf0f2acb` |
 | `integers` | [purust-integers](https://github.com/0x000000000000000000001/purust-integers) | `74642e3d9966` |
-| `js-bigints` | [purust-js-bigints](https://github.com/0x000000000000000000001/purust-js-bigints) | `b645b17aa1bf` |
+| `js-bigints` | [purust-js-bigints](https://github.com/0x000000000000000000001/purust-js-bigints) | `9ab601698273` |
 | `js-date` | [purust-js-date](https://github.com/0x000000000000000000001/purust-js-date) | `f35a873e43aa` |
 | `js-promise` | [purust-js-promise](https://github.com/0x000000000000000000001/purust-js-promise) | `3eeff6a0912a` |
 | `js-promise-aff` | [purust-js-promise-aff](https://github.com/0x000000000000000000001/purust-js-promise-aff) | `412a74179d64` |

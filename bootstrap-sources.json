@@ -112,7 +112,7 @@
     },
     "js-bigints": {
       "url": "https://github.com/0x000000000000000000001/purust-js-bigints.git",
-      "rev": "b645b17aa1bf5d7f6b557446f5a2ea8324cb2014"
+      "rev": "9ab601698273921ebbfb867f0b9e174e669dda85"
     },
     "js-date": {
       "url": "https://github.com/0x000000000000000000001/purust-js-date.git",
