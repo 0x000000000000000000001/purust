@@ -576,7 +576,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
     asciiMaps = computeAsciiBorrowMaps devMode backendMod.name modNameStr globalAritiesMap globalClassFields strBorrowFns localUnboxedRetFns privateWorkerSet fnIterSet namedGroups
     unboxedAsciiFns = asciiMaps.unboxedAsciiFns
     sborrowAsciiFns = asciiMaps.sborrowAsciiFns
-    hoSpecFns = if devMode then Map.empty else computeHoSpecFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns adtBorrowFns localUnboxedRetFns privateWorkerSet fnIterSet namedGroups
+    hoSpecFns = if devMode then Map.empty else computeHoSpecFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns (Set.union (Map.keys adtBorrowFns) exportedPborrowFns) localUnboxedRetFns privateWorkerSet fnIterSet namedGroups
     effBlockedNames = Set.unions [ privateWorkerSet, fnIterSet, Map.keys strBorrowFns, exportedPborrowFns, Map.keys adtBorrowFns, Map.keys localUnboxedRetFns, Map.keys hoSpecFns ]
     localDirectEffFns0 = if devMode then Map.empty else computeSyncedLocalDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod externalDirectEffFns exportedIdents backendMod.bindings namedGroups
     directEffFns0 = if devMode then externalDirectEffFns else Map.union localDirectEffFns0 externalDirectEffFns

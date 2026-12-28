@@ -38,13 +38,13 @@ computeHoSpecFns
   -> Map String ExprType
   -> Map String (Array (Tuple String ExprType))
   -> Map String (Set Int)
-  -> Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  -> Set String
   -> Map String UnboxedRetKind
   -> Set String
   -> Set String
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean, isBorrowedDyn :: Boolean }
-computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFns adtBorrowFns unboxedRetFns privateWorkers functionIterators groups =
+computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFns borrowCompFns unboxedRetFns privateWorkers functionIterators groups =
   let
     calledFns = Array.foldl (\acc g -> Array.foldl (\s (Tuple _ e) -> Set.union s (collectDirectCalls e)) acc g.bindings) Set.empty groups
     collectDirectCalls e@(NeutralExpr syn) = case syn of
@@ -182,13 +182,13 @@ computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFn
             && not (Map.member identName unboxedRetFns)
             && Set.member identName calledFns
          then
-           if not (Map.member identName adtBorrowFns) && isCounted && argTypes == [ Int, Func [ Int ] Int, Int ] && retType == Int && not (Map.isEmpty hoParamsGeneric) then
+           if not (Set.member identName borrowCompFns) && isCounted && argTypes == [ Int, Func [ Int ] Int, Int ] && retType == Int && not (Map.isEmpty hoParamsGeneric) then
              Just (Tuple identName { hoParams: Map.singleton 1 { argTys: [ Int ], retTy: Int }, isCountedIter: true, isBorrowedDyn: false })
-           else if not (Map.member identName adtBorrowFns) && not g.recursive && not (containsLetRec expr) && supportedNonRec && not (Map.isEmpty hoParamsGeneric) && exprSizeWithin 60 expr then
+           else if not (Set.member identName borrowCompFns) && not g.recursive && not (containsLetRec expr) && supportedNonRec && not (Map.isEmpty hoParamsGeneric) && exprSizeWithin 60 expr then
              Just (Tuple identName { hoParams: hoParamsGeneric, isCountedIter: false, isBorrowedDyn: false })
            else if (not g.recursive || isSelfRecSingle) && not (containsLetRec expr) && not (Map.isEmpty nonEscapingHoParams) && exprSizeWithin 260 expr then
              Just (Tuple identName { hoParams: nonEscapingHoParams, isCountedIter: false, isBorrowedDyn: true })
-           else if not (Map.member identName adtBorrowFns) && not g.recursive && not (containsLetRec expr) && supportedNonRec && not (Map.isEmpty hoParamsGeneric) && exprSizeWithin 200 expr then
+           else if not (Set.member identName borrowCompFns) && not g.recursive && not (containsLetRec expr) && supportedNonRec && not (Map.isEmpty hoParamsGeneric) && exprSizeWithin 200 expr then
              Just (Tuple identName { hoParams: hoParamsGeneric, isCountedIter: false, isBorrowedDyn: false })
            else Nothing
          else Nothing

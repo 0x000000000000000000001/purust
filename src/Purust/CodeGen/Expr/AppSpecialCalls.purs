@@ -62,7 +62,7 @@ type SpecialCallEnv =
   }
 
 tryEmitDirectUnboxedTopCall :: SpecialCallEnv -> Maybe String
-tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, lookupArity, isRoStrMapCall } =
+tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, targetUnboxed, aritiesMap, globalClassFields, bound, alive, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, lookupArity, isAnyTcoCall, isRoStrMapCall } =
   let m = Array.length argsArray
   in case targetUnboxed, stripCodegenWrappers fn of
     Just uk, NeutralExpr (Var (Qualified mbMod (Ident name))) ->
@@ -70,12 +70,9 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
             Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn <> "_"
             Nothing -> String.replaceAll (Pattern ".") (Replacement "_") modNameStr <> "_"
           fullName = modPrefix <> sanitizeIdent name
-          isTopTco = case mbLoop of
-            Just { name: ln, params: lp, tco: true } -> fullName == ln && m == Array.length lp
-            _ -> false
           n = lookupArity fullName
       in case Map.lookup fullName reuseContext.unboxedRetFns of
-        Just fnUk | not isTopTco && not isRoStrMapCall && n > 0 && m == n ->
+        Just fnUk | not isAnyTcoCall && not isRoStrMapCall && n > 0 && m == n ->
           let fnTy = fromMaybe Any (Map.lookup (if fullName == "main" then "main" else fullName) aritiesMap)
               expectedArgTys = extractAllArgTypes fnTy
               boxedArgs = Array.mapWithIndex (\i argCode ->
@@ -203,7 +200,7 @@ tryEmitHoParamVarCall { renames, valueEnums, modNameStr, reuseContext, globalCla
     _ -> Nothing
 
 tryEmitDirectHoTopCall :: SpecialCallEnv -> Maybe String
-tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, invariantTcoVars, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, lookupArity } =
+tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, invariantTcoVars, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, lookupArity, isAnyTcoCall } =
   let m = Array.length argsArray
   in case targetUnboxed, stripCodegenWrappers fn of
     Nothing, NeutralExpr (Var (Qualified mbMod (Ident name))) ->
@@ -212,9 +209,6 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn <> "_"
           Nothing -> String.replaceAll (Pattern ".") (Replacement "_") modNameStr <> "_"
         fullName = modPrefix <> sanitizeIdent name
-        isTopTco = case mbLoop of
-          Just { name: ln, params: lp, tco: true } -> fullName == ln && m == Array.length lp
-          _ -> false
         n = lookupArity fullName
         blockedHoVars = Set.unions
           [ reuseContext.borrowedStrVars, reuseContext.borrowedPursStrVars, reuseContext.stackStrVars, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedRefValVars, reuseContext.borrowedFuncVars
@@ -303,6 +297,7 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                      , pLen + nSig == Array.length pArgTys
                      , not (Map.member pNm reuseContext.strBorrowFns)
                      , not (Map.member pNm reuseContext.adtBorrowFns)
+                     , not (Map.member pNm reuseContext.localPborrowFns)
                      , not (Map.member pNm reuseContext.unboxedRetFns) ->
                          let pArgsFree = map (expandLocalFnCaptures reuseContext.localDirectFns <<< freeVariables) pArgs
                              mbPHo = case Map.lookup pNm reuseContext.hoSpecFns of
@@ -342,7 +337,7 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                    _ -> { isAlreadyRef: false, code: wrapFallback }
       in case Map.lookup fullName reuseContext.hoSpecFns of
         Just hoInfo
-          | not isTopTco && n > 0 && m == n
+          | not isAnyTcoCall && n > 0 && m == n
           , hoIdxs <- Array.fromFoldable (Map.keys hoInfo.hoParams)
           , Array.all (\i -> case Array.index argsArray i of
               Just a -> Set.isEmpty (Set.intersection (expandLocalFnCaptures reuseContext.localDirectFns (freeVariables a)) blockedHoVars)
