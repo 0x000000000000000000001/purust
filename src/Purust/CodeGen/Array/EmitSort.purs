@@ -551,16 +551,18 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
               let refSrc = if isRef then "__fm_el" else "&__fm_el"
                   ownSrc = if isRef then "__fm_el.clone()" else "__fm_el"
               in case spec.adtBorrow of
-                Just ab -> fNm <> "__into((" <> refSrc <> ").unwrap_class::<" <> ab.innerAdt <> ">(), " <> outMut <> ");"
+                Just ab -> spec.fnPath <> "((" <> refSrc <> ").unwrap_class::<" <> ab.innerAdt <> ">(), " <> outMut <> ");"
                 Nothing -> case spec.strBorrow of
                   Just sIdxs | Set.member 0 sIdxs ->
-                    if Array.null spec.asciiIdxs then fNm <> "__into((" <> refSrc <> ").unwrap_string_ref(), " <> outMut <> ");"
-                    else "{ let __si_s = (" <> refSrc <> ").unwrap_string_ref(); " <> fNm <> "__into(__si_s, (" <> refSrc <> ").str_is_ascii_fast(), " <> outMut <> "); }"
-                  _ -> fNm <> "__into(" <> boxUnbox renames valueEnums globalClassFields currentMod argTy Any ownSrc <> ", " <> outMut <> ");"
+                    if Array.null spec.asciiIdxs then spec.fnPath <> "((" <> refSrc <> ").unwrap_string_ref(), " <> outMut <> ");"
+                    else "{ let __si_s = (" <> refSrc <> ").unwrap_string_ref(); " <> spec.fnPath <> "(__si_s, (" <> refSrc <> ").str_is_ascii_fast(), " <> outMut <> "); }"
+                  _ ->
+                    if Set.member 0 spec.valBorrow then spec.fnPath <> "(" <> refSrc <> ", " <> outMut <> ");"
+                    else spec.fnPath <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod argTy Any ownSrc <> ", " <> outMut <> ");"
         in case mbSplitSrc, spec.strBorrow of
           Just sp, Just sIdxs | Set.member 0 sIdxs ->
-            let pushS = if Array.null spec.asciiIdxs then "        " <> fNm <> "__into(__jw_part, " <> outMut <> ");\n"
-                        else "        " <> fNm <> "__into(__jw_part, __jw_part.is_ascii(), " <> outMut <> ");\n"
+            let pushS = if Array.null spec.asciiIdxs then "        " <> spec.fnPath <> "(__jw_part, " <> outMut <> ");\n"
+                        else "        " <> spec.fnPath <> "(__jw_part, __jw_part.is_ascii(), " <> outMut <> ");\n"
             in Just (emitSplitLoop "_" true pushS sp.patE sp.strE (Set.union alive sepFree))
           _, _ ->
             Just ("{\n" <> sepDecl <> bindArr (Set.union alive sepFree) <>

@@ -181,6 +181,18 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
             NeutralExpr (App f as)
               | Just (JoinWithMapArray _) <- arrayIntrinsicCall currentMod false f (NonEmptyArray.toArray as) ->
                   Set.union acc (freeVariables p)
+            NeutralExpr (App f as)
+              | Just "Data_String_Common_joinWith" <- directCallName currentMod f
+              , [ sepE, arrE ] <- NonEmptyArray.toArray as ->
+                  let sepV = fromMaybe Set.empty (map Set.singleton (localVarName sepE))
+                      arrV = fromMaybe Set.empty (map Set.singleton (localVarName arrE))
+                  in Set.unions [ acc, sepV, arrV ]
+            NeutralExpr (App f as)
+              | Just arrE <- (case directCallName currentMod f, NonEmptyArray.toArray as of
+                  Just "Data_String_CodePoints_fromCodePointArray", [ a ] -> Just a
+                  Just "Data_String_CodePoints__fromCodePointArray", [ _, a ] -> Just a
+                  _, _ -> Nothing) ->
+                  fromMaybe acc (map (\nm -> Set.insert nm acc) (localVarName arrE))
             _ -> case localVarName p of
               Just nm | Set.member nm reuseContext.borrowedStrVars || (not (isSpecialLocal nm) && map unwrapType (Map.lookup nm bound) == Just String) -> Set.insert nm acc
               _ -> acc

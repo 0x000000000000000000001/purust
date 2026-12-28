@@ -123,6 +123,25 @@ gpuRuntimeCapsLib =
   "                    return None;\n" <>
   "                }\n" <>
   "            }\n" <>
+  "            purust_core::IntItemsRef::Bytes(v) => {\n" <>
+  "                let n = v.len();\n" <>
+  "                if n > i32::MAX as usize {\n" <>
+  "                    return None;\n" <>
+  "                }\n" <>
+  "                lens[idx] = n as i32;\n" <>
+  "                if n == 0 {\n" <>
+  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4));\n" <>
+  "                } else {\n" <>
+  "                    let bytes = (n as u64).checked_mul(4)?;\n" <>
+  "                    if bytes > ctx.max_storage_bytes {\n" <>
+  "                        return None;\n" <>
+  "                    }\n" <>
+  "                    let packed: Vec<i32> = v.iter().map(|&x| x as i32).collect();\n" <>
+  "                    let buf = acquire_storage_buffer(ctx, bytes);\n" <>
+  "                    ctx.queue.write_buffer(&buf, 0, &slice_i32_as_le_bytes(&packed));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(buf, bytes));\n" <>
+  "                }\n" <>
+  "            }\n" <>
   "            purust_core::IntItemsRef::Ints32(v) => {\n" <>
   "                let n = v.len();\n" <>
   "                if n > i32::MAX as usize {\n" <>

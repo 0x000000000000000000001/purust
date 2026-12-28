@@ -22,6 +22,18 @@ gpuRuntimeOpsLib =
   "                Some((CapBuf::Resident(gpu.buf(), gpu.byte_offset(), gpu.byte_len()), gpu.len, true))\n" <>
   "            }\n" <>
   "        }\n" <>
+  "        purust_core::IntItemsRef::Bytes(s) => {\n" <>
+  "            if s.is_empty() {\n" <>
+  "                Some((CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4), 0, false))\n" <>
+  "            } else {\n" <>
+  "                let byte_len = (s.len() as u64).checked_mul(4)?;\n" <>
+  "                if byte_len > ctx.max_storage_bytes { return None; }\n" <>
+  "                let packed: Vec<i32> = s.iter().map(|&x| x as i32).collect();\n" <>
+  "                let buf = acquire_storage_buffer(ctx, byte_len);\n" <>
+  "                ctx.queue.write_buffer(&buf, 0, &slice_i32_as_le_bytes(&packed));\n" <>
+  "                Some((CapBuf::Uploaded(buf, byte_len), s.len(), false))\n" <>
+  "            }\n" <>
+  "        }\n" <>
   "        purust_core::IntItemsRef::Ints32(s) => {\n" <>
   "            if s.is_empty() {\n" <>
   "                Some((CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4), 0, false))\n" <>
