@@ -20,6 +20,7 @@ module Purust.Threading
   , detectThreadedReason
   , detectThreadedReasonFromPrecomputed
   , ffiRequiresThreaded
+  , selectActiveWorkspaceModules
   ) where
 
 import Prelude
@@ -27,7 +28,7 @@ import Prelude
 import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), maybe)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
@@ -212,3 +213,50 @@ stripLineComment :: String -> String
 stripLineComment line = case String.indexOf (Pattern "//") line of
   Just i -> String.take i line
   Nothing -> line
+
+-- | Select the workspace modules to emit. Grouped and `mu`/spago builds prune
+-- | to the module graph reachable from the entrypoint; ungrouped `--source`
+-- | builds keep compatible sibling crates while pruning unreachable crates
+-- | that require `--threaded` in single-threaded builds.
+selectActiveWorkspaceModules
+  :: forall r
+   . { useGrouped :: Boolean
+     , pruneUnreachable :: Boolean
+     , threaded :: Boolean
+     , reachableModSet :: Set.Set String
+     , ffiPaths :: Map.Map String String
+     , decodeCrates :: String -> Array String
+     , resolvedAll :: Map.Map String { directDeps :: Array String, cargo :: String, fresh :: Maybe { code :: String | r } }
+     }
+  -> Array String
+selectActiveWorkspaceModules { useGrouped, pruneUnreachable, threaded, reachableModSet, ffiPaths, decodeCrates, resolvedAll }
+  | useGrouped || pruneUnreachable = Set.toUnfoldable reachableModSet
+  | threaded = Array.fromFoldable (Map.keys resolvedAll)
+  | otherwise =
+      let
+        threadedModKeySet = Set.fromFoldable threadedRuntimeModKeys
+        ffiSliceOf code = case String.indexOf (Pattern "// __PURUST_FFI_BEGIN__") code of
+          Just i ->
+            let rest = String.drop i code
+            in case String.indexOf (Pattern "// __PURUST_FFI_END__") rest of
+              Just j -> String.take j rest
+              Nothing -> rest
+          Nothing -> case String.indexOf (Pattern "\nmod __purust_ffi {\n") code of
+            Just i -> String.drop i code
+            Nothing -> ""
+        unsafeSeed = Set.fromFoldable $ Array.mapMaybe (\(Tuple k meta) ->
+          let crates = decodeCrates meta.cargo
+              hasThreadedFfi = Map.member k ffiPaths && maybe false (\g -> ffiRequiresThreaded (ffiSliceOf g.code)) meta.fresh
+              unsafe =
+                Set.member k threadedModKeySet
+                  || Array.elem "tokio" crates
+                  || Array.elem "rayon" crates
+                  || hasThreadedFfi
+          in if unsafe then Just k else Nothing
+        ) (Map.toUnfoldable resolvedAll :: Array (Tuple String _))
+        isUnsafe k = case Map.lookup k resolvedAll of
+          Nothing -> true
+          Just meta -> Set.member k unsafeSeed || Array.any (\d -> Set.member d unsafeSeed) meta.directDeps
+      in
+        Array.filter (\k -> Set.member k reachableModSet || not (isUnsafe k))
+          (Array.fromFoldable (Map.keys resolvedAll))

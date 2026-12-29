@@ -39,7 +39,7 @@ import Purust.Dependencies as Dependencies
 import Purust.Parallel as Parallel
 import Purust.PerceusLowering as PerceusLowering
 import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
-import Purust.Threading (CoreUsageFilter, directRustDeps, parseCoreUsageTokens, scanPurustCoreUsageRaw, threadedModuleRust, threadedRust, threadedPrelude)
+import Purust.Threading (CoreUsageFilter, directRustDeps, parseCoreUsageTokens, scanPurustCoreUsageRaw, selectActiveWorkspaceModules, threadedModuleRust, threadedPrelude, threadedRust)
 import Purust.Workspace.Grouping as Grouping
 import Purust.Workspace.Library as Library
 
@@ -81,6 +81,7 @@ emitWorkspace ::
   , libMode :: Boolean
   , libName :: Maybe String
   , mainModule :: String
+  , pruneUnreachable :: Boolean
   , cargoCatalog :: CargoCatalog
   , ffiPaths :: Map String String
   , fieldRenameMap :: Map String String
@@ -90,7 +91,7 @@ emitWorkspace ::
   , finalModules :: List.List (Module Ann)
   , allModules :: Map String GeneratedModule
   } -> Effect Unit
-emitWorkspace { outDir, devMode, threaded, libMode, libName, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
+emitWorkspace { outDir, devMode, threaded, libMode, libName, mainModule, pruneUnreachable, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
   let
     metaByKey = Map.fromFoldable $ map (\(Module mod) ->
       let dotted = unwrap mod.name
@@ -108,6 +109,7 @@ emitWorkspace { outDir, devMode, threaded, libMode, libName, mainModule, cargoCa
     , libMode
     , libName
     , mainModule
+    , pruneUnreachable
     , cargoCatalog
     , ffiPaths
     , fieldRenameMap
@@ -126,6 +128,7 @@ emitWorkspaceIncremental ::
   , libMode :: Boolean
   , libName :: Maybe String
   , mainModule :: String
+  , pruneUnreachable :: Boolean
   , cargoCatalog :: CargoCatalog
   , ffiPaths :: Map String String
   , fieldRenameMap :: Map String String
@@ -136,7 +139,7 @@ emitWorkspaceIncremental ::
   , allModules :: Map String WorkspaceModule
   , loadCachedRust :: String -> Effect (Maybe GeneratedModule)
   } -> Effect (Map String WrittenCrateShas)
-emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules, loadCachedRust } = do
+emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModule, pruneUnreachable, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules, loadCachedRust } = do
   jobs <- Parallel.defaultJobs
   let
     importsOf = case _ of
@@ -230,8 +233,11 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
           <> (if runsAff then [ "Effect_Aff" ] else [])
           <> Array.filter (\m -> Map.member m allModules) (map _.modName usedValueEnums)
       allGroupNodes = map (\r -> { deps: r.directDeps, codeSize: r.codeSize }) resolvedAll
-      activeModKeys =
-        Set.toUnfoldable (Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes) :: Array String
+      reachableModSet = Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes
+      activeModKeys = selectActiveWorkspaceModules
+        { useGrouped, pruneUnreachable, threaded, reachableModSet, ffiPaths, decodeCrates: decodeCrateList
+        , resolvedAll: map (\r -> { directDeps: r.directDeps, cargo: r.cargo, fresh: r.fresh }) resolvedAll
+        }
       activeModSet = Set.fromFoldable activeModKeys
   releaseLtoEnv <- Process.lookupEnv "PURUST_RELEASE_LTO"
   let releaseProfileExtra = case releaseLtoEnv of

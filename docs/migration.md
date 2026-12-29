@@ -20,7 +20,7 @@ libraries (no JavaScript FFI) work directly from the PureScript Registry with no
 override.
 
 <!-- purust:libraries-migration:start -->
-Pinned revisions for `v1.4.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.4.0/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all 57 ports):
+Pinned revisions for `v1.5.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.5.0/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all 57 ports):
 
 ```yaml
 workspace:
@@ -29,7 +29,7 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/purust-prelude.git
-      ref: 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
+      ref: 793aabc89ae034e4dc07a67090d5580303996167
     effect:
       git: https://github.com/0x000000000000000000001/purust-effect.git
       ref: b81bad29d4ed3ee3525611112e6c6f8e72935cf8

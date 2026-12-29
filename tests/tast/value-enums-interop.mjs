@@ -90,7 +90,7 @@ fn main() {
     assert!(matches!(ord_ffi::Data_Ord_ordIntImpl(LT, EQ, GT, 2, 2), EQ));
     assert!(matches!(ord_ffi::Data_Ord_ordIntImpl(LT, EQ, GT, 3, 2), GT));
     assert!(matches!(ord_ffi::Data_Ord_ordNumberImpl(LT, EQ, GT, 1.5, 1.0), GT));
-    assert!(matches!(ord_ffi::Data_Ord_ordNumberImpl(LT, EQ, GT, f64::NAN, 1.0), EQ));
+    assert!(matches!(ord_ffi::Data_Ord_ordNumberImpl(LT, EQ, GT, f64::NAN, 1.0), GT));
     assert!(matches!(ord_ffi::Data_Ord_ordCharImpl(LT, EQ, GT, 'a', 'b'), LT));
     assert!(matches!(ord_ffi::Data_Ord_ordStringImpl(LT, EQ, GT, "a".into(), "b".into()), LT));
     assert!(matches!(ord_ffi::Data_Ord_ordBooleanImpl(LT, EQ, GT, false, true), LT));

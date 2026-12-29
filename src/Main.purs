@@ -462,7 +462,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
       Nothing -> pure unit
       Just r -> Ref.modify_ (\st -> st { resolvedFfiPaths = Array.fromFoldable (Map.values ffiPaths) }) r
     emitWorkspace
-      { outDir, devMode, threaded, libMode, libName, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
+      { outDir, devMode, threaded, libMode, libName, mainModule, pruneUnreachable: useMu, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
       , allShapes: finalShapes, globalArities, finalModules, allModules
       }
     PboCache.beginPurmetaBuild

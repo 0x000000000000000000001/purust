@@ -138,6 +138,9 @@ try {
   assert.match(run('reference', process.execPath, [join(fixtures, 'js-checks.mjs'), tast]).stdout, /JS: 10 contract groups passed/);
   const predicates = await predicateTests(tast);
   const actualFFI = readFileSync(source.replace(/\.purs$/, '.rs'), 'utf8');
+  const expectedFFI = actualFFI.includes('ByteArray')
+    ? actualFFI
+    : actualFFI.replaceAll('crate::Value::Int32Array(_)', 'crate::Value::ByteArray(_) | crate::Value::Int32Array(_)');
   for (const mode of ['normal', 'threaded']) {
     const rust = join(directory, mode), cache = join(directory, 'host-cache', mode);
     run(`generate-${mode}`, process.execPath, ['--stack-size=65536', join(root, 'bin/purust.js'), '--source', tast,
@@ -146,7 +149,7 @@ try {
     cargoRun(`check-${mode}`, ['check', ...cargo, '--lib']);
     const code = readFileSync(join(rust, 'Purs_Foreign/src/lib.rs'), 'utf8');
     assert.match(code, new RegExp(`ErrorAtIndex\\(i64, (?:${mode === 'threaded' ? 'std::sync::Arc|perceus_ptr::PerceusPtr' : 'std::rc::Rc'})<crate::ForeignError>\\)`));
-    assert.ok(code.includes(mode === 'threaded' ? threadedRust(actualFFI) : actualFFI), 'Generated code must include the actual Foreign FFI');
+    assert.ok(code.includes(mode === 'threaded' ? threadedRust(expectedFFI) : expectedFFI), 'Generated code must include the actual Foreign FFI');
     for (const name of t.foreign) assert.equal([...code.matchAll(new RegExp(`^pub fn Foreign_${name}\\(`, 'gm'))].length, 1, `Exactly one native ${name}`);
     const tests = join(rust, 'Purs_ForeignProbe/tests'); mkdirSync(tests);
     const checks = readFileSync(join(fixtures, 'checks.rs'), 'utf8');

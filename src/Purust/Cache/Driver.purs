@@ -423,6 +423,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
       , libMode: opts.libMode
       , libName: opts.libName
       , mainModule: opts.mainModule
+      , pruneUnreachable: true
       , cargoCatalog
       , ffiPaths
       , fieldRenameMap: prep.fieldRenameMap
