@@ -534,8 +534,8 @@ pub fn Main_negInfVal() -> f64 { f64::NEG_INFINITY }
       const ufBody = sliceFn('Main_localUnionFind');
       assert.ok(ufBody.includes('_impl__st') && ufBody.includes('&mut std::vec::Vec<i32>') && !ufBody.includes('Data_Array_ST_new_now'),
         `${mode}: localUnionFind must unbox parent STArray via local recursive __st worker:\n${ufBody}`);
-      // Verify runMutual unboxes arr into stack Vec<i32> and calls Main_mutEven__st directly!
-      const rmBody = sliceFn('Main_runMutual');
+      // Verify runMutual (or Main_main when PBO inlines the 3-line wrapper) unboxes arr into stack Vec<i32> and calls Main_mutEven__st directly!
+      const rmBody = mainRs.includes('pub fn Main_runMutual') ? sliceFn('Main_runMutual') : sliceFn('Main_main');
       assert.ok(rmBody.includes('Main_mutEven__st') && !rmBody.includes('Data_Array_ST_new_now'),
         `${mode}: runMutual must unbox arr and call Main_mutEven__st directly:\n${rmBody}`);
       // Verify localHelperInts and lexerHelper unbox STArray without Data_Array_ST_new_now!

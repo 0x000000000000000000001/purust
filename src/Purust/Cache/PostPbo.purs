@@ -32,10 +32,11 @@ import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..), ModuleName(..))
 import PureScript.Backend.Optimizer.Semantics (InlineDirectiveMap, OptimizationProfile(..))
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.PurlogDemand
-  ( computePurlogDemand
+  ( cachedPostPboStateFor
+  , computePurlogDemand
   , extractBackendDeclRefs
+  , findWokenCachedModules
   , formatPostPboDemandSummary
-  , isCachedPostPboSound
   , pruneBackendModuleWithDemand
   )
 import Purust.Cache.Store (LoadedEntry, PreloadedBuild)
@@ -205,9 +206,7 @@ runPostPboOptimizeAndGenerate cfg = do
   ) (Map.toUnfoldable freshOpt0 :: Array _)
   let freshRefs0 = Map.fromFoldable freshRefsArr0
       postPboDemand0 = solvePostPbo freshRefs0 restored0
-      wokenNames = Array.mapMaybe (\(Tuple name entry) ->
-        if isCachedPostPboSound postPboDemand0 name entry.meta then Nothing else Just name
-      ) (Map.toUnfoldable restored0 :: Array _)
+      wokenNames = findWokenCachedModules postPboDemand0 (map _.meta restored0)
 
   { freshOptFinal, freshRefsFinal, postPboDemand } <-
     if Array.null wokenNames then
@@ -276,11 +275,9 @@ runPostPboOptimizeAndGenerate cfg = do
   emittedArr <- liftEffect $ Parallel.parMapEffect cfg.jobs (\(Tuple name opt) -> do
     let pruned = pruneBackendModuleWithDemand postPboDemand opt.coreFnMod opt.backendMod
         rawRefs = fromMaybe Map.empty (Map.lookup name freshRefsFinal)
-        isWhole = not postPboDemand.enabled || Set.member name postPboDemand.wholeReachableMods
-        liveDecls = fromMaybe Set.empty (Map.lookup name postPboDemand.reachableDeclsByMod)
-        extDecls = fromMaybe Set.empty (Map.lookup name postPboDemand.extDemandedByMod)
+        st = cachedPostPboStateFor postPboDemand name
     inp <- cfg.lookupOrReadInput pruned.coreFnMod
     res <- generateModuleRust cfg.emitEnv inp pruned.coreFnMod pruned.backendMod opt.externalCross
-    pure { res, backend: opt.backendMod, modCross: opt.modCross, coreFn: pruned.coreFnMod, postPboRefs: rawRefs, postPboWhole: isWhole, postPboLive: liveDecls, postPboExt: extDecls }
+    pure { res, backend: opt.backendMod, modCross: opt.modCross, coreFn: pruned.coreFnMod, postPboRefs: rawRefs, postPboWhole: st.postPboWhole, postPboLive: st.postPboLiveDecls, postPboExt: st.postPboExtDecls }
   ) (Map.toUnfoldable freshOptFinal :: Array _)
   liftEffect $ for_ emittedArr cfg.publish

@@ -981,6 +981,8 @@ test('cross-module monomorphization invalidates cached defining modules across i
 foreign import addInt :: Int -> Int -> Int
 foreign import addNum :: Number -> Number -> Number
 foreign import appendStr :: String -> String -> String
+foreign import subOne :: Int -> Int
+foreign import isPos :: Int -> Boolean
 
 class Comb a where
   comb :: a -> a -> a
@@ -995,7 +997,9 @@ instance combStr :: Comb String where
   comb = appendStr
 
 combineTwice :: forall a. Comb a => a -> a -> a
-combineTwice x y = comb (comb x y) y
+combineTwice x y = go 2 x
+  where
+  go n acc = if isPos n then go (subOne n) (comb acc y) else acc
 `);
     writeFileSync(join(dir, 'src/ClassDef.rs'), `
 pub fn ClassDef_addInt(a: i64, b: i64) -> i64 { a.wrapping_add(b) }
@@ -1003,6 +1007,8 @@ pub fn ClassDef_addNum(a: f64, b: f64) -> f64 { a + b }
 pub fn ClassDef_appendStr(a: crate::PursString, b: crate::PursString) -> crate::PursString {
     crate::PursString::from(format!("{}{}", a.as_str(), b.as_str()))
 }
+pub fn ClassDef_subOne(n: i64) -> i64 { n.wrapping_sub(1) }
+pub fn ClassDef_isPos(n: i64) -> bool { n > 0 }
 `);
     writeFileSync(join(dir, 'src/Main.rs'), `
 pub fn Main_showInt(a: i64) -> crate::PursString { crate::PursString::from(a.to_string()) }

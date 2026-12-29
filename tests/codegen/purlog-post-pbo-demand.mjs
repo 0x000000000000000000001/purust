@@ -14,7 +14,7 @@
 //      Boolean, String, Record, ADT, and newtype in both Rc and Arc modes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -206,6 +206,100 @@ main = do
     assert.equal(resOff.status, 0, `OFF emit failed:\n${resOff.stdout}\n${resOff.stderr}`);
     const inlineRsOff = readFileSync(join(outOff, 'Purs_InlineLib/src/lib.rs'), 'utf8');
     assert.match(inlineRsOff, /fn InlineLib_mkSummary\b/, 'PURUST_NO_POST_PBO_DEMAND=1 must keep pre-PBO mkSummary');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Post-PBO incremental cache wakes up previously pruned modules when new bindings become demanded', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'purust-post-pbo-wakeup-'));
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/WakeLib.purs'), `module WakeLib
+  ( tinyInline
+  , heavyHelper
+  ) where
+
+import Prelude
+
+tinyInline :: Int -> Int
+tinyInline x = x + 1
+
+heavyStepA :: Int -> Int -> Int
+heavyStepA i acc
+  | i <= 0 = acc
+  | otherwise = heavyStepB (i - 1) (acc + i)
+
+heavyStepB :: Int -> Int -> Int
+heavyStepB i acc
+  | i <= 0 = acc
+  | otherwise = heavyStepA (i - 1) (acc + i)
+
+heavyHelper :: Int -> Int
+heavyHelper n = heavyStepA n 0
+`);
+    writeFileSync(join(dir, 'src/Main.rs'), `
+pub fn Main_runtimeArg() -> i64 { 10 }
+`);
+
+    const sources = [...collectSources(), join(dir, 'src/**/*.purs')];
+    const cacheDir = join(dir, 'cache');
+    const outDir = join(dir, 'out');
+    const binPath = join(dir, 'app');
+    const wakeRsPath = join(outDir, 'Purs_WakeLib/src/lib.rs');
+
+    const runBuild = () => {
+      const res = spawnSync(launcher, [
+        ...sources.flatMap((s) => ['--sources', s]),
+        '--output', cacheDir,
+        '--out', outDir,
+        '--main', 'Main',
+        '--bin', binPath,
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, PURUST_JS: '1', CARGO_BUILD_JOBS: '2' },
+      });
+      assert.equal(res.status, 0, `build failed:\n${res.stdout}\n${res.stderr}`);
+      const run = spawnSync(binPath, [], { encoding: 'utf8' });
+      assert.equal(run.status, 0, `run failed:\n${run.stdout}\n${run.stderr}`);
+      return run.stdout.trim();
+    };
+
+    // Step 1: Main only calls tinyInline (fully inlined by PBO -> WakeLib pruned on disk!).
+    writeFileSync(join(dir, 'src/Main.purs'), `module Main (main) where
+import Prelude
+import Effect (Effect)
+import Effect.Console (log)
+import WakeLib (tinyInline)
+foreign import runtimeArg :: Int
+main :: Effect Unit
+main = log (show (tinyInline (runtimeArg + 31)))
+`);
+    assert.equal(runBuild(), '42');
+    const rsStep1 = readFileSync(wakeRsPath, 'utf8');
+    assert.doesNotMatch(rsStep1, /fn WakeLib_tinyInline\b/, 'step 1: tinyInline must be pruned post-PBO');
+    assert.doesNotMatch(rsStep1, /fn WakeLib_heavyHelper\b/, 'step 1: dead heavyHelper must be pruned post-PBO');
+    assert.doesNotMatch(rsStep1, /fn WakeLib_heavyStepA\b/, 'step 1: dead heavyStepA must be pruned post-PBO');
+
+    // Step 2: Edit Main ONLY (WakeLib untouched on disk!) to call heavyHelper -> WakeLib MUST wake up!
+    writeFileSync(join(dir, 'src/Main.purs'), `module Main (main) where
+import Prelude
+import Effect (Effect)
+import Effect.Console (log)
+import WakeLib (heavyHelper, tinyInline)
+foreign import runtimeArg :: Int
+main :: Effect Unit
+main = log (show (tinyInline (runtimeArg + 31)) <> ":" <> show (heavyHelper runtimeArg))
+`);
+    assert.equal(runBuild(), '42:55');
+    const rsStep2 = readFileSync(wakeRsPath, 'utf8');
+    assert.match(rsStep2, /pub fn WakeLib_heavyStep[AB]\b|pub fn WakeLib_heavyHelper\b/,
+      'step 2: woken WakeLib must re-emit live recursive helper');
+
+    // Step 3: No-op rebuild hits cache cleanly and preserves WakeLib mtime.
+    const mtimeBefore = statSync(wakeRsPath).mtimeMs;
+    assert.equal(runBuild(), '42:55');
+    assert.equal(statSync(wakeRsPath).mtimeMs, mtimeBefore, 'step 3: no-op rebuild must preserve WakeLib mtime');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

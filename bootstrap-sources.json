@@ -10,7 +10,7 @@
   },
   "optimizer": {
     "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
-    "rev": "726978082a10df216de4966a805f8be2cb321edf"
+    "rev": "a3f7f8cb2cd96d11363ca3452c18773d1f3300cd"
   },
   "kernel": {
     "url": "https://github.com/0x000000000000000000001/purwgsl.git",

@@ -18,6 +18,8 @@ module Purust.Analysis.PurlogDemand
   , extractBackendDeclRefs
   , pruneBackendModuleWithDemand
   , isCachedPostPboSound
+  , cachedPostPboStateFor
+  , findWokenCachedModules
   ) where
 
 import Prelude
@@ -41,10 +43,8 @@ import PureScript.Backend.Optimizer.CoreFn
   , Expr(..)
   , Ident(..)
   , Module(..)
-  , Qualified(..)
   )
-import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.PostPboDemand as PPD
 import Purlog.Demand
   ( DemandResult
   , DemandStats
@@ -287,11 +287,7 @@ formatDemandSummary demand =
        <> " wholeMods=" <> show st.wholeMods
 
 formatPostPboDemandSummary :: PurlogDemandResult -> String
-formatPostPboDemandSummary demand =
-  let st = demand.stats
-  in "[purust] purlog post-pbo demand: live=" <> show st.liveDecls <> "/" <> show st.totalDecls
-       <> " dead=" <> show st.deadDecls <> " ext=" <> show st.liveExtDemanded
-       <> " wholeMods=" <> show st.wholeMods
+formatPostPboDemandSummary = PPD.formatPostPboDemandSummary "purust"
 
 matchesDemandTag :: PurlogDemandResult -> String -> String -> Boolean
 matchesDemandTag demand modName monoSigHash =
@@ -316,19 +312,6 @@ isCtorExpr = case _ of
   ExprTypeApp _ inner _ -> isCtorExpr inner
   _ -> false
 
-isCtorNeutralExpr :: NeutralExpr -> Boolean
-isCtorNeutralExpr (NeutralExpr syn) = case syn of
-  CtorDef _ _ _ _ -> true
-  Typed _ inner -> isCtorNeutralExpr inner
-  _ -> false
-
-collectCoreFnCtorNames :: Array (Bind Ann) -> Set String
-collectCoreFnCtorNames = foldl collectCtors Set.empty
-  where
-  collectCtors acc = case _ of
-    NonRec (Binding _ (Ident nm) e) -> if isCtorExpr e then Set.insert nm acc else acc
-    Rec bs -> foldl (\a (Binding _ (Ident nm) e) -> if isCtorExpr e then Set.insert nm a else a) acc bs
-
 -- | Prune unreachable non-constructor bindings from a `CoreFn` module and narrow
 -- | `exports` to externally demanded symbols so dead `pub` cross-module companions
 -- | are never generated for module-internal bindings.
@@ -346,7 +329,7 @@ pruneModuleWithDemand demand mod@(Module m) =
         let
           liveSet = fromMaybe Set.empty (Map.lookup dotted demand.reachableDeclsByMod)
           extSet = fromMaybe Set.empty (Map.lookup dotted demand.extDemandedByMod)
-          ctorNames = collectCoreFnCtorNames m.decls
+          ctorNames = PPD.extractCoreFnCtorNames m.decls
           keepBinding (Binding _ (Ident nm) e) = Set.member nm liveSet || isCtorExpr e
           prunedDecls = Array.mapMaybe (\bind -> case bind of
             NonRec b -> if keepBinding b then Just (NonRec b) else Nothing
@@ -360,88 +343,32 @@ pruneModuleWithDemand demand mod@(Module m) =
         in
           Module (m { decls = prunedDecls, exports = prunedExports })
 
--- | Extract exact post-PBO global value references from an optimized
--- | `BackendModule` (after cross-module inlining, dictionary projection
--- | elimination, beta-reduction, and local specialization).
+-- | Delegate post-PBO AST reference extraction, `BackendModule` pruning, and
+-- | incremental cache wake-up soundness to shared `PureScript.Backend.Optimizer.PostPboDemand`.
 extractBackendDeclRefs :: BackendModule -> Map String (Array ValueRef)
-extractBackendDeclRefs backendMod =
-  let
-    selfMod = unwrap backendMod.name
-    addQual mbMod (Ident nm) acc =
-      Set.insert { mod: fromMaybe selfMod (map unwrap mbMod), ident: nm } acc
-    collectNeutral acc (NeutralExpr syn) =
-      let
-        acc1 = case syn of
-          Var (Qualified mbMod id_) -> addQual mbMod id_ acc
-          CtorSaturated (Qualified mbMod id_) _ _ _ _ -> addQual mbMod id_ acc
-          Accessor _ (GetCtorField (Qualified mbMod id_) _ _ _ _ _) -> addQual mbMod id_ acc
-          _ -> acc
-      in
-        foldl collectNeutral acc1 syn
-  in
-    foldl (\acc grp ->
-      foldl (\m (Tuple (Ident nm) expr) ->
-        Map.insert nm (Array.fromFoldable (collectNeutral Set.empty expr)) m
-      ) acc grp.bindings
-    ) Map.empty backendMod.bindings
+extractBackendDeclRefs = PPD.extractBackendDeclRefs
 
--- | Prune unreachable post-PBO bindings from an optimized `BackendModule` and
--- | narrow both `BackendModule.exports` and `CoreFn.Module.exports` to the
--- | surviving externally demanded symbols before Rust code generation.
 pruneBackendModuleWithDemand
   :: PurlogDemandResult
   -> Module Ann
   -> BackendModule
   -> { coreFnMod :: Module Ann, backendMod :: BackendModule }
-pruneBackendModuleWithDemand demand coreFnMod@(Module m) backendMod =
-  if not demand.enabled then
-    { coreFnMod, backendMod }
-  else
-    let
-      dotted = unwrap backendMod.name
-    in
-      if Set.member dotted demand.wholeReachableMods then
-        { coreFnMod, backendMod }
-      else
-        let
-          liveSet = fromMaybe Set.empty (Map.lookup dotted demand.reachableDeclsByMod)
-          extSet = fromMaybe Set.empty (Map.lookup dotted demand.extDemandedByMod)
-          ctorNames = collectCoreFnCtorNames m.decls
-          keepPair (Tuple (Ident nm) expr) =
-            Set.member nm liveSet || Set.member nm ctorNames || isCtorNeutralExpr expr
-          prunedGroups = Array.mapMaybe (\grp ->
-            let kept = Array.filter keepPair grp.bindings
-            in if Array.null kept then Nothing else Just (grp { bindings = kept })
-          ) backendMod.bindings
-          keepExport id_@(Ident nm) =
-            Set.member nm extSet || Map.member id_ backendMod.foreign || Set.member nm ctorNames
-          prunedCoreExports = Array.filter keepExport m.exports
-          prunedBackendExports = Set.filter keepExport backendMod.exports
-        in
-          { coreFnMod: Module (m { exports = prunedCoreExports })
-          , backendMod: backendMod { bindings = prunedGroups, exports = prunedBackendExports }
-          }
+pruneBackendModuleWithDemand = PPD.pruneBackendModule
 
--- | Verify whether a cached on-disk Rust crate generated with `(cachedWhole,
--- | cachedLive, cachedExt)` still contains every binding and public export
--- | demanded by the new post-PBO `PurlogDemandResult` (sound subset check).
+cachedPostPboStateFor :: PurlogDemandResult -> String -> PPD.CachedPostPboState
+cachedPostPboStateFor = PPD.cachedPostPboStateFor
+
 isCachedPostPboSound
   :: forall r
    . PurlogDemandResult
   -> String
   -> { postPboWhole :: Boolean, postPboLiveDecls :: Set String, postPboExtDecls :: Set String | r }
   -> Boolean
-isCachedPostPboSound demand modName cached =
-  if not demand.enabled then
-    cached.postPboWhole
-  else if cached.postPboWhole then
-    true
-  else if Set.member modName demand.wholeReachableMods then
-    false
-  else
-    let
-      needLive = fromMaybe Set.empty (Map.lookup modName demand.reachableDeclsByMod)
-      needExt = fromMaybe Set.empty (Map.lookup modName demand.extDemandedByMod)
-    in
-      Set.subset needLive cached.postPboLiveDecls
-        && Set.subset needExt cached.postPboExtDecls
+isCachedPostPboSound = PPD.isCachedPostPboSound
+
+findWokenCachedModules
+  :: forall r
+   . PurlogDemandResult
+  -> Map String { postPboWhole :: Boolean, postPboLiveDecls :: Set String, postPboExtDecls :: Set String | r }
+  -> Array String
+findWokenCachedModules = PPD.findWokenCachedModules
