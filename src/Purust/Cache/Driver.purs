@@ -41,7 +41,7 @@ import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), 
 import PureScript.Backend.Optimizer.Semantics as Semantics
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
-import Purust.Analysis.PurlogDemand (PurlogDemandResult, computePurlogDemand, demandHashForModule, emptyPurlogDemand, pruneModuleWithDemand)
+import Purust.Analysis.PurlogDemand (PurlogDemandResult, applyDemandTag, computePurlogDemand, emptyPurlogDemand, formatDemandSummary, matchesDemandTag, pruneModuleWithDemand, tagMonoSigMap)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (loadCargoCatalog)
@@ -175,25 +175,13 @@ runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart 
   case prep.autoThreadedReason of
     Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
     Nothing -> pure unit
-  when prep.purlogDemand.enabled $ liftEffect do
-    let st = prep.purlogDemand.stats
-    when opts.verbose $
-      logProgress ("[purust] purlog demand: live=" <> show st.liveDecls <> "/" <> show st.totalDecls <> " dead=" <> show st.deadDecls <> " ext=" <> show st.liveExtDemanded <> " wholeMods=" <> show st.wholeMods)
+  when (prep.purlogDemand.enabled && opts.verbose) $ liftEffect $ logProgress (formatDemandSummary prep.purlogDemand)
   let directives = if opts.devMode then baseDirectives0 else decoderSchemaDirectives opts.jsonSchemas prep.globalArities baseDirectives0
       session' = session { baseDirectives = directives }
       validLoaded =
         if opts.devMode then rawLoaded
-        else if prep.usedFastPath then
-          Map.filterWithKey (\name entry ->
-            if not prep.purlogDemand.enabled then
-              not (String.contains (Pattern ":pl:") entry.meta.monoSigHash)
-            else
-              let dTag = ":pl:" <> demandHashForModule prep.purlogDemand name
-              in String.contains (Pattern dTag) entry.meta.monoSigHash
-          ) rawLoaded
-        else Map.filterWithKey (\name entry ->
-          Map.lookup name prep.effectiveMonoSigByMod == Just entry.meta.monoSigHash
-        ) rawLoaded
+        else if prep.usedFastPath then Map.filterWithKey (\name e -> matchesDemandTag prep.purlogDemand name e.meta.monoSigHash) rawLoaded
+        else Map.filterWithKey (\name e -> Map.lookup name prep.effectiveMonoSigByMod == Just e.meta.monoSigHash) rawLoaded
   preloaded <- liftEffect $ Store.promotePrefix session' prep.globalLayoutHash validLoaded
   let hasCandidates = not (Map.isEmpty preloaded.candidates)
 
@@ -496,12 +484,7 @@ runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart 
             , rcPborrowFns: item.modCross.rcPborrow
             , unboxedRetFns: item.modCross.unboxedRet
             , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers, stringIntoFns: item.modCross.stringInto, strBuilderWorkers: item.modCross.strBuilderWorkers, valBorrowFns: item.modCross.valBorrow
-            , monoSigHash:
-                let rawBase = fromMaybe sum.monoSigHash (Map.lookup name prep.effectiveMonoSigByMod)
-                    base = case String.indexOf (Pattern ":pl:") rawBase of
-                      Just i -> String.take i rawBase
-                      Nothing -> rawBase
-                in if not prep.purlogDemand.enabled then base else base <> ":pl:" <> demandHashForModule prep.purlogDemand name
+            , monoSigHash: applyDemandTag prep.purlogDemand name (fromMaybe sum.monoSigHash (Map.lookup name prep.effectiveMonoSigByMod))
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
             , crateImports: item.res.generated.imports
@@ -761,9 +744,7 @@ finalizePrepared opts usePurlog usedFastPath freshModules freshInputs freshSumma
     purlogDemand =
       if not usePurlog then emptyPurlogDemand
       else computePurlogDemand opts.mainModule allReachSummaries
-    effectiveMonoSigByMod' =
-      if not purlogDemand.enabled then effectiveMonoSigByMod
-      else Map.fromFoldable (map (\(Tuple name sig) -> Tuple name (sig <> ":pl:" <> demandHashForModule purlogDemand name)) (Map.toUnfoldable effectiveMonoSigByMod :: Array _))
+    effectiveMonoSigByMod' = tagMonoSigMap purlogDemand effectiveMonoSigByMod
     threaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust autoThreadedReason)
     ffiDirectByMod =
       if opts.devMode then Map.empty

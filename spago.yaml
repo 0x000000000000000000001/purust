@@ -35,7 +35,8 @@ workspace:
     mu:
       path: "../../mu-purust"
     purlog:
-      path: "../../purlog"
+      git: https://github.com/0x000000000000000000001/purlog.git
+      ref: ab8023cc7a832726b90942d65002c73085f0842d
     purwgsl-kernel:
       path: "../../purwgsl/kernel"
     st:

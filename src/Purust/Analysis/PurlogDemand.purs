@@ -9,6 +9,10 @@ module Purust.Analysis.PurlogDemand
   , emptyPurlogDemand
   , computePurlogDemand
   , demandHashForModule
+  , formatDemandSummary
+  , matchesDemandTag
+  , applyDemandTag
+  , tagMonoSigMap
   , pruneModuleWithDemand
   ) where
 
@@ -239,6 +243,30 @@ demandHashForModule demand modName =
         "EMPTY"
       else
         Bin.sha256Utf8 (String.joinWith "," live <> "\x00" <> String.joinWith "," ext)
+
+formatDemandSummary :: PurlogDemandResult -> String
+formatDemandSummary demand =
+  let st = demand.stats
+  in "[purust] purlog demand: live=" <> show st.liveDecls <> "/" <> show st.totalDecls
+       <> " dead=" <> show st.deadDecls <> " ext=" <> show st.liveExtDemanded
+       <> " wholeMods=" <> show st.wholeMods
+
+matchesDemandTag :: PurlogDemandResult -> String -> String -> Boolean
+matchesDemandTag demand modName monoSigHash =
+  if not demand.enabled then not (String.contains (Pattern ":pl:") monoSigHash)
+  else String.contains (Pattern (":pl:" <> demandHashForModule demand modName)) monoSigHash
+
+applyDemandTag :: PurlogDemandResult -> String -> String -> String
+applyDemandTag demand modName rawSig =
+  let base = case String.indexOf (Pattern ":pl:") rawSig of
+        Just i -> String.take i rawSig
+        Nothing -> rawSig
+  in if not demand.enabled then base else base <> ":pl:" <> demandHashForModule demand modName
+
+tagMonoSigMap :: PurlogDemandResult -> Map String String -> Map String String
+tagMonoSigMap demand sigs =
+  if not demand.enabled then sigs
+  else Map.fromFoldable (map (\(Tuple name sig) -> Tuple name (applyDemandTag demand name sig)) (Map.toUnfoldable sigs :: Array _))
 
 isCtorExpr :: Expr Ann -> Boolean
 isCtorExpr = case _ of

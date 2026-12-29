@@ -72,6 +72,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Dependencies`<br>`src/Purust/Dependencies.purs` | Prepare | Computes transitive module import graphs for crates and pruning. |
 | `Purust.Analysis.LocalNames`<br>`src/Purust/Analysis/LocalNames.purs` | Prepare | Assigns deterministic collision-free local Rust variable names across nested scopes. |
 | `Purust.Analysis.ModuleMetadata`<br>`src/Purust/Analysis/ModuleMetadata.purs` | Prepare | Builds global arities, class field tables, and record shape inventories across modules. |
+| `Purust.Analysis.PurlogDemand`<br>`src/Purust/Analysis/PurlogDemand.purs` | Prepare | Whole-program release declaration reachability, export demand, and dead-declaration pruning backed by shared `Purlog.Demand`. |
 | `Purust.Analysis.RecordLayouts`<br>`src/Purust/Analysis/RecordLayouts.purs` | Prepare | Whole-program uniform-scalar layout analysis for closed PureScript records with `DynamicRecord` widening fallback. |
 | `Purust.Analysis.RecordLayoutKinds`<br>`src/Purust/Analysis/RecordLayoutKinds.purs` | Prepare | Field-kind types, physical layout bounds, and Rust boxing/unboxing templates for closed record layouts. |
 

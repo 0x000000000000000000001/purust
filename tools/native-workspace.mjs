@@ -25,7 +25,14 @@ export function nativeWorkspaceConfig(root) {
       packages.set(name.slice('purust-'.length), directory);
     }
   }
+  const purlogDir = process.env.PURUST_PURLOG_DIR && existsSync(join(process.env.PURUST_PURLOG_DIR, 'spago.yaml'))
+    ? resolve(process.env.PURUST_PURLOG_DIR)
+    : null;
+  const purlogEntry = purlogDir
+    ? `    purlog:\n      path: ${JSON.stringify(purlogDir)}\n`
+    : '    purlog:\n      git: https://github.com/0x000000000000000000001/purlog.git\n      ref: ab8023cc7a832726b90942d65002c73085f0842d\n';
   return section.join('\n').trimEnd() + '\nworkspace:\n  packageSet:\n    registry: 77.10.1\n  extraPackages:\n' +
+    purlogEntry +
     [...packages].map(([name, directory]) => `    ${name}:\n      path: ${JSON.stringify(directory)}\n`).join('');
 }
 

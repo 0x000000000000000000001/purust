@@ -16,6 +16,10 @@
     "url": "https://github.com/0x000000000000000000001/purwgsl.git",
     "rev": "89e6444d3868646c2055f9d95e597e2e1314bbe1"
   },
+  "purlog": {
+    "url": "https://github.com/0x000000000000000000001/purlog.git",
+    "rev": "ab8023cc7a832726b90942d65002c73085f0842d"
+  },
   "nativeHost": {
     "gopurs": {
       "version": "1.6.0",

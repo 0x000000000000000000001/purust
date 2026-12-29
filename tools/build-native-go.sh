@@ -73,6 +73,14 @@ cp "$ROOT/spago.lock" "$WORK/spago.lock"
   echo "      path: \"$PBO_DIR\""
   echo "    mu:"
   echo "      path: \"$MU_DIR\""
+  if [[ -n "${PURUST_PURLOG_DIR:-}" && -d "$PURUST_PURLOG_DIR" ]]; then
+    echo "    purlog:"
+    echo "      path: \"$PURUST_PURLOG_DIR\""
+  else
+    echo "    purlog:"
+    echo "      git: https://github.com/0x000000000000000000001/purlog.git"
+    echo "      ref: ab8023cc7a832726b90942d65002c73085f0842d"
+  fi
   echo "    purwgsl-kernel:"
   echo "      path: \"$HTDOCS/purwgsl/kernel\""
   for d in "$LIB_ROOT"/gopurs-*; do

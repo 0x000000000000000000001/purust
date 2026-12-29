@@ -280,6 +280,7 @@ function main() {
     ["mu", sources.frontend, "library", "required"],
     ["purescript-backend-optimizer", sources.optimizer, "library", "required"],
     ["purwgsl", sources.kernel, "library", "required"],
+    ["purlog", sources.purlog, "library", "required"],
     ["purescript-tast", sources.compiler, "application", "optional"],
     ...Object.entries(sources.libraries ?? {}).map(([name, src]) => [`purust-${name}`, src, "library", "optional"]),
   ];
