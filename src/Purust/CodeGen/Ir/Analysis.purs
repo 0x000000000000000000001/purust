@@ -56,8 +56,14 @@ uniqueRecordShapeForField renames knownShapes prop =
     _ -> Nothing
 
 continuesLoop :: String -> Maybe LoopContext -> NeutralExpr -> Boolean
-continuesLoop currentMod mbLoop = go Set.empty
+continuesLoop currentMod mbLoop expr = go Set.empty expr == 2
   where
+  -- 0 = may return a value, 1 = always diverges (Fail), 2 = diverges and continues loop
+  combine a b
+    | a == 0 || b == 0 = 0
+    | a == 2 || b == 2 = 2
+    | otherwise = 1
+
   callee (NeutralExpr (Typed _ inner)) = callee inner
   callee (NeutralExpr (Syn.TypeApp inner _)) = callee inner
   callee (NeutralExpr (Var qualified@(Qualified _ (Ident name)))) =
@@ -73,6 +79,7 @@ continuesLoop currentMod mbLoop = go Set.empty
     _ -> Nothing
 
   go joins (NeutralExpr syntax) = case syntax of
+    Fail _ -> 1
     Typed _ inner -> go joins inner
     Syn.TypeApp inner _ -> go joins inner
     EffectDefer inner -> go joins inner
@@ -80,22 +87,28 @@ continuesLoop currentMod mbLoop = go Set.empty
     Let mbId lvl val body ->
       let nm = localIdentOf mbId lvl
           joins' = case unitJoinBody val of
-            Just jb | go joins jb -> Set.insert nm joins
+            Just jb | go joins jb == 2 -> Set.insert nm joins
             _ -> Set.delete nm joins
       in go joins' body
     LetRec _ _ body -> go joins body
-    Branch branches fallback -> go joins fallback && Array.all (\(Pair _ body) -> go joins body) (NonEmptyArray.toArray branches)
+    Branch branches fallback ->
+      Array.foldl
+        (\acc (Pair _ body) -> if acc == 0 then 0 else combine acc (go joins body))
+        (go joins fallback)
+        (NonEmptyArray.toArray branches)
     App fn args ->
-      (NonEmptyArray.length args == 1 && maybe false (\ln -> Set.member ln joins) (localVarName fn))
+      if (NonEmptyArray.length args == 1 && maybe false (\ln -> Set.member ln joins) (localVarName fn))
         || case mbLoop, callee fn of
           Just loop, Just name -> loop.tco && name == loop.name && NonEmptyArray.length args == Array.length loop.params
           _, _ -> false
+      then 2 else 0
     UncurriedApp fn args ->
-      (Array.length args == 1 && maybe false (\ln -> Set.member ln joins) (localVarName fn))
+      if (Array.length args == 1 && maybe false (\ln -> Set.member ln joins) (localVarName fn))
         || case mbLoop, callee fn of
           Just loop, Just name -> loop.tco && name == loop.name && Array.length args == Array.length loop.params
           _, _ -> false
-    _ -> false
+      then 2 else 0
+    _ -> 0
 
 paramIsInvariantInSelfCalls :: String -> String -> Int -> String -> NeutralExpr -> Boolean
 paramIsInvariantInSelfCalls currentMod fnName pIdx pName = go
