@@ -26,10 +26,10 @@ import Purust.Opt.LoopVecOpt (worklistSlotExprType)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, localVarName, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent, sharedAdtUnboxInner)
 import Purust.CodeGen.Ir.Core (isUnconvertedLocal, inferTypeExpr)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, matchUnboxedVarAccess)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, matchUnboxedVarAccess, unboxedVarRefValExpr)
 import Purust.CodeGen.List.Analysis (matchStackListHeadAccess)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, emitUnboxedVarAs, matchUnboxedVarBorrowedAdt)
-import Purust.CodeGen.ReuseContextOps (isSpecialLocalVar)
+import Purust.CodeGen.ReuseContextOps (canBorrowLocalExpr, isSpecialLocalVar)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 import Purust.Opt.ArenaRegion.Emit (emitArenaRcInRef)
 
@@ -464,25 +464,17 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                       Just ("{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> recRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show propK <> ") } }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }")
                     _ -> Nothing
             NeutralExpr (Accessor recBase (GetProp propK))
-              | Just recRef <- (case stripCodegenWrappers recBase of
-                  NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod _) _ (ProperName "Maybe") (Ident "Just") _ 0))
-                    | (mbMod == Just (ModuleName "Data.Maybe") || (isNothing mbMod && currentMod == "Data_Maybe"))
-                    , Just mbNm <- localVarName mbBase ->
-                        case Map.lookup mbNm reuseContext.unboxedVars of
-                          Just UnboxedMaybeRef ->
-                            Just ("(match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() })")
-                          Just (UnboxedMaybe fTy)
-                            | codegenExprTypeWithValueEnums valueEnums currentMod false fTy == "crate::UnknownType" ->
-                            Just ("(match &" <> mbNm <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
-                          _ -> Nothing
-                  NeutralExpr (Accessor tupBase (GetCtorField (Qualified tMbMod _) _ (ProperName "Tuple") (Ident "Tuple") _ tIdx))
-                    | (tMbMod == Just (ModuleName "Data.Tuple") || (isNothing tMbMod && currentMod == "Data_Tuple"))
-                    , (tIdx == 0 || tIdx == 1)
-                    , Just tNm <- localVarName tupBase
-                    , Just tv <- Map.lookup tNm reuseContext.borrowedTupleVars
-                    , not (tIdx == 0 && tv.kIsStr) ->
-                        Just (if tIdx == 0 then tv.kVar else tv.vVar)
-                  _ -> Nothing)
+              | Just recRef <- (case unboxedVarRefValExpr valueEnums currentMod reuseContext.unboxedVars recBase of
+                  Just uv -> Just uv.refExpr
+                  Nothing -> case stripCodegenWrappers recBase of
+                    NeutralExpr (Accessor tupBase (GetCtorField (Qualified tMbMod _) _ (ProperName "Tuple") (Ident "Tuple") _ tIdx))
+                      | (tMbMod == Just (ModuleName "Data.Tuple") || (isNothing tMbMod && currentMod == "Data_Tuple"))
+                      , (tIdx == 0 || tIdx == 1)
+                      , Just tNm <- localVarName tupBase
+                      , Just tv <- Map.lookup tNm reuseContext.borrowedTupleVars
+                      , not (tIdx == 0 && tv.kIsStr) ->
+                          Just (if tIdx == 0 then tv.kVar else tv.vVar)
+                    _ -> Nothing)
               , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
               , operandType recBase == "crate::UnknownType"
               , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
@@ -648,7 +640,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
              _ | Just recPropCode <- emitRecPropBorrowedAdt innerTarget ->
                    recPropCode
              _ ->
-               let aliveForTarget = if isUnconvertedLocal operandType innerTarget
+               let aliveForTarget = if isUnconvertedLocal operandType innerTarget && canBorrowLocalExpr reuseContext innerTarget
                      then Set.difference targetAlive (freeVariables innerTarget)
                      else targetAlive
                    targetRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForTarget false innerTarget
@@ -673,7 +665,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
              _ | Just recPropCode <- emitRecPropBorrowedAdt innerTarget ->
                    recPropCode
              _ ->
-               let aliveForTarget = if isBorrowableLocal operandType innerTarget
+               let aliveForTarget = if isBorrowableLocal operandType innerTarget && canBorrowLocalExpr reuseContext innerTarget
                      then Set.difference targetAlive (freeVariables innerTarget)
                      else targetAlive
                    targetRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForTarget false innerTarget
@@ -681,20 +673,20 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                in onRef ("(" <> targetStr <> ").as_ref()")
          else if isValueEnum valueEnums modName actualClassName then
            if targetIsAny then
-             let aliveForTarget = if isUnconvertedLocal operandType innerTarget
+             let aliveForTarget = if isUnconvertedLocal operandType innerTarget && canBorrowLocalExpr reuseContext innerTarget
                    then Set.difference targetAlive (freeVariables innerTarget)
                    else targetAlive
                  targetRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForTarget false innerTarget
              in onRef ("(" <> targetRaw <> ").unwrap_class::<" <> enumName <> ">()")
            else
-             let aliveForTarget = if isBorrowableLocal operandType innerTarget
+             let aliveForTarget = if isBorrowableLocal operandType innerTarget && canBorrowLocalExpr reuseContext innerTarget
                    then Set.difference targetAlive (freeVariables innerTarget)
                    else targetAlive
                  targetRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForTarget false innerTarget
                  targetStr = boxUnbox renames valueEnums globalClassFields currentMod expectedBaseTy targetTy targetRaw
              in onRef ("&(" <> targetStr <> ")")
          else
-           let aliveForTarget = if isBorrowableLocal operandType innerTarget
+           let aliveForTarget = if isBorrowableLocal operandType innerTarget && canBorrowLocalExpr reuseContext innerTarget
                  then Set.difference targetAlive (freeVariables innerTarget)
                  else targetAlive
                targetRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForTarget false innerTarget

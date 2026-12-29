@@ -580,21 +580,25 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                              unchanged = localVarName exprI == Just f.varName || skipVar == Just f.varName
                              subF = Array.drop (i + 1) eFrees
                              aAlive = Set.unions [ curAlive, strMapFvs, unchangedVars, Array.foldl Set.union Set.empty subF ]
-                         in if unchanged then { prep: "", apply: "" }
+                         in if unchanged then { prep: "", bsi: "", mutApply: "", assign: "" }
                             else case Map.lookup f.varName linearFieldMap of
                               Just lm ->
-                                fromMaybe { prep: "", apply: "" } (emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive lm ("fld_" <> show i) exprI)
+                                let r = fromMaybe { prep: "", apply: "" } (emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive lm ("fld_" <> show i) exprI)
+                                in { prep: r.prep, bsi: "", mutApply: r.apply, assign: "" }
                               Nothing -> case Map.lookup f.varName queueFieldMap, Map.lookup f.varName strMapFields of
                                 Just ql, _ ->
                                   case emitTwoListQueueUpdate emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive ql ("fld_" <> show i) exprI of
-                                    Just upd -> upd
-                                    Nothing -> { prep: "", apply: "" }
+                                    Just upd -> { prep: upd.prep, bsi: "", mutApply: upd.apply, assign: "" }
+                                    Nothing -> { prep: "", bsi: "", mutApply: "", assign: "" }
                                 Nothing, Just lm ->
-                                  emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) (Set.delete f.varName strMapFieldSet) f.varName lm.varName ("flr_" <> show i) exprI
+                                  let r = emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) (Set.delete f.varName strMapFieldSet) f.varName lm.varName ("flr_" <> show i) exprI
+                                  in { prep: r.prep, bsi: "", mutApply: r.apply, assign: "" }
                                 Nothing, Nothing -> case Map.lookup f.varName batchStrMapFields of
                                   Just bsiVec ->
                                     { prep: ""
-                                    , apply: emitBatchStrInsertStmt emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) f.varName bsiVec ("bsi_" <> show i) exprI
+                                    , bsi: emitBatchStrInsertStmt emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) f.varName bsiVec ("bsi_" <> show i) exprI
+                                    , mutApply: ""
+                                    , assign: ""
                                     }
                                   Nothing -> case Map.lookup f.varName snocVecFields, matchArraySnoc currentMod f.varName exprI of
                                     Just vecNm, Just elE ->
@@ -615,14 +619,18 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                                               s0 = emitPushSlot wl.fstKind (Set.union aAlive (freeVariables tp.snd)) ("__wl_sn_0_" <> show i) tp.fst
                                               s1 = emitPushSlot wl.sndKind aAlive ("__wl_sn_1_" <> show i) tp.snd
                                           in { prep: s0.bind <> s1.bind
-                                             , apply: wl.nextVar <> ".push((" <> s0.var <> ", " <> s1.var <> ")); "
+                                             , bsi: ""
+                                             , mutApply: wl.nextVar <> ".push((" <> s0.var <> ", " <> s1.var <> ")); "
+                                             , assign: ""
                                              }
                                         _, _ ->
                                           let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive false elE
                                               ty = inferTypeExpr currentMod aritiesMap globalClassFields curBound elE
                                               code = boxUnbox renames valueEnums globalClassFields currentMod Any ty raw
                                           in { prep: "let __fl_sn_" <> show i <> ": crate::UnknownType = " <> code <> "; "
-                                             , apply: vecNm <> ".push(__fl_sn_" <> show i <> "); "
+                                             , bsi: ""
+                                             , mutApply: vecNm <> ".push(__fl_sn_" <> show i <> "); "
+                                             , assign: ""
                                              }
                                     _, _ ->
                                       let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive false exprI
@@ -630,10 +638,12 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                                           code = boxUnbox renames valueEnums globalClassFields currentMod f.ty ty raw
                                           tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
                                       in { prep: "let __fl_nx_" <> show i <> ": " <> tyStr <> " = " <> code <> "; "
-                                         , apply: f.varName <> " = __fl_nx_" <> show i <> "; "
+                                         , bsi: ""
+                                         , mutApply: ""
+                                         , assign: f.varName <> " = __fl_nx_" <> show i <> "; "
                                          }
                        ) fieldEntries
-                   in "{ " <> String.joinWith "" (map _.prep perField) <> String.joinWith "" (map _.apply perField) <> "}"
+                   in "{ " <> String.joinWith "" (map _.prep perField) <> String.joinWith "" (map _.bsi perField) <> String.joinWith "" (map _.mutApply perField) <> String.joinWith "" (map _.assign perField) <> "}"
                  updateCode = emitLeafUpdate cleanedReuse scalarLoopBound scalarLoopAlive rwStep
                  intBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": i64 = __fl_el;\n" else ""
                  numBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": f64 = __fl_el;\n" else ""

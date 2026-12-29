@@ -26,7 +26,7 @@ import Purust.CodeGen.List.Analysis (matchStackListHeadAccess, matchStackListTag
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarTagTest)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
@@ -40,7 +40,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           (inferTypeExpr currentMod aritiesMap globalClassFields bound operand)
         aliveForA = case op, unwrapType aTy of
           OpIsTag _, ADT _ _ _
-            | isBorrowableLocal operandType a -> Set.difference alive (freeVariables a)
+            | isBorrowableLocal operandType a && canBorrowLocalExpr reuseContext a -> Set.difference alive (freeVariables a)
           _, _ -> alive
         mkAStrRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForA false a
         -- `length (filter p xs)` counts matches without building the array.

@@ -9,6 +9,7 @@ module Purust.CodeGen.Ir.UnboxedVars
   , varUsesTagOrField
   , matchUnboxedVarAccess
   , unboxedAccessFieldTy
+  , unboxedVarRefValExpr
   , computeLocalRecordHelpers
   , disjointTupleMoveVars
   ) where
@@ -34,7 +35,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin)
-import Purust.CodeGen.TypeRepr (directCallName, exprChildren, extractAbsParams, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (FusedOptCall(..), StackUnboxedAdt, StackUnboxedCtor, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums, isValueEnum)
 
@@ -285,6 +286,55 @@ unboxedAccessFieldTy acc = case acc.kind, acc.path of
     [ "adt", c, idxStr ] -> Int.fromString idxStr >>= \i -> Map.lookup c u.ctors >>= \fs -> Array.index fs i
     _ -> Nothing
   _, _ -> Nothing
+
+-- | Borrow `&crate::UnknownType` directly from a field projection of an unboxed
+-- | local without reboxing or moving the container.
+unboxedVarRefValExpr
+  :: ValueEnums
+  -> String
+  -> Map String UnboxedRetKind
+  -> NeutralExpr
+  -> Maybe { varName :: String, refExpr :: String }
+unboxedVarRefValExpr valueEnums currentMod unboxedVars expr =
+  case matchUnboxedVarAccess currentMod unboxedVars expr of
+    Just acc ->
+      let tupExpr = case acc.kind of
+            UnboxedRightTupleUnpacked tv _ _ -> tv
+            _ -> acc.varName
+      in case acc.kind, acc.path of
+        UnboxedMaybeRef, "some" ->
+          Just { varName: acc.varName, refExpr: "(match " <> acc.varName <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() })" }
+        _, _ -> do
+          fTy <- unboxedAccessFieldTy acc
+          guard (codegenExprTypeWithValueEnums valueEnums currentMod true fTy == "crate::UnknownType")
+          refExpr <- case acc.path of
+            "t0" -> Just ("(&" <> tupExpr <> ".0)")
+            "t1" -> Just ("(&" <> tupExpr <> ".1)")
+            "some" -> Just ("(match &" <> acc.varName <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
+            "left" -> Just ("(match &" <> acc.varName <> " { std::result::Result::Err(ref __uf) => __uf, _ => unreachable!() })")
+            "right" -> Just ("(match &" <> acc.varName <> " { std::result::Result::Ok(ref __uf) => __uf, _ => unreachable!() })")
+            "rt0" -> Just ("(match &" <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => __uf, _ => unreachable!() })")
+            "rt1" -> Just ("(match &" <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => __uf, _ => unreachable!() })")
+            _ -> case acc.kind of
+              UnboxedAdt u -> case String.split (Pattern ":") acc.path of
+                [ "adt", c, idxStr ] -> do
+                  idx <- Int.fromString idxStr
+                  fs <- Map.lookup c u.ctors
+                  let pat = String.joinWith ", " (Array.mapWithIndex (\i _ -> if i == idx then "ref __uf" else "_") fs)
+                      fb = if Map.size u.ctors == 1 then "" else ", _ => unreachable!()"
+                  pure ("(match &" <> acc.varName <> " { crate::" <> u.tyName <> "::" <> c <> "(" <> pat <> ") => __uf" <> fb <> " })")
+                _ -> Nothing
+              _ -> Nothing
+          pure { varName: acc.varName, refExpr }
+    Nothing -> case stripCodegenWrappers expr of
+      NeutralExpr (Accessor base (GetProp k))
+        | Just bNm <- localVarName base
+        , Just (UnboxedRecord fs) <- Map.lookup bNm unboxedVars
+        , Just fIdx <- Array.findIndex (\(Tuple fk _) -> fk == k) fs
+        , Just (Tuple _ fTy) <- Array.index fs fIdx
+        , codegenExprTypeWithValueEnums valueEnums currentMod true fTy == "crate::UnknownType" ->
+            Just { varName: bNm, refExpr: "(&" <> bNm <> "." <> show fIdx <> ")" }
+      _ -> Nothing
 
 -- | Collect small same-module non-recursive helpers returning a record literal
 -- | so `(helper args).field` can project directly without allocating a heap

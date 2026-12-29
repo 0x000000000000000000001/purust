@@ -35,7 +35,7 @@ import Purust.CodeGen.List.Analysis (matchStackListUpdate)
 import Purust.CodeGen.List.SpineFusion (tryEmitSpineFusedCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, emitUnboxedVarAs, isBorrowableLocal)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
+import Purust.CodeGen.ReuseContextOps (canBorrowLocalExpr, firstLazy, firstLazyOr)
 import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
 import Purust.CodeGen.Types (ArrayPushTarget(..), EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
@@ -197,17 +197,17 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     borrowFn = case directDictMethod of
       Just _ -> true
       Nothing -> case directTypedFunc of
-        Just { inner } -> isUnconvertedLocal operandType inner
+        Just { inner } -> isUnconvertedLocal operandType inner && canBorrowLocalExpr reuseContext inner
         Nothing -> case directDynamicFn of
-          Just { inner } -> isUnconvertedLocal operandType inner
+          Just { inner } -> isUnconvertedLocal operandType inner && canBorrowLocalExpr reuseContext inner
           Nothing -> case unwrapType (inferTypeExpr modNameStr aritiesMap globalClassFields bound fn) of
             Func argTys _ ->
               let arity = Array.length argTys
               in arity > 0 && arity <= maxNativeFunctionArity && Array.length argsArray >= arity
                 && String.indexOf (Pattern ("purust_core::Func" <> show arity <> "<")) (operandType fn) == Just 0
-                && isUnconvertedLocal operandType fn
-            ADT _ fqn typeArgs | Just fnArity <- uncurriedFnArity fqn typeArgs, Array.length argsArray >= fnArity -> isUnconvertedLocal operandType fn
-            _ | isUncurried && Array.length argsArray > 0 && Array.length argsArray <= maxNativeFunctionArity -> isUnconvertedLocal operandType fn
+                && isUnconvertedLocal operandType fn && canBorrowLocalExpr reuseContext fn
+            ADT _ fqn typeArgs | Just fnArity <- uncurriedFnArity fqn typeArgs, Array.length argsArray >= fnArity -> isUnconvertedLocal operandType fn && canBorrowLocalExpr reuseContext fn
+            _ | isUncurried && Array.length argsArray > 0 && Array.length argsArray <= maxNativeFunctionArity -> isUnconvertedLocal operandType fn && canBorrowLocalExpr reuseContext fn
             _ -> false
     borrowedFnVars = if borrowFn then case directDictMethod of
         Just { base } -> freeVariables base

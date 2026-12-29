@@ -32,7 +32,7 @@ import Purust.CodeGen.Expr.EffectClosureEmit (emitEffectClosure) as EffectClosur
 import Purust.CodeGen.Ir.Simplify (collectPropBases, mkDeadRecPlan, setupDeadRec)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, intSliceGetExpr, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, intSliceGetExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Types (ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), STArrElemKind(..), UnboxedRetKind(..))
@@ -104,7 +104,8 @@ emitAccessorIndexArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroAri
               , codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType" ->
                   "(" <> bNm <> ")." <> getMethod <> "(" <> idxStr <> ")"
             _ ->
-              let baseCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars base)) false base
+              let baseAlive = if canBorrowLocalExpr reuseContext base then Set.difference alive (borrowedReadVars base) else alive
+                  baseCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound baseAlive false base
               in "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any baseTy baseCode <> ")." <> getMethod <> "(" <> idxStr <> ")"
   in case viewSliceOf mbLoop base of
     Just view | index >= 0 ->

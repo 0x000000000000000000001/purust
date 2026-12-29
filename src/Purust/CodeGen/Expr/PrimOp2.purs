@@ -29,7 +29,7 @@ import Purust.CodeGen.Expr.ArrayBorrow (emitCtorFieldArrayBorrow)
 import Purust.CodeGen.Expr.BitPatternOpt (tryEmitBceAll8GeCmp, tryEmitBceU32LeLoad, tryEmitSplit16MulAdd)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, canBorrowLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.Opt.STArrayOpt (shiftFromPowerOfTwoMask)
 
 emitPrimOp2Arm :: ExprCtx -> BackendOperator2 -> NeutralExpr -> NeutralExpr -> String
@@ -773,7 +773,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                               , codegenExprTypeWithValueEnums valueEnums currentMod false aTy == "crate::UnknownType" ->
                                   "(" <> aNm <> ")." <> getMethod <> "((" <> idxExprCodeWith (Set.insert aNm alive) <> ") as usize)"
                             _ ->
-                              let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
+                              let aAliveBorrow = if canBorrowLocalExpr reuseContext a then Set.difference aliveForA (borrowedReadVars a) else aliveForA
+                                  aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aAliveBorrow false a
                                   aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
                               in "(" <> aStr <> ")." <> getMethod <> "((" <> idxCode <> ") as usize)"
       OpNumberNum OpAdd -> "(" <> aStrNum unit <> " + " <> bStrNum unit <> ")"

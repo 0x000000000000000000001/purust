@@ -206,13 +206,16 @@ tryEmitFoldScalarRecAcc fc =
                                      unchanged = localVarName exprI == Just f.varName
                                      subF = Array.drop (i + 1) eFrees
                                      aAlive = Set.unions [ curAlive, strMapFvs, unchangedVars, Array.foldl Set.union Set.empty subF ]
-                                 in if unchanged then { prep: "", apply: "" }
+                                 in if unchanged then { prep: "", bsi: "", mapApply: "", assign: "" }
                                     else case Map.lookup f.varName strMapFields, Map.lookup f.varName batchStrMapFields of
                                       Just lm, _ ->
-                                        emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) (Set.delete f.varName strMapFieldSet) f.varName lm.varName ("sr_" <> show i) exprI
+                                        let r = emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) (Set.delete f.varName strMapFieldSet) f.varName lm.varName ("sr_" <> show i) exprI
+                                        in { prep: r.prep, bsi: "", mapApply: r.apply, assign: "" }
                                       Nothing, Just bsiVec ->
                                         { prep: ""
-                                        , apply: emitBatchStrInsertStmt emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) f.varName bsiVec ("srbsi_" <> show i) exprI
+                                        , bsi: emitBatchStrInsertStmt emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) f.varName bsiVec ("srbsi_" <> show i) exprI
+                                        , mapApply: ""
+                                        , assign: ""
                                         }
                                       Nothing, Nothing ->
                                         let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive false exprI
@@ -220,10 +223,12 @@ tryEmitFoldScalarRecAcc fc =
                                             code = boxUnbox renames valueEnums globalClassFields currentMod f.ty ty raw
                                             tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
                                         in { prep: "let __fl_nx_" <> show i <> ": " <> tyStr <> " = " <> code <> "; "
-                                           , apply: f.varName <> " = __fl_nx_" <> show i <> "; "
+                                           , bsi: ""
+                                           , mapApply: ""
+                                           , assign: f.varName <> " = __fl_nx_" <> show i <> "; "
                                            }
                                ) fieldEntries
-                           in "{ " <> String.joinWith "" (map _.prep perField) <> String.joinWith "" (map _.apply perField) <> "}"
+                           in "{ " <> String.joinWith "" (map _.prep perField) <> String.joinWith "" (map _.bsi perField) <> String.joinWith "" (map _.mapApply perField) <> String.joinWith "" (map _.assign perField) <> "}"
                          NeutralExpr (Branch pairs def) ->
                            let pArr = NonEmptyArray.toArray pairs
                                emitBranches idx = case Array.index pArr idx of

@@ -18,10 +18,9 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..))
 import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, borrowClosedRecFieldVal, borrowClosedRecRefField, safeToBorrowLocalRoot)
-import Purust.CodeGen.Ir.Analysis (copyScalarType)
+import Purust.CodeGen.Ir.Analysis (copyScalarType, unboxedVarRefValExpr)
 import Purust.CodeGen.ReuseContextOps (isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
-import Purust.CodeGen.Types (UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 
 exprOnlyBorrowsScalarFields :: ValueEnums -> String -> Map.Map String ExprType -> String -> NeutralExpr -> Boolean
@@ -164,42 +163,35 @@ directPborrowArg env@{ renames, valueEnums, modNameStr, reuseContext, aritiesMap
           guard (not (Map.member v reuseContext.stackListParams))
           guard (not (Map.member v reuseContext.borrowedTupleVars))
           pure ("&" <> v)
-    Nothing -> case stripCodegenWrappers argExpr of
-      NeutralExpr (Accessor rec (GetProp field)) ->
-        case localVarName rec >>= \rNm -> Map.lookup rNm reuseContext.directRecPtrVars of
-          Just dr
-            | Set.member field dr.fieldSet
-            , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
-                case lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field of
-                  Just FieldString | expectedRepr == "purust_core::PursString" ->
-                    Just ("&" <> dr.ptrVar <> "." <> recordFieldIdent renames field)
-                  Just FieldPerceus | isRcExpected ->
-                    Just (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap().downcast_perceus_ref::<" <> SCU.dropRight 1 (SCU.drop 12 expectedRepr) <> ">().unwrap()")
-                  Nothing ->
-                    Just (borrowExpectedValRef (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()"))
-                  _ -> Nothing
-          _ -> case borrowClosedRecRefField env argAlive rec field of
-            Just rf | rf.refKind == FieldString && expectedRepr == "purust_core::PursString" ->
-              Just ("({ let __rb = " <> rf.refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rf.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(&__rr." <> rf.fIdent <> ") } else { std::borrow::Cow::Owned(__rb.__purust_borrow_" <> rf.sf <> "_slow().borrow_purs_string().into_owned()) } }).as_ref()")
-            Just rf | rf.refKind == FieldPerceus && isRcExpected ->
-              let inner = SCU.dropRight 1 (SCU.drop 12 expectedRepr)
-              in Just ("({ let __rb = " <> rf.refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rf.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> rf.fIdent <> ".as_ref().unwrap().downcast_perceus_ref::<" <> inner <> ">().unwrap()) } else { std::borrow::Cow::Owned(__rb.__purust_borrow_" <> rf.sf <> "_slow().borrow_class_shared::<" <> inner <> ">().into_owned()) } }).as_ref()")
-            _ -> do
-              fv <- borrowClosedRecFieldVal env argAlive rec field
-              pure (borrowExpectedValRef fv)
-      NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod _) _ (ProperName "Maybe") (Ident "Just") _ 0))
-        | (mbMod == Just (ModuleName "Data.Maybe") || (isNothing mbMod && modNameStr == "Data_Maybe"))
-        , Just mbNm <- localVarName mbBase
-        , safeToBorrowLocalRoot env argAlive mbNm
-        , Just mbRef <- (case Map.lookup mbNm reuseContext.unboxedVars of
-            Just UnboxedMaybeRef -> Just ("(match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() })")
-            Just (UnboxedMaybe fTy) | codegenExprTypeWithValueEnums valueEnums modNameStr false fTy == "crate::UnknownType" ->
-              Just ("(match &" <> mbNm <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
-            _ -> Nothing) ->
-          pure (borrowExpectedValRef mbRef)
-      NeutralExpr (Accessor base (GetCtorField qCtor _ bTy bCn _ fIdx)) ->
-        directCtorFieldBorrow env expectedRepr i qCtor bTy bCn fIdx base
-      _ -> Nothing
+    Nothing -> case unboxedVarRefValExpr valueEnums modNameStr reuseContext.unboxedVars argExpr of
+      Just uv | safeToBorrowLocalRoot env argAlive uv.varName ->
+        pure (borrowExpectedValRef uv.refExpr)
+      _ -> case stripCodegenWrappers argExpr of
+        NeutralExpr (Accessor rec (GetProp field)) ->
+          case localVarName rec >>= \rNm -> Map.lookup rNm reuseContext.directRecPtrVars of
+            Just dr
+              | Set.member field dr.fieldSet
+              , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
+                  case lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field of
+                    Just FieldString | expectedRepr == "purust_core::PursString" ->
+                      Just ("&" <> dr.ptrVar <> "." <> recordFieldIdent renames field)
+                    Just FieldPerceus | isRcExpected ->
+                      Just (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap().downcast_perceus_ref::<" <> SCU.dropRight 1 (SCU.drop 12 expectedRepr) <> ">().unwrap()")
+                    Nothing ->
+                      Just (borrowExpectedValRef (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()"))
+                    _ -> Nothing
+            _ -> case borrowClosedRecRefField env argAlive rec field of
+              Just rf | rf.refKind == FieldString && expectedRepr == "purust_core::PursString" ->
+                Just ("({ let __rb = " <> rf.refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rf.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(&__rr." <> rf.fIdent <> ") } else { std::borrow::Cow::Owned(__rb.__purust_borrow_" <> rf.sf <> "_slow().borrow_purs_string().into_owned()) } }).as_ref()")
+              Just rf | rf.refKind == FieldPerceus && isRcExpected ->
+                let inner = SCU.dropRight 1 (SCU.drop 12 expectedRepr)
+                in Just ("({ let __rb = " <> rf.refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rf.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> rf.fIdent <> ".as_ref().unwrap().downcast_perceus_ref::<" <> inner <> ">().unwrap()) } else { std::borrow::Cow::Owned(__rb.__purust_borrow_" <> rf.sf <> "_slow().borrow_class_shared::<" <> inner <> ">().into_owned()) } }).as_ref()")
+              _ -> do
+                fv <- borrowClosedRecFieldVal env argAlive rec field
+                pure (borrowExpectedValRef fv)
+        NeutralExpr (Accessor base (GetCtorField qCtor _ bTy bCn _ fIdx)) ->
+          directCtorFieldBorrow env expectedRepr i qCtor bTy bCn fIdx base
+        _ -> Nothing
 
 directVborrowArg :: BorrowArgEnv -> String -> Int -> NeutralExpr -> Maybe String
 directVborrowArg env@{ renames, valueEnums, modNameStr, reuseContext, aritiesMap, bound, alive, argsFree } fullName i argExpr = do
@@ -239,28 +231,20 @@ directVborrowArg env@{ renames, valueEnums, modNameStr, reuseContext, aritiesMap
           guard (not (Map.member v reuseContext.borrowedTupleVars))
           guard (not (Map.member v reuseContext.downcastAdtVars))
           pure ("&" <> v)
-      Nothing -> case stripCodegenWrappers argExpr of
-        NeutralExpr (Accessor rec (GetProp field)) ->
-          case localVarName rec >>= \rNm -> Map.lookup rNm reuseContext.directRecPtrVars of
-            Just dr
-              | Set.member field dr.fieldSet
-              , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field)
-              , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
-                Just (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()")
-            _ -> map (\fv -> "(" <> fv <> ").as_ref()") (borrowClosedRecFieldVal env argAlive rec field)
-        NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod _) _ (ProperName "Maybe") (Ident "Just") _ 0))
-          | (mbMod == Just (ModuleName "Data.Maybe") || (isNothing mbMod && modNameStr == "Data_Maybe"))
-          , Just mbNm <- localVarName mbBase
-          , safeToBorrowLocalRoot env argAlive mbNm
-          , Just mbRef <- (case Map.lookup mbNm reuseContext.unboxedVars of
-              Just UnboxedMaybeRef -> Just ("(match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() })")
-              Just (UnboxedMaybe fTy) | codegenExprTypeWithValueEnums valueEnums modNameStr false fTy == "crate::UnknownType" ->
-                Just ("(match &" <> mbNm <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
-              _ -> Nothing) ->
-            Just mbRef
-        NeutralExpr (Accessor base (GetCtorField qCtor _ bTy bCn _ fIdx)) ->
-          directCtorFieldBorrow env expectedRepr i qCtor bTy bCn fIdx base
-        _ -> Nothing
+      Nothing -> case unboxedVarRefValExpr valueEnums modNameStr reuseContext.unboxedVars argExpr of
+        Just uv | safeToBorrowLocalRoot env argAlive uv.varName -> Just uv.refExpr
+        _ -> case stripCodegenWrappers argExpr of
+          NeutralExpr (Accessor rec (GetProp field)) ->
+            case localVarName rec >>= \rNm -> Map.lookup rNm reuseContext.directRecPtrVars of
+              Just dr
+                | Set.member field dr.fieldSet
+                , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field)
+                , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
+                  Just (dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()")
+              _ -> map (\fv -> "(" <> fv <> ").as_ref()") (borrowClosedRecFieldVal env argAlive rec field)
+          NeutralExpr (Accessor base (GetCtorField qCtor _ bTy bCn _ fIdx)) ->
+            directCtorFieldBorrow env expectedRepr i qCtor bTy bCn fIdx base
+          _ -> Nothing
   else if isFuncExpected then
     case localVarName argExpr of
       Just v -> do

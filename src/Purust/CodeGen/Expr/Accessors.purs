@@ -30,7 +30,7 @@ import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarField)
 import Purust.CodeGen.Expr.ArrayBorrow (emitCtorFieldArrayBorrow)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.Expr.LetBorrow (matchArrayIndexRead)
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, isDirectValueLocal)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 
@@ -84,9 +84,9 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                 operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false
                   (inferTypeExpr currentMod aritiesMap globalClassFields bound operand)
                 canBorrowBase = if nativeFields
-                  then isBorrowableLocal operandType base
+                  then isBorrowableLocal operandType base && canBorrowLocalExpr reuseContext base
                   else isUnconvertedLocal operandType base && operandType base == "crate::UnknownType"
-                    && fromMaybe true (map (\nm -> not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.directRecPtrVars)) (localVarName base))
+                    && canBorrowLocalExpr reuseContext base
                 aliveForBase = if canBorrowBase then Set.difference alive (freeVariables base) else alive
                 borrowedRefBase = if not nativeFields then case localVarName base of
                     Just nm | Set.member nm reuseContext.borrowedRefValVars -> Just nm
@@ -202,7 +202,7 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                         UnboxedMaybeRef, "some" ->
                           Just ("{ match " <> acc.varName <> " { std::option::Option::Some(" <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")
                         _, _ -> case unboxedAccessFieldTy acc of
-                          Just fTy | unwrapType fTy == Any -> case acc.path of
+                          Just fTy | codegenExprTypeWithValueEnums valueEnums currentMod true fTy == "crate::UnknownType" -> case acc.path of
                             "some" -> Just ("{ match " <> acc.varName <> " { std::option::Option::Some(ref " <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")
                             "left" -> Just ("{ match " <> acc.varName <> " { std::result::Result::Err(ref " <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")
                             "right" -> Just ("{ match " <> acc.varName <> " { std::result::Result::Ok(ref " <> rfVar <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }")

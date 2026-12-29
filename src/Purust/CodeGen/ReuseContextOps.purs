@@ -10,6 +10,8 @@ module Purust.CodeGen.ReuseContextOps
   , closureCloneOutsideExpr
   , hasOutlineBlockingContext
   , isSpecialLocalVar
+  , isNonBorrowableLocal
+  , canBorrowLocalExpr
   , isDirectValueLocal
   , borrowValueLocalExpr
   , firstLazy
@@ -38,7 +40,7 @@ import Data.Maybe (Maybe(..), isJust, maybe)
 import Purust.Analysis.RecordLayouts (emptyTypedRecordLayouts)
 import Purust.CodeGen.Types (ActiveArenaSpec, CountedAffineIdx(..), ReuseContext)
 import Purust.CodeGen.Loop.SliceBceAnalysis (shadowSliceBce)
-import Purust.CodeGen.TypeRepr (stripCodegenWrappers, freeVariables, localIdentOf, sanitizeIdent)
+import Purust.CodeGen.TypeRepr (stripCodegenWrappers, freeVariables, localIdentOf, localVarName, sanitizeIdent)
 
 -- | Evaluate lazy `Maybe` producers in order, returning the first `Just` without
 -- | computing subsequent candidates (essential in strict PureScript).
@@ -436,6 +438,32 @@ isSpecialLocalVar r v =
     || Set.member v r.localInt32Vars
     || Set.member v r.smallMulIntVars
     || Set.member v r.smallMulMaybeIntVars
+
+-- | True when local variable `v` has a non-standard Rust representation
+-- | whose emission as a plain boxed value consumes (moves) `v` when `v` is
+-- | absent from `alive`. Stripping `v` from `alive` around a read-only borrow
+-- | of `emitExpr ... (Local v)` is unsound and causes E0382 use-after-move.
+isNonBorrowableLocal :: ReuseContext -> String -> Boolean
+isNonBorrowableLocal r v =
+  Map.member v r.unboxedVars
+    || Map.member v r.unboxedRecStateVars
+    || Map.member v r.scalarizedRecExitVars
+    || Map.member v r.directRecPtrVars
+    || Map.member v r.ownedDirectRecVars
+    || Map.member v r.hoParamVars
+    || Map.member v r.deferredDirectEffVars
+    || Map.member v r.snocVecParams
+    || Map.member v r.snocStrParams
+    || Map.member v r.linearLoopMaps
+    || Set.member v r.stackStrVars
+
+-- | True when `e` is a local variable that can safely be omitted from `alive`
+-- | for a read-only borrow of `emitExpr ... e` without moving an unboxed or
+-- | virtual backing value.
+canBorrowLocalExpr :: ReuseContext -> NeutralExpr -> Boolean
+canBorrowLocalExpr r e = case localVarName e of
+  Just nm -> not (isNonBorrowableLocal r nm)
+  Nothing -> false
 
 -- | True when local variable `v` (whose PureScript type lowers to
 -- | `crate::UnknownType`) is bound in Rust directly as either an owned `Value`

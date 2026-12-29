@@ -25,7 +25,7 @@ import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directC
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal)
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbs)
 
 emitStringIntrinsicCall
@@ -486,7 +486,7 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                     _ ->
                       let operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false
                             (inferTypeExpr currentMod aritiesMap globalClassFields bound operand)
-                          aliveForBase = if isBorrowableLocal operandType base
+                          aliveForBase = if isBorrowableLocal operandType base && canBorrowLocalExpr reuseContext base
                             then Set.difference alive (freeVariables base)
                             else alive
                           baseRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base

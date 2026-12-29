@@ -17,7 +17,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isDirectValueLocal)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, viewSliceOf)
@@ -441,7 +441,8 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
                           pure (Tuple outInfo.ty ("(" <> aNm <> ")." <> outInfo.method <> "((" <> emitIdx (Set.insert aNm alive) <> ") as usize)"))
                     _ ->
                       if outInfo.ty /= Any then
-                        let xsCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars xsArg)) false xsArg
+                        let xsAlive = if canBorrowLocalExpr reuseContext xsArg then Set.difference alive (borrowedReadVars xsArg) else alive
+                            xsCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound xsAlive false xsArg
                         in pure (Tuple outInfo.ty ("(" <> boxUnbox renames valueEnums globalClassFields currentMod Any xsTy xsCode <> ")." <> outInfo.method <> "((" <> emitIdx alive <> ") as usize)"))
                       else Nothing
 
