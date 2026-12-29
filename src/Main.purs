@@ -14,6 +14,7 @@ import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Traversable (for_)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff, runAff_, throwError)
@@ -28,13 +29,14 @@ import Node.FS.Sync as FS
 import Node.Process as Process
 import PureScript.Backend.Optimizer.App (coreFnModulesFromOutput)
 import PureScript.Backend.Optimizer.Cache as PboCache
+import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..))
 import PureScript.Backend.Optimizer.Semantics (OptimizationProfile(..))
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
-import Purust.Analysis.PurlogDemand (computePurlogDemand, emptyPurlogDemand, pruneModuleWithDemand)
+import Purust.Analysis.PurlogDemand (computePurlogDemand, emptyPurlogDemand, extractBackendDeclRefs, formatDemandSummary, formatPostPboDemandSummary, pruneBackendModuleWithDemand, pruneModuleWithDemand)
 import Purust.Analysis.RecordLayouts (computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Build (buildModulesInScopeWithProfile)
 import Purust.CLI (usageText)
@@ -45,7 +47,7 @@ import Purust.CodeGen (fieldRenames, recordStructName)
 import Purust.Daemon as Daemon
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
 import Purust.Emission (withEffectEmitter)
-import Purust.EmitModule (computeModuleCross, emptyCrossModState, generateModuleRust, loadStandardDirectives, mergeCrossModState, readModuleInput)
+import Purust.EmitModule (CrossModState, computeModuleCross, emptyCrossModState, generateModuleRust, loadStandardDirectives, mergeCrossModState, readModuleInput)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Frontend.Compile (runMuFrontend)
 import Purust.Frontend.MuHost as MuHost
@@ -372,6 +374,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
 
   let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, crossRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes } = prepared
   noPurlogEnv <- liftEffect $ Process.lookupEnv "PURUST_NO_PURLOG"
+  noPostPboEnv <- liftEffect $ Process.lookupEnv "PURUST_NO_POST_PBO_DEMAND"
   let
     reachSummaries = map (\mod@(Module m) ->
       let dotted = unwrap m.name
@@ -383,6 +386,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
       else if libMode then Just "--lib"
       else (computeValueReachability mainModule reachSummaries).threadedReason
     usePurlog = not devMode && not libMode && pruneToMain && noPurlogEnv /= Just "1"
+    usePostPbo = usePurlog && noPostPboEnv /= Just "1"
     purlogDemand =
       if usePurlog then computePurlogDemand mainModule reachSummaries
       else emptyPurlogDemand
@@ -412,6 +416,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
   case autoThreadedReason of
     Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
     Nothing -> pure unit
+  when (purlogDemand.enabled && opts.verbose) $ liftEffect $ logProgress (formatDemandSummary purlogDemand)
   tPrepEnd <- liftEffect Metrics.now
 
   let emitEnv =
@@ -419,6 +424,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
         , fieldRenameMap, activeKnownRecordShapes, typedRecordLayouts
         , globalValueEnums, globalArities, globalClassFields, globalUncurriedFns, ffiDirectEffFns, ffiPborrowFns, logProgress
         }
+  prunedFinalRef <- liftEffect $ Ref.new finalModules
   Metrics.measureVerbose "optimize + generate" \_ -> do
     let
       generate { coreFnMod: mod@(Module m), backendMod, externalCross } = do
@@ -433,8 +439,30 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
         when (not (Array.null res.shapes)) $
           Ref.modify_ (Map.insert res.modKey res.shapes) extraShapesRef
     emitJobs <- liftEffect Parallel.defaultJobs
-    withEffectEmitter emitJobs generate publish \enqueue ->
-      buildModulesInScopeWithProfile (if devMode then Dev else Release)
+    if not usePostPbo then
+      withEffectEmitter emitJobs generate publish \enqueue ->
+        buildModulesInScopeWithProfile (if devMode then Dev else Release)
+          { directives
+          , rewriteLimit
+          , analyzeCustom: \_ _ -> Nothing
+          , foreignSemantics: coreForeignSemantics
+          , traceIdents: Set.empty
+          , onPrepareModule: \_ mod@(Module m) -> do
+              when tracePhases $ liftEffect $ logProgress ("[purust] optimize " <> unwrap m.name)
+              pure mod
+          , onSkipModule: \_ _ -> pure Nothing
+          , onCodegenModule: \_ coreFnMod backendMod _ -> do
+              curCross <- if devMode then pure emptyCrossModState else liftEffect $ Ref.read crossRef
+              when (not devMode) do
+                let modCross = computeModuleCross emitEnv curCross coreFnMod backendMod
+                liftEffect $ Ref.modify_ (mergeCrossModState modCross) crossRef
+              enqueue { coreFnMod, backendMod, externalCross: curCross }
+          }
+          prunedModules
+    else do
+      -- Stage 1: Optimize all modules with PBO and collect BackendModules.
+      optListRef <- liftEffect $ Ref.new ([] :: Array { coreFnMod :: Module Ann, backendMod :: BackendModule, externalCross :: CrossModState })
+      buildModulesInScopeWithProfile Release
         { directives
         , rewriteLimit
         , analyzeCustom: \_ _ -> Nothing
@@ -445,17 +473,40 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
             pure mod
         , onSkipModule: \_ _ -> pure Nothing
         , onCodegenModule: \_ coreFnMod backendMod _ -> do
-            curCross <- if devMode then pure emptyCrossModState else liftEffect $ Ref.read crossRef
-            when (not devMode) do
-              let modCross = computeModuleCross emitEnv curCross coreFnMod backendMod
-              liftEffect $ Ref.modify_ (mergeCrossModState modCross) crossRef
-            enqueue { coreFnMod, backendMod, externalCross: curCross }
+            curCross <- liftEffect $ Ref.read crossRef
+            let modCross = computeModuleCross emitEnv curCross coreFnMod backendMod
+            liftEffect do
+              Ref.modify_ (mergeCrossModState modCross) crossRef
+              Ref.modify_ (\xs -> Array.snoc xs { coreFnMod, backendMod, externalCross: curCross }) optListRef
         }
         prunedModules
+      -- Stage 2: Solve whole-program Post-PBO Purlog.Demand over BackendModules.
+      optList <- liftEffect $ Ref.read optListRef
+      refsArr <- liftEffect $ Parallel.parMapEffect emitJobs (\item ->
+        pure (Tuple (unwrap item.backendMod.name) (extractBackendDeclRefs item.backendMod))
+      ) optList
+      let refsMap = Map.fromFoldable refsArr
+          postSummaries = map (\s ->
+            case Map.lookup s.name refsMap of
+              Just refs -> s { declRefs = refs }
+              Nothing -> s
+          ) reachSummaries
+          postPboDemand = computePurlogDemand mainModule postSummaries
+      when (postPboDemand.enabled && opts.verbose) $ liftEffect $ logProgress (formatPostPboDemandSummary postPboDemand)
+      -- Stage 3: Prune BackendModules with post-PBO demand and emit Rust in parallel.
+      let prunedItems = map (\item ->
+            let p = pruneBackendModuleWithDemand postPboDemand item.coreFnMod item.backendMod
+            in { coreFnMod: p.coreFnMod, backendMod: p.backendMod, externalCross: item.externalCross }
+          ) optList
+          prunedCoreMap = Map.fromFoldable (map (\it -> let Module m = it.coreFnMod in Tuple (unwrap m.name) it.coreFnMod) prunedItems)
+      liftEffect $ Ref.write (map (\m@(Module r) -> fromMaybe m (Map.lookup (unwrap r.name) prunedCoreMap)) finalModules) prunedFinalRef
+      emittedArr <- liftEffect $ Parallel.parMapEffect emitJobs generate prunedItems
+      liftEffect $ for_ emittedArr publish
 
   tOptEnd <- liftEffect Metrics.now
   Metrics.measureVerbose "finalize + emit" \_ -> liftEffect do
     allModules <- Ref.read modulesRef
+    prunedFinalModules <- Ref.read prunedFinalRef
     extraShapesMap <- Ref.read extraShapesRef
     let postPboShapes = Array.concat (Array.fromFoldable (Map.values extraShapesMap))
     let canonicalShapeKey s =
@@ -473,7 +524,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
       Just r -> Ref.modify_ (\st -> st { resolvedFfiPaths = Array.fromFoldable (Map.values ffiPaths) }) r
     emitWorkspace
       { outDir, devMode, threaded, libMode, libName, mainModule, pruneUnreachable: useMu, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
-      , allShapes: finalShapes, globalArities, finalModules, allModules
+      , allShapes: finalShapes, globalArities, finalModules: prunedFinalModules, allModules
       }
     PboCache.beginPurmetaBuild
   tWsEnd <- liftEffect Metrics.now

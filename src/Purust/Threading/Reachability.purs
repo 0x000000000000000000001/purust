@@ -77,10 +77,34 @@ extractModuleReachabilitySummary :: Module Ann -> String -> ModuleReachabilitySu
 extractModuleReachabilitySummary (Module m) ffiContent =
   let
     selfMod = unwrap m.name
-    modPrefix = modKeyOf selfMod <> "_"
+    selfModKey = modKeyOf selfMod
+    modPrefix = selfModKey <> "_"
     declRefs = foldl (addBind selfMod) Map.empty m.decls
     foreignNames = map unwrap (Array.fromFoldable (Map.keys m.foreign))
-    ffiSummary = analyzeFfiSummary modPrefix ffiContent
+    ffiSummary0 = analyzeFfiSummary modPrefix ffiContent
+    -- Detect same-module PureScript helpers invoked directly from the sibling `.rs`
+    -- FFI file (e.g. `Data_JSDate_toInstant`) so FFI-bearing modules with `canSplit`
+    -- can be pruned safely at declaration granularity without missing FFI callbacks.
+    selfHelperRefs =
+      if ffiContent == "" || not ffiSummary0.canSplit then []
+      else
+        Array.mapMaybe (\nm ->
+          let fullSym = modPrefix <> sanitizeIdentPure nm
+          in if String.contains (Pattern fullSym) ffiContent
+               then Just { modKey: selfModKey, sym: fullSym }
+               else Nothing
+        ) (Array.fromFoldable (Map.keys declRefs))
+    ffiSummary =
+      if Array.null selfHelperRefs then ffiSummary0
+      else ffiSummary0
+        { exports = Array.snoc ffiSummary0.exports
+            { name: "__ffi_self__"
+            , fullName: ""
+            , threaded: false
+            , crates: []
+            , helperRefs: selfHelperRefs
+            }
+        }
   in
     { name: selfMod
     , exports: map unwrap m.exports

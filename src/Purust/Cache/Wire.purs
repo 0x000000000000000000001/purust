@@ -131,6 +131,10 @@ type CachedMeta =
   , valBorrowFns :: Map String (Set Int)
   , monoSigHash :: String
   , recordTypesHash :: String
+  , postPboDeclRefs :: Map String (Array ValueRef)
+  , postPboWhole :: Boolean
+  , postPboLiveDecls :: Set String
+  , postPboExtDecls :: Set String
   , coreUsageTokens :: Array String
   , crateImports :: Array String
   , directDeps :: Array String
@@ -489,6 +493,10 @@ encodeMeta m = do
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.valBorrowFns
   writeStr w m.monoSigHash
   writeStr w m.recordTypesHash
+  writeMap w writeStr (\w' vs -> writeArray w' writeValueRef vs) m.postPboDeclRefs
+  writeBool w m.postPboWhole
+  writeSet w writeStr m.postPboLiveDecls
+  writeSet w writeStr m.postPboExtDecls
   writeArray w writeStr m.coreUsageTokens
   writeArray w writeStr m.crateImports
   writeArray w writeStr m.directDeps
@@ -541,6 +549,10 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     valBorrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     monoSigHash <- readStr r
     recordTypesHash <- readStr r
+    postPboDeclRefs <- readMap r readStr (\r' -> readArray r' readValueRef)
+    postPboWhole <- readBool r
+    postPboLiveDecls <- readSet r readStr
+    postPboExtDecls <- readSet r readStr
     coreUsageTokens <- readArray r readStr
     crateImports <- readArray r readStr
     directDeps <- readArray r readStr
@@ -577,7 +589,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
       , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, pureDirectEffs, ffiPborrowFns, rcPborrowFns, unboxedRetFns
       , pureFns, gpuExport, stWorkers, stringIntoFns, strBuilderWorkers, valBorrowFns
-      , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, directDeps, codeSize, cargo
+      , monoSigHash, recordTypesHash, postPboDeclRefs, postPboWhole, postPboLiveDecls, postPboExtDecls, coreUsageTokens, crateImports, directDeps, codeSize, cargo
       , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
       , globalLayoutHash, directives, implHashes, readImpls, readDirectives
       , depIfaces

@@ -10,10 +10,14 @@ module Purust.Analysis.PurlogDemand
   , computePurlogDemand
   , demandHashForModule
   , formatDemandSummary
+  , formatPostPboDemandSummary
   , matchesDemandTag
   , applyDemandTag
   , tagMonoSigMap
   , pruneModuleWithDemand
+  , extractBackendDeclRefs
+  , pruneBackendModuleWithDemand
+  , isCachedPostPboSound
   ) where
 
 import Prelude
@@ -29,6 +33,7 @@ import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
+import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn
   ( Ann
   , Bind(..)
@@ -36,7 +41,10 @@ import PureScript.Backend.Optimizer.CoreFn
   , Expr(..)
   , Ident(..)
   , Module(..)
+  , Qualified(..)
   )
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purlog.Demand
   ( DemandResult
   , DemandStats
@@ -46,7 +54,8 @@ import Purlog.Demand
   , solveDemand
   )
 import Purust.Cache.Bin as Bin
-import Purust.Threading.Reachability (ModuleReachabilitySummary)
+import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
+import Purust.Threading.Reachability (ModuleReachabilitySummary, ValueRef)
 
 type PurlogDemandStats = DemandStats
 
@@ -122,6 +131,7 @@ conditionalStdlibHelpers :: Map String (Array String)
 conditionalStdlibHelpers = Map.fromFoldable
   [ Tuple "Data.List" [ "reverse", "filter", "length", "sortBy", "groupBy", "zipWith" ]
   , Tuple "Data.List.Types" [ "Cons", "Nil", "listMap", "functorList", "foldableList", "traversableList" ]
+  , Tuple "Data.Map.Internal" [ "empty", "functorMap", "foldableMap" ]
   , Tuple "Control.Monad.State.Trans" [ "applicativeStateT", "applyStateT", "monadStateT", "bindStateT", "functorStateT", "monadStateStateT" ]
   , Tuple "Data.Foldable" [ "foldl", "foldr", "foldMap", "foldMapDefaultL", "foldMapDefaultR", "foldM", "all", "any", "foldableArray", "foldlArray", "foldrArray" ]
   , Tuple "Data.FoldableWithIndex" [ "foldlWithIndex", "foldrWithIndex", "foldableWithIndexArray" ]
@@ -135,10 +145,12 @@ conditionalStdlibHelpers = Map.fromFoldable
 
 -- | Extra whole-module dependencies required by codegen runtime helpers when
 -- | a specific module is reached (e.g. `emitMapRuntimeHelpers` in `Data.Map.Internal`).
+-- | Note: `Data.List.Types` and `Data.NonEmpty` constructors are always kept and
+-- | synthesized `Data.List.Types` helpers are rooted selectively above, avoiding
+-- | pulling hundreds of KB of unused `NonEmptyList` instances.
 conditionalWholeDeps :: Map String (Array String)
 conditionalWholeDeps = Map.fromFoldable
   [ Tuple "Data.Map.Internal" [ "Data.Tuple", "Data.Maybe", "Data.Ord", "Data.Ordering" ]
-  , Tuple "Data.List" [ "Data.List.Types", "Data.NonEmpty" ]
   , Tuple "Control.Monad.State.Trans" [ "Data.Identity", "Data.Tuple" ]
   ]
 
@@ -148,6 +160,16 @@ computePurlogDemand :: String -> Array ModuleReachabilitySummary -> PurlogDemand
 computePurlogDemand mainModule summaries =
   let
     modNameByKey = Map.fromFoldable (map (\s -> Tuple (modKeyOf s.name) s.name) summaries)
+    sanToRawByMod = Map.fromFoldable $ map (\s ->
+      let
+        allNames = Array.fromFoldable (Map.keys s.declRefs) <> s.foreignNames <> s.exports
+        m = foldl (\acc nm -> Map.insert (sanitizeIdentPure nm) nm acc) Map.empty allNames
+      in Tuple s.name m
+    ) summaries
+    resolveRawIdent modName shortSym =
+      case Map.lookup modName sanToRawByMod >>= Map.lookup shortSym of
+        Just raw -> raw
+        Nothing -> shortSym
     hasSpecDiscovery = Array.any (\s -> s.name == "Test.Spec.Discovery") summaries
     facts :: Array ModuleFacts
     facts = map (\s ->
@@ -167,31 +189,44 @@ computePurlogDemand mainModule summaries =
 
     collected = foldl (\acc s ->
       let
-        hasFfiFile = not s.ffiSummary.canSplit || not (Array.null s.ffiSummary.exports) || not (Array.null s.ffiSummary.wholeCrates)
+        unsplitFfi = not s.ffiSummary.canSplit
+        -- Only mark an FFI-bearing module `wholeOnReach` when its `.rs` file
+        -- could not be split/parsed cleanly. Parseable `.rs` files (`canSplit`)
+        -- expose exact cross-module and same-module (`__ffi_self__`) helperRefs.
         wholeOnReach1 =
-          if hasFfiFile then Set.insert s.name acc.wholeOnReachMods
+          if unsplitFfi then Set.insert s.name acc.wholeOnReachMods
           else acc.wholeOnReachMods
-        ffiRoots =
-          if hasFfiFile then Array.mapMaybe (\mk -> Map.lookup mk modNameByKey) s.ffiSummary.wholeCrates
+        unsplitTargets =
+          if unsplitFfi then
+            Array.mapMaybe (\mk -> map (\tMod -> { fromMod: s.name, toMod: tMod }) (Map.lookup mk modNameByKey)) s.ffiSummary.wholeCrates
           else []
         ffiTargets =
-          if hasFfiFile then
+          if unsplitFfi then []
+          else
             Array.concatMap (\exp ->
-              Array.mapMaybe (\mk -> map (\tMod -> { fromMod: s.name, toMod: tMod }) (Map.lookup mk modNameByKey)) exp.crates
+              let
+                helperCrateSet = Set.fromFoldable (map _.modKey exp.helperRefs)
+              in
+                -- Only mark a referenced crate `whole` when the FFI uses a
+                -- bare crate import without specific `Purs_Mod::sym` helperRefs.
+                Array.mapMaybe (\mk ->
+                  if Set.member mk helperCrateSet then Nothing
+                  else map (\tMod -> { fromMod: s.name, toMod: tMod }) (Map.lookup mk modNameByKey)
+                ) exp.crates
             ) s.ffiSummary.exports
-          else []
         ffiHelpers =
-          if hasFfiFile then
+          if unsplitFfi then []
+          else
             Array.concatMap (\exp ->
               Array.mapMaybe (\hr ->
                 map (\tMod ->
                   let pfx = hr.modKey <> "_"
                       shortSym = fromMaybe hr.sym (String.stripPrefix (Pattern pfx) hr.sym)
-                  in { fromMod: s.name, target: { mod: tMod, ident: shortSym } }
+                      rawIdent = resolveRawIdent tMod shortSym
+                  in { fromMod: s.name, target: { mod: tMod, ident: rawIdent } }
                 ) (Map.lookup hr.modKey modNameByKey)
               ) exp.helperRefs
             ) s.ffiSummary.exports
-          else []
         condTargets =
           case Map.lookup s.name conditionalWholeDeps of
             Just deps -> map (\dep -> { fromMod: s.name, toMod: dep }) deps
@@ -210,9 +245,9 @@ computePurlogDemand mainModule summaries =
             [ { fromMod: "Test.Spec.Discovery", target: { mod: s.name, ident: "spec" } } ]
           else []
       in
-        { rootWholeMods: acc.rootWholeMods <> ffiRoots
+        { rootWholeMods: acc.rootWholeMods
         , wholeOnReachMods: wholeOnReach1
-        , modWholeTargets: acc.modWholeTargets <> ffiTargets <> condTargets
+        , modWholeTargets: acc.modWholeTargets <> unsplitTargets <> ffiTargets <> condTargets
         , modHelperRefs: acc.modHelperRefs <> ffiHelpers <> condHelpers <> specHelpers
         }
     ) acc0 summaries
@@ -251,6 +286,13 @@ formatDemandSummary demand =
        <> " dead=" <> show st.deadDecls <> " ext=" <> show st.liveExtDemanded
        <> " wholeMods=" <> show st.wholeMods
 
+formatPostPboDemandSummary :: PurlogDemandResult -> String
+formatPostPboDemandSummary demand =
+  let st = demand.stats
+  in "[purust] purlog post-pbo demand: live=" <> show st.liveDecls <> "/" <> show st.totalDecls
+       <> " dead=" <> show st.deadDecls <> " ext=" <> show st.liveExtDemanded
+       <> " wholeMods=" <> show st.wholeMods
+
 matchesDemandTag :: PurlogDemandResult -> String -> String -> Boolean
 matchesDemandTag demand modName monoSigHash =
   if not demand.enabled then not (String.contains (Pattern ":pl:") monoSigHash)
@@ -274,6 +316,19 @@ isCtorExpr = case _ of
   ExprTypeApp _ inner _ -> isCtorExpr inner
   _ -> false
 
+isCtorNeutralExpr :: NeutralExpr -> Boolean
+isCtorNeutralExpr (NeutralExpr syn) = case syn of
+  CtorDef _ _ _ _ -> true
+  Typed _ inner -> isCtorNeutralExpr inner
+  _ -> false
+
+collectCoreFnCtorNames :: Array (Bind Ann) -> Set String
+collectCoreFnCtorNames = foldl collectCtors Set.empty
+  where
+  collectCtors acc = case _ of
+    NonRec (Binding _ (Ident nm) e) -> if isCtorExpr e then Set.insert nm acc else acc
+    Rec bs -> foldl (\a (Binding _ (Ident nm) e) -> if isCtorExpr e then Set.insert nm a else a) acc bs
+
 -- | Prune unreachable non-constructor bindings from a `CoreFn` module and narrow
 -- | `exports` to externally demanded symbols so dead `pub` cross-module companions
 -- | are never generated for module-internal bindings.
@@ -291,10 +346,7 @@ pruneModuleWithDemand demand mod@(Module m) =
         let
           liveSet = fromMaybe Set.empty (Map.lookup dotted demand.reachableDeclsByMod)
           extSet = fromMaybe Set.empty (Map.lookup dotted demand.extDemandedByMod)
-          ctorNames = foldl collectCtors Set.empty m.decls
-          collectCtors acc = case _ of
-            NonRec (Binding _ (Ident nm) e) -> if isCtorExpr e then Set.insert nm acc else acc
-            Rec bs -> foldl (\a (Binding _ (Ident nm) e) -> if isCtorExpr e then Set.insert nm a else a) acc bs
+          ctorNames = collectCoreFnCtorNames m.decls
           keepBinding (Binding _ (Ident nm) e) = Set.member nm liveSet || isCtorExpr e
           prunedDecls = Array.mapMaybe (\bind -> case bind of
             NonRec b -> if keepBinding b then Just (NonRec b) else Nothing
@@ -307,3 +359,89 @@ pruneModuleWithDemand demand mod@(Module m) =
           ) m.exports
         in
           Module (m { decls = prunedDecls, exports = prunedExports })
+
+-- | Extract exact post-PBO global value references from an optimized
+-- | `BackendModule` (after cross-module inlining, dictionary projection
+-- | elimination, beta-reduction, and local specialization).
+extractBackendDeclRefs :: BackendModule -> Map String (Array ValueRef)
+extractBackendDeclRefs backendMod =
+  let
+    selfMod = unwrap backendMod.name
+    addQual mbMod (Ident nm) acc =
+      Set.insert { mod: fromMaybe selfMod (map unwrap mbMod), ident: nm } acc
+    collectNeutral acc (NeutralExpr syn) =
+      let
+        acc1 = case syn of
+          Var (Qualified mbMod id_) -> addQual mbMod id_ acc
+          CtorSaturated (Qualified mbMod id_) _ _ _ _ -> addQual mbMod id_ acc
+          Accessor _ (GetCtorField (Qualified mbMod id_) _ _ _ _ _) -> addQual mbMod id_ acc
+          _ -> acc
+      in
+        foldl collectNeutral acc1 syn
+  in
+    foldl (\acc grp ->
+      foldl (\m (Tuple (Ident nm) expr) ->
+        Map.insert nm (Array.fromFoldable (collectNeutral Set.empty expr)) m
+      ) acc grp.bindings
+    ) Map.empty backendMod.bindings
+
+-- | Prune unreachable post-PBO bindings from an optimized `BackendModule` and
+-- | narrow both `BackendModule.exports` and `CoreFn.Module.exports` to the
+-- | surviving externally demanded symbols before Rust code generation.
+pruneBackendModuleWithDemand
+  :: PurlogDemandResult
+  -> Module Ann
+  -> BackendModule
+  -> { coreFnMod :: Module Ann, backendMod :: BackendModule }
+pruneBackendModuleWithDemand demand coreFnMod@(Module m) backendMod =
+  if not demand.enabled then
+    { coreFnMod, backendMod }
+  else
+    let
+      dotted = unwrap backendMod.name
+    in
+      if Set.member dotted demand.wholeReachableMods then
+        { coreFnMod, backendMod }
+      else
+        let
+          liveSet = fromMaybe Set.empty (Map.lookup dotted demand.reachableDeclsByMod)
+          extSet = fromMaybe Set.empty (Map.lookup dotted demand.extDemandedByMod)
+          ctorNames = collectCoreFnCtorNames m.decls
+          keepPair (Tuple (Ident nm) expr) =
+            Set.member nm liveSet || Set.member nm ctorNames || isCtorNeutralExpr expr
+          prunedGroups = Array.mapMaybe (\grp ->
+            let kept = Array.filter keepPair grp.bindings
+            in if Array.null kept then Nothing else Just (grp { bindings = kept })
+          ) backendMod.bindings
+          keepExport id_@(Ident nm) =
+            Set.member nm extSet || Map.member id_ backendMod.foreign || Set.member nm ctorNames
+          prunedCoreExports = Array.filter keepExport m.exports
+          prunedBackendExports = Set.filter keepExport backendMod.exports
+        in
+          { coreFnMod: Module (m { exports = prunedCoreExports })
+          , backendMod: backendMod { bindings = prunedGroups, exports = prunedBackendExports }
+          }
+
+-- | Verify whether a cached on-disk Rust crate generated with `(cachedWhole,
+-- | cachedLive, cachedExt)` still contains every binding and public export
+-- | demanded by the new post-PBO `PurlogDemandResult` (sound subset check).
+isCachedPostPboSound
+  :: forall r
+   . PurlogDemandResult
+  -> String
+  -> { postPboWhole :: Boolean, postPboLiveDecls :: Set String, postPboExtDecls :: Set String | r }
+  -> Boolean
+isCachedPostPboSound demand modName cached =
+  if not demand.enabled then
+    cached.postPboWhole
+  else if cached.postPboWhole then
+    true
+  else if Set.member modName demand.wholeReachableMods then
+    false
+  else
+    let
+      needLive = fromMaybe Set.empty (Map.lookup modName demand.reachableDeclsByMod)
+      needExt = fromMaybe Set.empty (Map.lookup modName demand.extDemandedByMod)
+    in
+      Set.subset needLive cached.postPboLiveDecls
+        && Set.subset needExt cached.postPboExtDecls

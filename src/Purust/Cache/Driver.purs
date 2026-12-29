@@ -32,14 +32,12 @@ import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Main.Options (CliOptions)
 import Node.Process as Process
-import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile, untypedPrivateGlobals)
+import PureScript.Backend.Optimizer.Builder (untypedPrivateGlobals)
 import PureScript.Backend.Optimizer.Cache as PboCache
-import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Ident, Module(..), Qualified)
 import PureScript.Backend.Optimizer.Observation as Observation
-import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..), OptimizationProfile(..))
+import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..))
 import PureScript.Backend.Optimizer.Semantics as Semantics
-import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
 import Purust.Analysis.PurlogDemand (PurlogDemandResult, applyDemandTag, computePurlogDemand, emptyPurlogDemand, formatDemandSummary, matchesDemandTag, pruneModuleWithDemand, tagMonoSigMap)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
@@ -47,12 +45,12 @@ import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (loadCargoCatalog)
 import Purust.Cache.ModuleSummary (ModuleSummary, canonicalShape, computeModuleSummary, dedupShapes, emptyStubModule, hashGlobalLayout, sanitizeModKey, scanCacheInput)
 import Purust.Cache.RoutingWire (insertMaybeGpuExport, transitiveDepOwners)
+import Purust.Cache.PostPbo (EmittedEntry, runPostPboOptimizeAndGenerate, runStandardOptimizeAndGenerate)
 import Purust.Cache.Store (DaemonWarmState, LoadedEntry, NativeSession, emptyDaemonWarmState)
 import Purust.Cache.Store as Store
 import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, GlobalCacheState, hashImplementations, hashInterface)
 import Purust.CodeGen (fieldRenames, recordStructName)
-import Purust.Emission (withEffectEmitter)
-import Purust.EmitModule (CrossModState, EmittedModuleResult, ModuleInput, cachedToDirectEffMap, computeModuleCross, directEffMapToCached, emptyCrossModState, generateModuleRust, hashDirectives, loadStandardDirectives, mergeCrossModState, readModuleInput)
+import Purust.EmitModule (ModuleInput, cachedToDirectEffMap, computeModuleCross, directEffMapToCached, emptyCrossModState, hashDirectives, loadStandardDirectives, mergeCrossModState, readModuleInput)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Frontend.Compile (LazyFrontendResult, runMuFrontendLazy)
 import Purust.IdiomaticFfi (collectFfiDirectInfo)
@@ -169,7 +167,9 @@ runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart 
 
   warmState <- liftEffect $ maybe (pure emptyDaemonWarmState) Ref.read mbWarmRef
   noPurlogEnv <- liftEffect $ Process.lookupEnv "PURUST_NO_PURLOG"
+  noPostPboEnv <- liftEffect $ Process.lookupEnv "PURUST_NO_POST_PBO_DEMAND"
   let usePurlog = not opts.devMode && not opts.libMode && pruneToMain && noPurlogEnv /= Just "1"
+      usePostPbo = usePurlog && noPostPboEnv /= Just "1"
   { loaded: rawLoaded, warmMeta: preloadedWarmMeta } <- liftEffect $ Store.preloadMetaWithWarm jobs session warmState.metaCache
   prep <- prepareBuildData opts usePurlog jobs lazy session rawLoaded warmState.globalState
   case prep.autoThreadedReason of
@@ -208,7 +208,7 @@ runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart 
         }
   crossRef <- liftEffect $ Ref.new (foldl (\acc e -> mergeCrossModState (entryCross e) acc) emptyCrossModState provenEntries)
   readsRef <- liftEffect $ Ref.new (Map.empty :: Map String Observation.Reads)
-  freshEmittedRef <- liftEffect $ Ref.new (Map.empty :: Map String { res :: EmittedModuleResult, backend :: BackendModule, modCross :: CrossModState, coreFn :: Module Ann })
+  freshEmittedRef <- liftEffect $ Ref.new (Map.empty :: Map String EmittedEntry)
   restoredRef <- liftEffect $ Ref.new (Map.empty :: Map String LoadedEntry)
   modTimingsRef <- liftEffect $ Ref.new ([] :: Array { name :: String, ms :: Int })
 
@@ -325,45 +325,30 @@ runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart 
             Ref.modify_ (mergeCrossModState (entryCross entry)) crossRef
           Ref.modify_ (Map.insert name entry) restoredRef
         Nothing -> Exception.throw (Store.cacheCorruptMarker <> ": missing restored entry for " <> name)
-    generate { coreFnMod, backendMod, externalCross, modCross } = do
-      inp <- lookupOrReadInput coreFnMod
-      res <- generateModuleRust emitEnv inp coreFnMod backendMod externalCross
-      pure { res, backend: backendMod, modCross, coreFn: coreFnMod }
     publish item = do
       when opts.profileBuild $
         Ref.modify_ (\xs -> Array.snoc xs { name: item.res.dotted, ms: item.res.elapsed }) modTimingsRef
       Ref.modify_ (Map.insert item.res.dotted item) freshEmittedRef
 
   Metrics.measureVerbose "optimize + generate" \_ ->
-    withEffectEmitter jobs generate publish \enqueue ->
-      buildModulesParallelWithBindingLookupAndProfile
-        (if opts.devMode then Dev else Release)
-        Nothing
-        preloaded.restoredHeaders
-        preloaded.schedulingHints
-        prepareFresh
-        (Just (Store.loadCachedImpls session' preloaded))
-        (Just observer)
-        onReuse
-        { jobs, scheduler, onStats: Nothing }
-        { directives
-        , rewriteLimit: opts.rewriteLimit
-        , analyzeCustom: \_ _ -> Nothing
-        , foreignSemantics: coreForeignSemantics
-        , traceIdents: Set.empty
-        , onPrepareModule: \_ mod@(Module m) -> do
-            when opts.tracePhases $ liftEffect $ logProgress ("[purust] optimize " <> unwrap m.name)
-            pure mod
-        , onSkipModule: \_ _ -> pure Nothing
-        , onCodegenModule: \_ coreFnMod backendMod _ -> do
-            curCross <- if opts.devMode then pure emptyCrossModState else liftEffect $ Ref.read crossRef
-            modCross <- if opts.devMode then pure emptyCrossModState else do
-              let mc = computeModuleCross emitEnv curCross coreFnMod backendMod
-              liftEffect $ Ref.modify_ (mergeCrossModState mc) crossRef
-              pure mc
-            enqueue { coreFnMod, backendMod, externalCross: curCross, modCross }
+    if not usePostPbo then
+      runStandardOptimizeAndGenerate
+        { jobs, devMode: opts.devMode, tracePhases: opts.tracePhases, rewriteLimit: opts.rewriteLimit
+        , directives, preloaded, prepareFresh, loadCachedImpls: Store.loadCachedImpls session' preloaded
+        , observer, onReuse: \_ m b -> onReuse unit m b, scheduler, emitEnv, crossRef
+        , lookupOrReadInput, publish, logProgress, modulesList
         }
-        modulesList
+    else
+      runPostPboOptimizeAndGenerate
+        { jobs, mainModule: opts.mainModule, verbose: opts.verbose, tracePhases: opts.tracePhases, rewriteLimit: opts.rewriteLimit
+        , orderedNames: session.orderedNames, directives, preloaded, prepareFresh
+        , loadCachedImpls: Store.loadCachedImpls session' preloaded, observer, onReuse: \_ m b -> onReuse unit m b
+        , scheduler, emitEnv, crossRef, restoredRef
+        , baseReachFor: \name -> case Map.lookup name prep.freshSummaries of
+            Just s -> Just s.reachability
+            Nothing -> map _.meta.reachability (Map.lookup name rawLoaded)
+        , lookupOrReadInput, publish, logProgress, modulesList
+        }
 
   tOptEnd <- liftEffect Metrics.now
 
@@ -486,6 +471,10 @@ runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart 
             , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport, stWorkers: item.modCross.stWorkers, stringIntoFns: item.modCross.stringInto, strBuilderWorkers: item.modCross.strBuilderWorkers, valBorrowFns: item.modCross.valBorrow
             , monoSigHash: applyDemandTag prep.purlogDemand name (fromMaybe sum.monoSigHash (Map.lookup name prep.effectiveMonoSigByMod))
             , recordTypesHash: sum.recordTypesHash
+            , postPboDeclRefs: item.postPboRefs
+            , postPboWhole: item.postPboWhole
+            , postPboLiveDecls: item.postPboLive
+            , postPboExtDecls: item.postPboExt
             , coreUsageTokens: toks
             , crateImports: item.res.generated.imports
             , directDeps: shas.directDeps
