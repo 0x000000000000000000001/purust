@@ -27,7 +27,8 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody, estimateExprCost, isPureExprWith, isValueSendSync)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
-import Purust.CodeGen.Ir.Core (enterClosureScope, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (closureCloneOutsideExpr, enterClosureScope, inferTypeExpr)
+import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, extractDirectAbsParams, freeVariables, localIdentOf, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
 import Purust.DataLayout (ValueEnums)
@@ -283,7 +284,8 @@ tryEmitControlParallel emitExpr renames valueEnums currentMod allZeroArity reuse
     { combineFn, pureArgs } <- matchParApplyChain currentMod inner
     let allExprs = Array.cons combineFn pureArgs
         allPure = Array.all (isPureExprWith currentMod baseCtx.localPureFns Set.empty) pureArgs
-        allFvs = Array.foldl (\s e -> Set.union s (freeVariables e)) Set.empty allExprs
+        innerCtx = enterClosureScope [] baseCtx
+        allFvs = expandLocalFnCaptures innerCtx.localDirectFns (Array.foldl (\s e -> Set.union s (freeVariables e)) Set.empty allExprs)
         capturesOk = Array.all (\v -> case Map.lookup v bound of
           Just ty -> isValueSendSync true valueEnums currentMod ty
           Nothing -> false
@@ -296,16 +298,15 @@ tryEmitControlParallel emitExpr renames valueEnums currentMod allZeroArity reuse
     else
       let
         capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable allFvs))
-        capSaves = foldMap (\v -> "    let __pj_cap_" <> v <> " = " <> v <> ".clone();\n") capVars
-        innerCtx = enterClosureScope [] baseCtx
+        capSaves = foldMap (\v -> "    let __pj_cap_" <> v <> " = " <> closureCloneOutsideExpr baseCtx v <> ";\n") capVars
         emitBoxedBranch e =
-          let branchCaps = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (freeVariables e)))
+          let branchCaps = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (expandLocalFnCaptures innerCtx.localDirectFns (freeVariables e))))
               bindLines = foldMap (\v -> "let mut " <> v <> " = __pj_cap_" <> v <> ".clone(); ") branchCaps
               raw = emitExpr renames valueEnums currentMod allZeroArity innerCtx Nothing aritiesMap globalClassFields bound (Set.fromFoldable branchCaps) false e
               boxed = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound e) raw
           in bindLines <> boxed
         branchCodes = Array.mapWithIndex (\i e ->
-          let branchCaps = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (freeVariables e)))
+          let branchCaps = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (expandLocalFnCaptures innerCtx.localDirectFns (freeVariables e))))
               preClones = foldMap (\v -> "let __pj_b" <> show i <> "_" <> v <> " = __pj_cap_" <> v <> ".clone();\n") branchCaps
               bindInside = foldMap (\v -> "let mut " <> v <> " = __pj_b" <> show i <> "_" <> v <> "; ") branchCaps
               raw = emitExpr renames valueEnums currentMod allZeroArity innerCtx Nothing aritiesMap globalClassFields bound (Set.fromFoldable branchCaps) false e
@@ -336,10 +337,10 @@ tryEmitControlParallel emitExpr renames valueEnums currentMod allZeroArity reuse
       collTy = inferTypeExpr currentMod aritiesMap globalClassFields bound collExpr
       collCode = boxUnbox renames valueEnums globalClassFields currentMod Any collTy collRaw
       paramSet = Set.fromFoldable (Array.filter (_ /= "_") params)
-      capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (Set.difference (freeVariables fn) paramSet)))
-      capSaves = foldMap (\v -> "    let __pc_cap_" <> v <> " = " <> v <> ".clone();\n") capVars
-      capBinds = foldMap (\v -> "            let mut " <> v <> " = __pc_cap_" <> v <> ".clone();\n") capVars
       innerCtx = enterClosureScope params baseCtx
+      capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (expandLocalFnCaptures innerCtx.localDirectFns (Set.difference (freeVariables fn) paramSet))))
+      capSaves = foldMap (\v -> "    let __pc_cap_" <> v <> " = " <> closureCloneOutsideExpr baseCtx v <> ";\n") capVars
+      capBinds = foldMap (\v -> "            let mut " <> v <> " = __pc_cap_" <> v <> ".clone();\n") capVars
       bodyBound = case params of
         [ p0 ] -> if p0 == "_" then bound else Map.insert p0 Any bound
         [ p0, p1 ] ->
@@ -495,10 +496,10 @@ tryEmitControlParallelLetRec emitExpr renames valueEnums currentMod allZeroArity
             collTy = inferTypeExpr currentMod aritiesMap globalClassFields bound mapExpr
             collCode = boxUnbox renames valueEnums globalClassFields currentMod Any collTy collRaw
             paramSet = Set.fromFoldable params
-            capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (Set.difference (freeVariables valRewritten) paramSet)))
-            capSaves = foldMap (\v -> "    let __pc_cap_" <> v <> " = " <> v <> ".clone();\n") capVars
-            capBinds = foldMap (\v -> "            let mut " <> v <> " = __pc_cap_" <> v <> ".clone();\n") capVars
             innerCtx = enterClosureScope params baseCtx
+            capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (expandLocalFnCaptures innerCtx.localDirectFns (Set.difference (freeVariables valRewritten) paramSet))))
+            capSaves = foldMap (\v -> "    let __pc_cap_" <> v <> " = " <> closureCloneOutsideExpr baseCtx v <> ";\n") capVars
+            capBinds = foldMap (\v -> "            let mut " <> v <> " = __pc_cap_" <> v <> ".clone();\n") capVars
             bodyBound = Map.insert kParam Any (Map.insert vParam Any bound)
             bodyRaw = emitExpr renames valueEnums currentMod allZeroArity innerCtx Nothing aritiesMap globalClassFields bodyBound (Set.fromFoldable capVars) false valRewritten
             bodyBoxed = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bodyBound valRewritten) bodyRaw

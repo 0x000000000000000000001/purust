@@ -43,7 +43,7 @@ import Purust.CodeGen.Ir.TailJoin (tcoLoopHead) as TailJoinReExport
 import Purust.CodeGen.Ir.TypeInfer (applicationResultType, containsIdentifier, dedupArgs, inferTypeExpr, printAST, replaceIdentifier) as TypeInferReExport
 import Purust.CodeGen.Ir.TypeInfer (inferTypeExpr)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.ReuseContextOps (clearBranchTargets, clearNestedFnLocals, clearValueTargets, enterClosureScope, isDeadPureNullary, shadowLocalVars, shadowReuseVars, substLocalVar) as Purust.CodeGen.ReuseContextOps
+import Purust.CodeGen.ReuseContextOps (clearBranchTargets, clearNestedFnLocals, clearValueTargets, closureCloneOutsideExpr, enterClosureScope, isDeadPureNullary, shadowLocalVars, shadowReuseVars, substLocalVar) as Purust.CodeGen.ReuseContextOps
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localIdentOf, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.InlineJoin (inlineBranchAppLet, inlineJoinThunk)
 import Purust.CodeGen.Types (ArrayView, LoopContext)

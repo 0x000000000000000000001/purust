@@ -25,7 +25,8 @@ import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.Analysis.RecordLayouts (copyLayoutsOf, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), LoopContext, PayloadGuess(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.Ir.Core (closureCloneOutsideExpr, inferTypeExpr)
+import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 import Purust.CodeGen.Ir.KeyOrd (foldHashMapKeyRustType)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, mergePayload)
 import Purust.CodeGen.Map.Analysis (inlineFoldStepFn)
@@ -467,7 +468,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
         accTy = fromMaybe Any (Array.index fnArgTys accIdx)
         accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
         arrLocal = NeutralExpr (Local (Just (Ident "__purust_pf_arr")) (Level (-1)))
-        freeSet = Set.union (freeVariables fExpr) (freeVariables init)
+        freeSet = expandLocalFnCaptures reuseContext.localDirectFns (Set.union (freeVariables fExpr) (freeVariables init))
         capVars = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable freeSet)
         innerBound = Map.insert "__purust_pf_arr" Any bound
         innerAlive = Set.fromFoldable capVars
@@ -497,16 +498,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                     || Set.member v reuseContext.borrowedStrVars
                     || Map.member v reuseContext.directRecPtrVars
                 toCloneOutside = Array.filter mustOwn capVars
-                ownExpr v =
-                  let sv = sanitizeIdent v
-                  in case Map.lookup v reuseContext.directRecPtrVars of
-                       Just dr -> "purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone())"
-                       Nothing ->
-                         if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars || Set.member v reuseContext.borrowedPursStrVars then "(*" <> sv <> ").clone()"
-                         else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
-                         else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
-                         else sv <> ".clone()"
-                outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> ownExpr v <> ";\n") toCloneOutside)
+                outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> closureCloneOutsideExpr reuseContext v <> ";\n") toCloneOutside)
                 inClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") capVars)
             in "{\n" <> outClones <> "    purust_core::Func1::Shared(std::rc::Rc::new(move |mut __purust_pf_arr: crate::UnknownType| -> " <> accTyStr <> " {\n" <> inClones <> "    " <> innerCode <> "\n}))\n}"
       in boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Any ] accTy) fnCode

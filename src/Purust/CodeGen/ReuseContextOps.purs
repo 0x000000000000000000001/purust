@@ -7,6 +7,7 @@ module Purust.CodeGen.ReuseContextOps
   , clearBranchTargets
   , clearNestedFnLocals
   , enterClosureScope
+  , closureCloneOutsideExpr
   , hasOutlineBlockingContext
   , isSpecialLocalVar
   , isDirectValueLocal
@@ -146,6 +147,20 @@ enterClosureScope params ctx =
     , borrowedPursStrVars = Set.empty
     , borrowedStrVars = Set.empty
     }
+
+-- | Emit the Rust expression that clones/materializes an outer local `v` into an
+-- | owned value suitable for capturing inside a `move ||` closure, handling direct
+-- | record pointers and borrowed `&Value` / `&Rc` / `&str` parameters.
+closureCloneOutsideExpr :: ReuseContext -> String -> String
+closureCloneOutsideExpr reuseContext v =
+  let sv = sanitizeIdent v
+  in case Map.lookup v reuseContext.directRecPtrVars of
+       Just dr -> "purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone())"
+       Nothing ->
+         if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars || Set.member v reuseContext.borrowedPursStrVars then "(*" <> sv <> ").clone()"
+         else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+         else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+         else sv <> ".clone()"
 
 shadowReuseVars :: Array String -> ReuseContext -> ReuseContext
 shadowReuseVars names ctx =

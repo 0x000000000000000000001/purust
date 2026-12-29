@@ -18,7 +18,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level(..))
 import Purust.CodeGen.Array.AutoGpuFusion (emitNativeStructArrayCall, fuseAdjacentArrayIntrinsic)
 import Purust.CodeGen.Array.ParParallel (tryEmitControlParallel)
-import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody)
+import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody, hasSpecialLocalCapture)
 import Purust.CodeGen.Array.ExplainRouting (explainParAffSite)
 import Purust.CodeGen.Array.EmitAnyAll (emitAnyAllArray)
 import Purust.CodeGen.Array.EmitBasic (emitArrayBasic)
@@ -29,7 +29,8 @@ import Purust.CodeGen.Array.EmitScanl (emitScanlArray)
 import Purust.CodeGen.Array.EmitUnfold (emitArrayUnfold)
 import Purust.CodeGen.Array.TraverseEmit (emitArrayTraverseOrFoldM)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
-import Purust.CodeGen.Ir.Core (enterClosureScope, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (closureCloneOutsideExpr, enterClosureScope, inferTypeExpr)
+import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, stripCodegenWrappers)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LoopContext, ReuseContext)
 import Purust.DataLayout (ValueEnums)
@@ -101,12 +102,13 @@ emitArrayIntrinsic emitExpr renames valueEnums currentMod allZeroArity reuseCont
             arrTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arr
             arrCode = boxUnbox renames valueEnums globalClassFields currentMod Any arrTy arrRaw
             paramSet = Set.fromFoldable (Array.filter (_ /= "_") params)
-            capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (Set.difference (freeVariables fn) paramSet)))
-            capSaves = foldMap (\v -> "    let __paff_cap_" <> v <> " = " <> v <> ".clone();\n") capVars
+            innerCtx = enterClosureScope params baseCtx
+            expandedFvs = expandLocalFnCaptures innerCtx.localDirectFns (Set.difference (freeVariables fn) paramSet)
+            capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable expandedFvs))
+            capSaves = foldMap (\v -> "    let __paff_cap_" <> v <> " = " <> closureCloneOutsideExpr baseCtx v <> ";\n") capVars
             capInline = foldMap (\v -> "        let mut " <> v <> " = __paff_cap_" <> v <> ";\n") capVars
             capAsync = foldMap (\v -> "        let mut " <> v <> " = __paff_cap_" <> v <> ".clone();\n") capVars
             arrRunExpr = NeutralExpr (Typed arrTy (NeutralExpr (Local (Just (Ident "paff_arr_run")) (Level (-95)))))
-            innerCtx = enterClosureScope params baseCtx
             innerBound = Map.insert "paff_arr_run" arrTy bound
             innerAlive = Set.fromFoldable capVars
             mapCode = emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity innerCtx Nothing aritiesMap globalClassFields innerBound innerAlive (Array Any) (MapArray { withIndex, fn, arr: arrRunExpr })
@@ -208,20 +210,36 @@ emitPartialArrayIntrinsic emitExpr renames valueEnums currentMod allZeroArity re
         Just (Tuple ps _) -> ps
         Nothing -> []
       paramSet = Set.fromFoldable (Array.filter (_ /= "_") params)
-      capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable (Set.difference (freeVariables f') paramSet)))
-      arrElTy = fromMaybe Any (Array.index (extractAllArgTypes fTy) (if withIndex then 1 else 0))
-      arrTy = Array arrElTy
-      arrLocal = NeutralExpr (Typed arrTy (NeutralExpr (Local (Just (Ident "pmap_arr_in")) (Level (-96)))))
       innerCtx = enterClosureScope (Array.cons "pmap_arr_in" params) reuseContext
-      innerBound = Map.insert "pmap_arr_in" arrTy bound
-      innerAlive = Set.fromFoldable capVars
-      mapCode = emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity innerCtx Nothing aritiesMap globalClassFields innerBound innerAlive (Array Any) (MapArray { withIndex, fn: f', arr: arrLocal })
-      closureCode =
-        if Array.null capVars then
-          "purust_core::Func1::Static(|mut pmap_arr_in: crate::UnknownType| -> crate::UnknownType {\n" <> mapCode <> "\n} as fn(crate::UnknownType) -> crate::UnknownType)"
-        else
-          let
-            capSaves = foldMap (\v -> "    let __pmap_cap_" <> v <> " = " <> v <> ".clone();\n") capVars
-            capLoads = foldMap (\v -> "        let mut " <> v <> " = __pmap_cap_" <> v <> ".clone();\n") capVars
-          in "{\n" <> capSaves <> "    purust_core::Func1::Shared(std::rc::Rc::new(move |mut pmap_arr_in: crate::UnknownType| -> crate::UnknownType {\n" <> capLoads <> mapCode <> "\n    }))\n}"
-    Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Any ] Any) closureCode)
+      rawFvs = Set.difference (freeVariables f') paramSet
+      callsSliceLocalFn = Array.any (\v -> case Map.lookup v innerCtx.localDirectFns of
+        Just lf -> not (Set.isEmpty lf.intSliceCaps) || not (Set.isEmpty lf.numSliceCaps) || not (Set.isEmpty lf.f32SliceCaps) || not (Set.isEmpty lf.boxedSliceCaps)
+        Nothing -> false) (Array.fromFoldable rawFvs)
+      expandedFvs = expandLocalFnCaptures innerCtx.localDirectFns rawFvs
+      isCloneableOuterVar v =
+        not (hasSpecialLocalCapture reuseContext v)
+          || Set.member v reuseContext.borrowedRefValVars
+          || Set.member v reuseContext.borrowedRcAdtVars
+          || Set.member v reuseContext.borrowedFuncVars
+          || Set.member v reuseContext.borrowedPursStrVars
+          || Set.member v reuseContext.borrowedStrVars
+          || Map.member v reuseContext.directRecPtrVars
+      capVars = Array.filter (\v -> Map.member v bound) (Array.sort (Array.fromFoldable expandedFvs))
+    if callsSliceLocalFn || not (Array.all isCloneableOuterVar capVars) then Nothing
+    else
+      let
+        arrElTy = fromMaybe Any (Array.index (extractAllArgTypes fTy) (if withIndex then 1 else 0))
+        arrTy = Array arrElTy
+        arrLocal = NeutralExpr (Typed arrTy (NeutralExpr (Local (Just (Ident "pmap_arr_in")) (Level (-96)))))
+        innerBound = Map.insert "pmap_arr_in" arrTy bound
+        innerAlive = Set.fromFoldable capVars
+        mapCode = emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity innerCtx Nothing aritiesMap globalClassFields innerBound innerAlive (Array Any) (MapArray { withIndex, fn: f', arr: arrLocal })
+        closureCode =
+          if Array.null capVars then
+            "purust_core::Func1::Static(|mut pmap_arr_in: crate::UnknownType| -> crate::UnknownType {\n" <> mapCode <> "\n} as fn(crate::UnknownType) -> crate::UnknownType)"
+          else
+            let
+              capSaves = foldMap (\v -> "    let __pmap_cap_" <> v <> " = " <> closureCloneOutsideExpr reuseContext v <> ";\n") capVars
+              capLoads = foldMap (\v -> "        let mut " <> v <> " = __pmap_cap_" <> v <> ".clone();\n") capVars
+            in "{\n" <> capSaves <> "    purust_core::Func1::Shared(std::rc::Rc::new(move |mut pmap_arr_in: crate::UnknownType| -> crate::UnknownType {\n" <> capLoads <> mapCode <> "\n    }))\n}"
+      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Any ] Any) closureCode)

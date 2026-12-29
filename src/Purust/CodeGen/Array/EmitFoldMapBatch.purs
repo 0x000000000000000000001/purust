@@ -28,6 +28,7 @@ import Purust.Analysis.RecordLayouts (copyLayoutsOf, resolveSpecializedRecordStr
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (clearValueTargets, inferTypeExpr, shadowReuseVars)
+import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, isLinearStringMapBody, isMapEmptyExpr, matchTupleMapBatchPipelineFrom, matchTupleMapBatchStep)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapStandaloneLeaf)
 import Purust.CodeGen.Map.BatchEmit (emitTupleMapBatchPipeline)
@@ -617,7 +618,7 @@ tryEmitFoldCompose fc =
                           in localVarName iBody == Just iName
                     _ -> false
                   capVars = Array.filter (\v -> v /= "__comp_v" && v /= elParam && not (Map.member v aritiesMap) && not (Set.member v allZeroArity))
-                    (Array.fromFoldable (freeVariables stepExpr))
+                    (Array.fromFoldable (expandLocalFnCaptures stepReuseContext.localDirectFns (freeVariables stepExpr)))
                   mustOwnOutside v =
                     Set.member v alive
                       || Set.member v stepReuseContext.borrowedRefValVars

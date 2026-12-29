@@ -26,7 +26,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn)
 import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, extractFinalRetType, extractCheapAbsParams, stripCodegenWrappers, directCallName, isEffectNode, inlineJoinThunk, arrayIntrinsicCall, freeVariables, sanitizeIdent)
-import Purust.CodeGen.Ir.Core (literalPowerOfTwoMask, literalPositiveInt32, isExactInt32MulWith, inferTypeExpr, enterClosureScope)
+import Purust.CodeGen.Ir.Core (literalPowerOfTwoMask, literalPositiveInt32, isExactInt32MulWith, inferTypeExpr, enterClosureScope, closureCloneOutsideExpr)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 
@@ -114,17 +114,6 @@ closureMustCloneOutside reuseContext alive =
     , reuseContext.borrowedPursStrVars
     , reuseContext.borrowedStrVars
     ]
-
-closureCloneOutsideExpr :: ReuseContext -> String -> String
-closureCloneOutsideExpr reuseContext v =
-  let sv = sanitizeIdent v
-  in case Map.lookup v reuseContext.directRecPtrVars of
-       Just dr -> "purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone())"
-       Nothing ->
-         if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars || Set.member v reuseContext.borrowedPursStrVars then "(*" <> sv <> ").clone()"
-         else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
-         else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
-         else sv <> ".clone()"
 
 genAbs :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext -> Maybe LoopContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Set.Set String -> Array String -> ExprType -> NeutralExpr -> String
 genAbs emitExpr renames valueEnums = genAbsWithEffect emitExpr renames false valueEnums
