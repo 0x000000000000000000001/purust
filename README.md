@@ -87,6 +87,8 @@ purust --dev --daemon --main Main -o app  # Fast dev build + opt-in background d
 purust --dev --watch --main Main -o app   # Fast dev build + foreground watcher (auto-rebuilds on save)
 ```
 
+> **Note on `--dev`:** `--dev` trades runtime speed for fast compilation (skipping cross-module optimizations and monomorphization, and using unoptimized Cargo debug builds instead of `-O3` + LTO), so **slower runtime performance is expected**. Omit `--dev` (release is the default) for production and runtime benchmarks.
+
 Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).
 
 <details>
@@ -141,7 +143,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ### Runtime
 
-**Faster** than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI.
+**Faster** than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI (measured in default release mode; `--dev` uses unoptimized debug builds for fast iteration, so slower runtime is expected there).
 
 ![Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)](docs/assets/bench-runtime.svg?v=7a96a9b7)
 
