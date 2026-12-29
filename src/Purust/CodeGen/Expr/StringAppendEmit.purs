@@ -20,13 +20,13 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..), WorklistSlotKind(..))
+import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LoopContext, ReuseContext, WorklistSlotKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Expr.StringIntoCall (tryEmitStringIntoCall)
 import Purust.CodeGen.Array.EmitSort (emitArraySort)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (argLoopContext)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, unboxedVarStrRefExpr)
 
 emitStringAppendChain ::
   EmitExprFn ->
@@ -90,53 +90,25 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
             || Map.member nm reuseContext.directRecPtrVars
             || Map.member nm reuseContext.scalarizedRecExitVars
             || Map.member nm reuseContext.unboxedTupleElemVars
-        unboxedFieldStrBorrow fTy refVar =
-          let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
-          in if fRepr == "purust_core::PursString" || fRepr == "String" then Just (refVar <> ".as_str()")
-             else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just (refVar <> ".unwrap_string_ref()")
-             else Nothing
-        matchCtorStrField sArg = case stripCodegenWrappers sArg of
-          NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
-            | Just bNm <- localVarName base ->
-                let modName = case mbMod of
-                      Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-                      Nothing -> currentMod
-                    cName = sanitizeIdent ctorName
-                in case Map.lookup bNm reuseContext.unboxedTupleElemVars of
-                  Just wlEl | modName == "Data_Tuple" && cName == "Tuple" && fieldIdx == 0 && wlEl.fstKind == WlString ->
-                    Just { baseVar: bNm, borrowExpr: wlEl.fstVar <> ".as_str()" }
-                  Just wlEl | modName == "Data_Tuple" && cName == "Tuple" && fieldIdx == 1 && wlEl.sndKind == WlString ->
-                    Just { baseVar: bNm, borrowExpr: wlEl.sndVar <> ".as_str()" }
-                  Just _ -> Nothing
-                  Nothing -> case Map.lookup bNm reuseContext.borrowedTupleVars of
-                    Just tv | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
-                      if fieldIdx == 0 && tv.kIsStr then Just { baseVar: bNm, borrowExpr: tv.kVar }
-                      else Just { baseVar: bNm, borrowExpr: "(" <> (if fieldIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_string_ref()" }
+        matchCtorStrField sArg = case unboxedVarStrRefExpr valueEnums currentMod reuseContext.unboxedVars sArg of
+          Just uv -> Just { baseVar: uv.varName, borrowExpr: uv.strRef }
+          Nothing -> case stripCodegenWrappers sArg of
+            NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
+              | Just bNm <- localVarName base ->
+                  let modName = case mbMod of
+                        Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                        Nothing -> currentMod
+                      cName = sanitizeIdent ctorName
+                  in case Map.lookup bNm reuseContext.unboxedTupleElemVars of
+                    Just wlEl | modName == "Data_Tuple" && cName == "Tuple" && fieldIdx == 0 && wlEl.fstKind == WlString ->
+                      Just { baseVar: bNm, borrowExpr: wlEl.fstVar <> ".as_str()" }
+                    Just wlEl | modName == "Data_Tuple" && cName == "Tuple" && fieldIdx == 1 && wlEl.sndKind == WlString ->
+                      Just { baseVar: bNm, borrowExpr: wlEl.sndVar <> ".as_str()" }
                     Just _ -> Nothing
-                    Nothing -> case Map.lookup bNm reuseContext.unboxedVars of
-                      Just (UnboxedMaybe fTy) | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
-                        map (\fb -> { baseVar: bNm, borrowExpr: "{ match &" <> bNm <> " { std::option::Option::Some(ref __f) => " <> fb <> ", _ => unreachable!() } }" }) (unboxedFieldStrBorrow fTy "__f")
-                      Just UnboxedMaybeRef | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
-                        Just { baseVar: bNm, borrowExpr: "{ match " <> bNm <> " { std::option::Option::Some(__f) => __f.unwrap_string_ref(), _ => unreachable!() } }" }
-                      Just UnboxedMaybeStrRef | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
-                        Just { baseVar: bNm, borrowExpr: "{ match " <> bNm <> " { std::option::Option::Some(__f) => __f, _ => unreachable!() } }" }
-                      Just (UnboxedEither _ rTy) | modName == "Data_Either" && cName == "Right" && fieldIdx == 0 ->
-                        map (\fb -> { baseVar: bNm, borrowExpr: "{ match &" <> bNm <> " { std::result::Result::Ok(ref __f) => " <> fb <> ", _ => unreachable!() } }" }) (unboxedFieldStrBorrow rTy "__f")
-                      Just (UnboxedEither lTy _) | modName == "Data_Either" && cName == "Left" && fieldIdx == 0 ->
-                        map (\fb -> { baseVar: bNm, borrowExpr: "{ match &" <> bNm <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() } }" }) (unboxedFieldStrBorrow lTy "__f")
-                      Just (UnboxedEitherTuple lTy _ _) | modName == "Data_Either" && cName == "Left" && fieldIdx == 0 ->
-                        map (\fb -> { baseVar: bNm, borrowExpr: "{ match &" <> bNm <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() } }" }) (unboxedFieldStrBorrow lTy "__f")
-                      Just (UnboxedTuple t0 t1) | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
-                        let fTy = if fieldIdx == 0 then t0 else t1
-                            fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
-                        in if fRepr == "purust_core::PursString" || fRepr == "String" then
-                             Just { baseVar: bNm, borrowExpr: "(" <> bNm <> ")." <> show fieldIdx <> ".as_str()" }
-                           else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
-                             Just { baseVar: bNm, borrowExpr: "(" <> bNm <> ")." <> show fieldIdx <> ".unwrap_string_ref()" }
-                           else Nothing
-                      Just (UnboxedAdt u) | modName == u.modName, Just fs <- Map.lookup cName u.ctors, Just fTy <- Array.index fs fieldIdx ->
-                        let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
-                        in map (\fb -> { baseVar: bNm, borrowExpr: "{ match &" <> bNm <> " { crate::" <> u.tyName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fb <> ", _ => unreachable!() } }" }) (unboxedFieldStrBorrow fTy "__f")
+                    Nothing -> case Map.lookup bNm reuseContext.borrowedTupleVars of
+                      Just tv | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
+                        if fieldIdx == 0 && tv.kIsStr then Just { baseVar: bNm, borrowExpr: tv.kVar }
+                        else Just { baseVar: bNm, borrowExpr: "(" <> (if fieldIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_string_ref()" }
                       Just _ -> Nothing
                       Nothing ->
                         if isSpecialLocal bNm then Nothing
@@ -161,7 +133,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                                      baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
                                  in Just { baseVar: bNm, borrowExpr: "{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }" }
                                else Nothing
-          _ -> Nothing
+            _ -> Nothing
         -- Variables borrowed directly in `pushes` must stay alive through all `decls`.
         pushBorrowVars = Array.foldl (\acc p -> case matchShowCall p of
           Just { kind: "str", arg } -> case localVarName arg of

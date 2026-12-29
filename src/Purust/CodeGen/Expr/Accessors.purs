@@ -470,6 +470,15 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                      let v0 = if copyScalarType valueEnums currentMod s0 then "*__u0" else "__u0.clone()"
                          v1 = if copyScalarType valueEnums currentMod s1 then "*__u1" else "__u1.clone()"
                      in Just ("{ match " <> varName <> " { std::result::Result::Ok((ref __u0, ref __u1)) => (" <> c0 v0 <> ", " <> c1 v1 <> "), _ => unreachable!() } }")
+              Just { varName, kind: UnboxedRightTupleUnpacked tv s0 s1, path: "right" } ->
+                let c0 = boxUnbox renames valueEnums globalClassFields currentMod d0 s0
+                    c1 = boxUnbox renames valueEnums globalClassFields currentMod d1 s1
+                in if not (Set.member varName alive) then
+                     Just ("{ let (__u0, __u1) = " <> tv <> "; (" <> c0 "__u0" <> ", " <> c1 "__u1" <> ") }")
+                   else
+                     let v0 = if copyScalarType valueEnums currentMod s0 then tv <> ".0" else tv <> ".0.clone()"
+                         v1 = if copyScalarType valueEnums currentMod s1 then tv <> ".1" else tv <> ".1.clone()"
+                     in Just ("(" <> c0 v0 <> ", " <> c1 v1 <> ")")
               _ -> Nothing
           _ -> Nothing
         directUnboxedTupleProj =

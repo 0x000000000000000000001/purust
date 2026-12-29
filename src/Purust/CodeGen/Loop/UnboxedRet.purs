@@ -34,7 +34,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), FusedOptCall(..), ReuseContext, UnboxedRetKind(..))
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordFieldIdent, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordFieldIdent, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unboxedVarRustIdent, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (float32ExprType)
 import Purust.CodeGen.Loop.UnboxedRecRet (refineUnboxedRecordFns)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, inferTypeExpr, isStateIdAppExpr, unboxRet)
@@ -46,7 +46,10 @@ import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
 
 convertUnboxedRet :: TypedRecordLayouts -> Map String String -> ValueEnums -> Map String (Array (Tuple String ExprType)) -> String -> UnboxedRetKind -> UnboxedRetKind -> String -> String
 convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod srcUk dstUk code =
-  if unboxedRetRustType valueEnums currentMod srcUk == unboxedRetRustType valueEnums currentMod dstUk then code
+  let isRightUnpacked = case _ of
+        UnboxedRightTupleUnpacked _ _ _ -> true
+        _ -> false
+  in if not (isRightUnpacked srcUk) && unboxedRetRustType valueEnums currentMod srcUk == unboxedRetRustType valueEnums currentMod dstUk then code
   else
     let conv dst src v = boxUnbox renames valueEnums globalClassFields currentMod dst src v
     in case srcUk, dstUk of
@@ -58,6 +61,8 @@ convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod s
       UnboxedEitherTuple sl s0 s1, UnboxedEitherTuple dl d0 d1 ->
         let lConv = if unwrapType dl == Unit then "()" else conv dl sl "__uc_l"
         in "{ match " <> code <> " { std::result::Result::Ok((__uc_0, __uc_1)) => std::result::Result::Ok((" <> conv d0 s0 "__uc_0" <> ", " <> conv d1 s1 "__uc_1" <> ")), std::result::Result::Err(__uc_l) => std::result::Result::Err(" <> lConv <> ") } }"
+      UnboxedRightTupleUnpacked _ s0 s1, UnboxedEitherTuple _ d0 d1 ->
+        "{ let (__uc_0, __uc_1) = " <> code <> "; std::result::Result::Ok((" <> conv d0 s0 "__uc_0" <> ", " <> conv d1 s1 "__uc_1" <> ")) }"
       UnboxedMaybe s, UnboxedMaybe d ->
         "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d s "__uc_v" <> "), std::option::Option::None => std::option::Option::None } }"
       UnboxedMaybeRef, UnboxedMaybe d ->
@@ -536,6 +541,8 @@ matchUnboxedVarTagTest unboxedVars ctorModule ctorName target =
           if ctorName == "Right" then Just ("matches!(" <> nm <> ", std::result::Result::Ok(..))")
           else if ctorName == "Left" then Just ("matches!(" <> nm <> ", std::result::Result::Err(..))")
           else Nothing
+    Just (Tuple _ (UnboxedRightTupleUnpacked _ _ _)) | ctorModule == "Data_Either" ->
+      if ctorName == "Right" then Just "true" else if ctorName == "Left" then Just "false" else Nothing
     Just (Tuple nm (UnboxedAdt u)) | ctorModule == u.modName, Just fs <- Map.lookup ctorName u.ctors ->
       Just ("matches!(" <> nm <> ", crate::" <> u.tyName <> "::" <> ctorName <> (if Array.null fs then "" else "(..)") <> ")")
     _ -> Nothing
@@ -565,9 +572,7 @@ emitUnboxedVarAs renames valueEnums currentMod globalClassFields unboxedVars ali
   fTy <- unboxedAccessFieldTy acc
   let isAlive = Set.member acc.varName alive
       isCopy = copyScalarType valueEnums currentMod fTy
-      tupExpr = case acc.kind of
-        UnboxedRightTupleUnpacked tv _ _ -> tv
-        _ -> acc.varName
+      tupExpr = unboxedVarRustIdent acc.varName acc.kind
       canMoveAny = not isAlive && acc.kind /= UnboxedMaybeRef
       anyUnboxMethod = case unwrapType expected of
         Int -> Just "unwrap_int()"
@@ -650,9 +655,7 @@ matchUnboxedVarBorrowedAdt valueEnums currentMod unboxedVars target enumName onR
         _, _ -> do
           fTy <- unboxedAccessFieldTy acc
           let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod true fTy
-              tupExpr = case acc.kind of
-                UnboxedRightTupleUnpacked tv _ _ -> tv
-                _ -> acc.varName
+              tupExpr = unboxedVarRustIdent acc.varName acc.kind
               borrowRef vExpr =
                 if fRepr == "std::rc::Rc<" <> enumName <> ">" then Just (vExpr <> ".as_ref()")
                 else if unwrapType fTy == Any then Just (vExpr <> ".unwrap_class::<" <> enumName <> ">()")
@@ -687,6 +690,9 @@ matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars
         let v0 = if copyScalarType valueEnums currentMod t0 then "*__u0" else "__u0.clone()"
             v1 = if copyScalarType valueEnums currentMod t1 then "*__u1" else "__u1.clone()"
         in Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((ref __u0, ref __u1)) => purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> toAny t0 v0 <> ", " <> toAny t1 v1 <> "))), _ => unreachable!() } }")
+    UnboxedRightTupleUnpacked tv t0 t1, "right" ->
+      if not isAlive then Just ("{ let (__u0, __u1) = " <> tv <> "; purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> toAny t0 "__u0" <> ", " <> toAny t1 "__u1" <> "))) }")
+      else Just ("purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> toAny t0 (if copyScalarType valueEnums currentMod t0 then tv <> ".0" else tv <> ".0.clone()") <> ", " <> toAny t1 (if copyScalarType valueEnums currentMod t1 then tv <> ".1" else tv <> ".1.clone()") <> ")))")
     UnboxedMaybeRef, "some" ->
       Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => (*__uf).clone(), _ => unreachable!() } }")
     UnboxedMaybeStrRef, "some" ->
@@ -701,9 +707,7 @@ matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars
     _, _ -> do
       fTy <- unboxedAccessFieldTy acc
       let isCopy = copyScalarType valueEnums currentMod fTy
-          tupExpr = case acc.kind of
-            UnboxedRightTupleUnpacked tv _ _ -> tv
-            _ -> acc.varName
+          tupExpr = unboxedVarRustIdent acc.varName acc.kind
           refExtract = if isCopy then "*__uf" else "__uf.clone()"
       case acc.path of
         "t0" -> Just (toAny fTy (if isCopy || not isAlive then tupExpr <> ".0" else tupExpr <> ".0.clone()"))

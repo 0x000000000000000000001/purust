@@ -442,6 +442,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       UnboxedMaybeStrRef -> true
       UnboxedMaybeAdtRef _ -> true
       UnboxedScalarDelta _ -> true
+      UnboxedRightTupleUnpacked _ _ _ -> true
       _ -> false
     workerReuseContext =
       let workerAsciiMap = case constAsciiName, workerAsciiParams of

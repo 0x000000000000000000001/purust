@@ -394,9 +394,10 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                         Nothing -> currentMod) == "Data_Either"
                     , sanitizeIdent cNm == "Right"
                     , Just xNm <- localVarName subj
-                    , not (Set.member xNm alive)
+                    , not (Set.member xNm (armAliveFor bodyFv body))
                     , Just (UnboxedEitherTuple _ rt0 rt1) <- Map.lookup xNm hoisted.nextReuse.unboxedVars ->
-                        let identOf' mbI lv = case mbI of
+                        let tupVar = "__purust_ut_" <> xNm
+                            identOf' mbI lv = case mbI of
                               Just (Ident n) -> sanitizeIdent n
                               Nothing -> "lvl_" <> show (unwrap lv)
                             onlyRtUses e@(NeutralExpr syn') = case syn' of
@@ -418,6 +419,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                               Abs _ _ -> if exprMentionsVar xNm e then Nothing else Just 0
                               UncurriedAbs _ _ -> if exprMentionsVar xNm e then Nothing else Just 0
                               UncurriedEffectAbs _ _ -> if exprMentionsVar xNm e then Nothing else Just 0
+                              EffectDefer _ -> if exprMentionsVar xNm e then Nothing else Just 0
                               LetRec _ bs b ->
                                 let bsArr = NonEmptyArray.toArray bs
                                     shadowed = Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == xNm) bsArr
@@ -428,11 +430,19 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                                 cv <- onlyRtUses v
                                 if identOf' mbI lv == xNm then Just cv
                                 else map (cv + _) (onlyRtUses b)
+                              EffectBind mbI lv v b -> do
+                                cv <- onlyRtUses v
+                                if identOf' mbI lv == xNm then Just cv
+                                else map (cv + _) (onlyRtUses b)
                               _ -> Array.foldl (\acc ch -> (+) <$> acc <*> onlyRtUses ch) (Just 0) (exprChildren e)
                         in case onlyRtUses body of
-                          Just n | n >= 2 ->
-                            let tupVar = "__purust_ut_" <> xNm
-                            in Just
+                          Just n
+                            | n >= 2
+                            , not (Set.member tupVar alive)
+                            , not (Map.member tupVar effBound)
+                            , not (Set.member tupVar bodyFv)
+                            , not (Set.member tupVar (boundNames body)) ->
+                            Just
                               { decl: "let " <> tupVar <> " = match " <> xNm <> " { std::result::Result::Ok(__ut) => __ut, _ => unreachable!() };\n        "
                               , nextReuse: hoisted.nextReuse { unboxedVars = Map.insert xNm (UnboxedRightTupleUnpacked tupVar rt0 rt1) hoisted.nextReuse.unboxedVars }
                               }

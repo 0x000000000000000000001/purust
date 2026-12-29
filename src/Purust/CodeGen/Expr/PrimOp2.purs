@@ -21,7 +21,7 @@ import Purust.CodeGen.Types (UnboxedRetKind(..), STArrElemKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32, unboxedVarStrRefExpr)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
 import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex, matchBceNoOverflowAdd, refineSliceBceForCond)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
@@ -147,6 +147,9 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                             "(" <> mr <> ".__purust_borrow_" <> sf <> "()).unwrap_string_ref()"
                   _ ->
                     "(" <> mr <> ".__purust_borrow_" <> fieldBase renames field <> "()).unwrap_string_ref()"
+          _ | Just uv <- unboxedVarStrRefExpr valueEnums currentMod reuseContext.unboxedVars operand
+            , canBorrow || Set.member uv.varName alive || not (Set.member uv.varName (freeVariables b)) ->
+                uv.strRef
           NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
             | not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal")))
             , Just baseRefExpr <- (case localVarName base of

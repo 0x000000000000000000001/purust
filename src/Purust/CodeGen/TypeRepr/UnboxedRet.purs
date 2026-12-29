@@ -3,6 +3,7 @@ module Purust.CodeGen.TypeRepr.UnboxedRet
   ( sharedAdtUnboxInner
   , normalizeUnboxedFieldTy
   , unboxedRetRustType
+  , unboxedVarRustIdent
   , boxUnboxedRet
   , classifyExprTypeUnboxed
   ) where
@@ -81,6 +82,11 @@ unboxedRetRustType valueEnums currentMod =
       _ -> "(" <> String.joinWith ", " (map (\(Tuple _ t) -> tyStr t) fs) <> ")"
     UnboxedStrArray -> "purust_core::InlineStrArray"
     UnboxedAdt u -> "crate::" <> u.tyName
+
+unboxedVarRustIdent :: String -> UnboxedRetKind -> String
+unboxedVarRustIdent name = case _ of
+  UnboxedRightTupleUnpacked tupVar _ _ -> tupVar
+  _ -> name
 
 boxUnboxedRet :: TypedRecordLayouts -> Map String String -> ValueEnums -> Map String (Array (Tuple String ExprType)) -> String -> UnboxedRetKind -> String -> String
 boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod uk code =

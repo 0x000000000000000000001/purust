@@ -17,7 +17,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, boxUnboxedRet, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
+import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, boxUnboxedRet, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType, unboxedVarRustIdent)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, clearNestedFnLocals, containsIdentifier, dedupArgs, directSelfCallsOnly, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, evalEffectCode, selectInt32LoopVars, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
@@ -168,6 +168,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      UnboxedMaybeStrRef -> true
                      UnboxedMaybeAdtRef _ -> true
                      UnboxedScalarDelta _ -> true
+                     UnboxedRightTupleUnpacked _ _ _ -> true
                      _ -> false
                    capTyOf c = case Map.lookup c reuseContext.unboxedVars of
                      Just uk | not (isBorrowedUnboxedCap uk) -> unboxedRetRustType valueEnums currentMod uk
@@ -326,7 +327,12 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                          else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars || Set.member c reuseContext.borrowedPursStrVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
                          else if Set.member c reuseContext.borrowedRcAdtVars then "let mut " <> cs <> " = std::rc::Rc::clone(" <> cs <> ");"
                          else case Map.lookup c reuseContext.unboxedVars of
-                           Just uk | isBorrowedUnboxedCap uk -> "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cs) <> ";"
+                           Just uk | isBorrowedUnboxedCap uk ->
+                             let vIdent = unboxedVarRustIdent cs uk
+                                 vArg = case uk of
+                                   UnboxedRightTupleUnpacked _ _ _ -> vIdent <> ".clone()"
+                                   _ -> vIdent
+                             in "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk vArg) <> ";"
                            _ -> "let mut " <> cs <> " = " <> cs <> ".clone();") capturedArr)
                    bindHead = if skipSingleThunk then "let mut " <> sanitizeIdent n else "let val_" <> sanitizeIdent n
                in bindHead <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"

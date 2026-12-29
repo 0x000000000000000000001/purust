@@ -36,7 +36,7 @@ import Purust.CodeGen.List.SpineFusion (tryEmitSpineFusedCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, emitUnboxedVarAs, isBorrowableLocal)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (canBorrowLocalExpr, firstLazy, firstLazyOr)
-import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unboxedVarRustIdent, uncurriedFnArity, unwrapType)
 import Purust.CodeGen.Types (ArrayPushTarget(..), EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
@@ -401,7 +401,8 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
             Just targetUk ->
               case localVarName arg >>= \aNm -> Map.lookup aNm reuseContext.unboxedVars <#> Tuple aNm of
                 Just (Tuple aNm srcUk) ->
-                  let rawA = if Set.member aNm aliveForArg then aNm <> ".clone()" else aNm
+                  let vIdent = unboxedVarRustIdent aNm srcUk
+                      rawA = if Set.member aNm aliveForArg then vIdent <> ".clone()" else vIdent
                   in Tuple expectedArgTy (if srcUk == targetUk then rawA else convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr srcUk targetUk rawA)
                 Nothing ->
                   let uCode = emitExpr renames valueEnums modNameStr allZeroArity (argBaseCtx { targetUnboxedRet = Just targetUk }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg

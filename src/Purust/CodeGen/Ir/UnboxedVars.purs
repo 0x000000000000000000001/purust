@@ -10,6 +10,7 @@ module Purust.CodeGen.Ir.UnboxedVars
   , matchUnboxedVarAccess
   , unboxedAccessFieldTy
   , unboxedVarRefValExpr
+  , unboxedVarStrRefExpr
   , computeLocalRecordHelpers
   , disjointTupleMoveVars
   ) where
@@ -245,6 +246,7 @@ matchUnboxedVarAccess currentMod unboxedVars expr = case stripCodegenWrappers ex
       Just (Tuple nm uk) | (case uk of
             UnboxedEither _ _ -> true
             UnboxedEitherTuple _ _ _ -> true
+            UnboxedRightTupleUnpacked _ _ _ -> true
             _ -> false) && m == "Data_Either" && c == "Right" && idx == 0 ->
         Just { varName: nm, kind: uk, path: "right" }
       Just (Tuple nm uk@(UnboxedAdt u)) | m == u.modName, Just fs <- Map.lookup c u.ctors, idx >= 0 && idx < Array.length fs ->
@@ -335,6 +337,53 @@ unboxedVarRefValExpr valueEnums currentMod unboxedVars expr =
         , codegenExprTypeWithValueEnums valueEnums currentMod true fTy == "crate::UnknownType" ->
             Just { varName: bNm, refExpr: "(&" <> bNm <> "." <> show fIdx <> ")" }
       _ -> Nothing
+
+-- | Borrow `&str` directly from a field projection of an unboxed local
+-- | (`Tuple`, `Maybe`, `Either`, `EitherTuple`, `RightTupleUnpacked`, `Adt`)
+-- | without cloning or reboxing the container.
+unboxedVarStrRefExpr
+  :: ValueEnums
+  -> String
+  -> Map String UnboxedRetKind
+  -> NeutralExpr
+  -> Maybe { varName :: String, strRef :: String }
+unboxedVarStrRefExpr valueEnums currentMod unboxedVars expr = do
+  acc <- matchUnboxedVarAccess currentMod unboxedVars expr
+  let tupExpr = case acc.kind of
+        UnboxedRightTupleUnpacked tv _ _ -> tv
+        _ -> acc.varName
+      strOf fTy refVar =
+        let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+        in if fRepr == "purust_core::PursString" || fRepr == "String" then Just (refVar <> ".as_str()")
+           else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just (refVar <> ".unwrap_string_ref()")
+           else Nothing
+  case acc.kind, acc.path of
+    UnboxedMaybeStrRef, "some" ->
+      Just { varName: acc.varName, strRef: "{ match " <> acc.varName <> " { std::option::Option::Some(__f) => __f, _ => unreachable!() } }" }
+    UnboxedMaybeRef, "some" ->
+      Just { varName: acc.varName, strRef: "{ match " <> acc.varName <> " { std::option::Option::Some(__f) => __f.unwrap_string_ref(), _ => unreachable!() } }" }
+    _, _ -> do
+      fTy <- unboxedAccessFieldTy acc
+      strRef <- case acc.path of
+        "t0" -> strOf fTy ("(" <> tupExpr <> ").0")
+        "t1" -> strOf fTy ("(" <> tupExpr <> ").1")
+        "some" -> map (\fb -> "{ match &" <> acc.varName <> " { std::option::Option::Some(ref __f) => " <> fb <> ", _ => unreachable!() } }") (strOf fTy "__f")
+        "left" -> map (\fb -> "{ match &" <> acc.varName <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() } }") (strOf fTy "__f")
+        "right" -> map (\fb -> "{ match &" <> acc.varName <> " { std::result::Result::Ok(ref __f) => " <> fb <> ", _ => unreachable!() } }") (strOf fTy "__f")
+        "rt0" -> map (\fb -> "{ match &" <> acc.varName <> " { std::result::Result::Ok((ref __f, _)) => " <> fb <> ", _ => unreachable!() } }") (strOf fTy "__f")
+        "rt1" -> map (\fb -> "{ match &" <> acc.varName <> " { std::result::Result::Ok((_, ref __f)) => " <> fb <> ", _ => unreachable!() } }") (strOf fTy "__f")
+        _ -> case acc.kind of
+          UnboxedAdt u -> case String.split (Pattern ":") acc.path of
+            [ "adt", c, idxStr ] -> do
+              idx <- Int.fromString idxStr
+              fs <- Map.lookup c u.ctors
+              fb <- strOf fTy "__f"
+              let pat = String.joinWith ", " (Array.mapWithIndex (\i _ -> if i == idx then "ref __f" else "_") fs)
+                  fbArm = if Map.size u.ctors == 1 then "" else ", _ => unreachable!()"
+              pure ("{ match &" <> acc.varName <> " { crate::" <> u.tyName <> "::" <> c <> "(" <> pat <> ") => " <> fb <> fbArm <> " } }")
+            _ -> Nothing
+          _ -> Nothing
+      pure { varName: acc.varName, strRef }
 
 -- | Collect small same-module non-recursive helpers returning a record literal
 -- | so `(helper args).field` can project directly without allocating a heap
@@ -434,6 +483,8 @@ disjointTupleMoveVars valueEnums currentMod unboxedVars outerAlive curExpr later
           UncurriedAbs _ _ ->
             if Set.member targetVar (freeVariables e) then Nothing else Just { count: 0, fields: Set.empty }
           UncurriedEffectAbs _ _ ->
+            if Set.member targetVar (freeVariables e) then Nothing else Just { count: 0, fields: Set.empty }
+          EffectDefer _ ->
             if Set.member targetVar (freeVariables e) then Nothing else Just { count: 0, fields: Set.empty }
           LetRec _ bs b ->
             let bsArr = NonEmptyArray.toArray bs

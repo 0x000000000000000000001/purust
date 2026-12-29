@@ -33,7 +33,7 @@ import Purust.CodeGen.Ir.Simplify (collectPropBases, mkDeadRecPlan, setupDeadRec
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, intSliceGetExpr, isDirectValueLocal)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unboxedVarRustIdent, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Types (ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), STArrElemKind(..), UnboxedRetKind(..))
 import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
@@ -308,10 +308,12 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
       in boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod (UnboxedRecord stateFs) tupE
     _, _ -> case Map.lookup name reuseContext.unboxedVars, reuseContext.targetUnboxedRet of
       Just vk, Just tk ->
-        let raw = if Set.member name alive then name <> ".clone()" else name
+        let vIdent = unboxedVarRustIdent name vk
+            raw = if Set.member name alive then vIdent <> ".clone()" else vIdent
         in convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk tk raw
       Just vk, Nothing ->
-        let raw = if Set.member name alive then name <> ".clone()" else name
+        let vIdent = unboxedVarRustIdent name vk
+            raw = if Set.member name alive then vIdent <> ".clone()" else vIdent
             boxed = boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk raw
             localTy = fromMaybe Any (Map.lookup name bound)
         in boxUnbox renames valueEnums globalClassFields currentMod localTy (boxedTyForUnboxed vk) boxed

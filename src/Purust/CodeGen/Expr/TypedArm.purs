@@ -22,7 +22,7 @@ import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, copyScalarType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, boxedTyForUnboxed, inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (firstLazy)
-import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractCheapAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractCheapAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unboxedVarRustIdent, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, UnboxedRetKind(..))
 
 emitTypedArm :: ExprCtx -> ExprType -> NeutralExpr -> String
@@ -261,7 +261,8 @@ emitTypedGeneral ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, 
       NeutralExpr (Syn.Local _ _)
         | Just nm <- localVarName inner
         , Just vk <- Map.lookup nm reuseContext.unboxedVars ->
-            let raw = if Set.member nm alive then nm <> ".clone()" else nm
+            let vIdent = unboxedVarRustIdent nm vk
+                raw = if Set.member nm alive then vIdent <> ".clone()" else vIdent
                 boxed = boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk raw
             in Just (boxUnbox renames valueEnums globalClassFields currentMod fixedTy (boxedTyForUnboxed vk) boxed)
       _ -> Nothing

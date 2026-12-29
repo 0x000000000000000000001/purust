@@ -25,7 +25,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCallWithArities, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCallWithArities, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unboxedVarRustIdent, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, inlineLocalNonEscapingEffectLets, matchFusedOptCall, ownedFieldsPattern, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (betaReduceApp, inlineEffectLoopCall, inlineRefModifyCall)
@@ -250,7 +250,8 @@ emitAppArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                                Just targetUk ->
                                  case localVarName argExpr >>= \aNm -> Map.lookup aNm reuseContext.unboxedVars <#> Tuple aNm of
                                    Just (Tuple aNm srcUk) ->
-                                     let rawA = if Set.member aNm aliveForArg then aNm <> ".clone()" else aNm
+                                     let vIdent = unboxedVarRustIdent aNm srcUk
+                                         rawA = if Set.member aNm aliveForArg then vIdent <> ".clone()" else vIdent
                                          convA = if srcUk == targetUk then rawA else convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod srcUk targetUk rawA
                                      in "        let _tco_temp_" <> show i <> " = " <> convA <> ";\n"
                                    Nothing ->

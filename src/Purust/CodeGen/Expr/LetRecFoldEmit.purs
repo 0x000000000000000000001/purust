@@ -20,7 +20,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, inferTypeExpr)
-import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unboxedVarRustIdent, unwrapType)
 import Purust.CodeGen.Types (ActiveArenaSpec, ExprCtx, FlatMapKind(..), UnboxedRetKind(..), WorklistSlotKind(..), WorklistTupleParam)
 import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
 import Purust.Opt.LoopVecOpt (matchTupleCtor, worklistSlotExprType, worklistSlotFromValue, worklistVecRustType)
@@ -581,7 +581,11 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
               else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> cSan <> ")"
               else case Map.lookup c reuseContext.unboxedVars of
                 Just uk | isBorrowedUnboxedCap uk ->
-                  boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cSan)
+                  let vIdent = unboxedVarRustIdent cSan uk
+                      vArg = case uk of
+                        UnboxedRightTupleUnpacked _ _ _ -> if Set.member c aliveAfterCall then vIdent <> ".clone()" else vIdent
+                        _ -> vIdent
+                  in boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk vArg)
                 _ -> if Set.member c aliveAfterCall || Set.member c capAsciiSet || Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.numArraySliceVars || Map.member c reuseContext.f32ArraySliceVars || Map.member c reuseContext.boxedArraySliceVars then cSan <> ".clone()" else cSan
       in "let __lr_cap_" <> show i <> " = " <> exprStr <> ";"
     ) capturedArr
@@ -590,6 +594,7 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
       UnboxedMaybeStrRef -> true
       UnboxedMaybeAdtRef _ -> true
       UnboxedScalarDelta _ -> true
+      UnboxedRightTupleUnpacked _ _ _ -> true
       _ -> false
     arenaCallLead = case arenaCallSpec of
       Just ac | ac.takesArena -> [ ac.ar.arenaVar ]
