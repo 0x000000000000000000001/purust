@@ -6,6 +6,94 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-29
+
+### Added
+
+- **Multi-parameter value borrowing (`__pborrow` / `__vborrow`) and zero-clone array/record/ADT borrowing**:
+  - Extended `ValBorrowFns` and `AppBorrowArgs` to support multi-parameter
+    `__pborrow` / `__vborrow` companions, borrowing `GetCtorField` and closed-record
+    fields directly at `__vborrow` call sites and preserving `Array` element types
+    through `GetProp`.
+  - Added zero-clone array-element record and ADT borrowing, `GetCtorField` array
+    borrowing, `FieldPerceus` zero-boxing reads, and boxed slice fast paths.
+- **`PurustSTByteGuard`, `PurustCpBuilder`, compact `ByteArray`, and `STStringBuilder` fusion**:
+  - Added `PurustSTByteGuard` with `try_reserve` for tailrec `STArray` preallocation,
+    bulk byte copy/fill, compact `ByteArray` fast paths, `PurustCpBuilder` for
+    unboxed code point building, mutual/cross-function `STStringBuilder` lowering,
+    and `ST.run` `__sl` slice forwarding.
+  - Lowered `Data.Array.ST.Partial` `peek`/`poke` and scalarized `Boolean`,
+    `Number`, and `Char` `STRef`s alongside sibling `STRef` scalarization.
+- **Value-level FFI threading reachability and single-threaded FFI pruning**:
+  - Added `analyzeFfiSummary` and `pruneFfiForSingleThreaded` in Rust FFI codegen
+    (`Threading`) to prune unused threaded FFI paths and eliminate spurious
+    `--threaded` activation when only single-threaded values are reachable.
+- **Loom concurrency verification for `perceus_ptr` (`loom_tests`)**:
+  - Reconciled all 14 Miri/Loom safety fixes in `perceus_ptr` and added dedicated
+    `loom_tests` covering concurrent reference count transitions and phase arena
+    lifecycles.
+
+### Changed
+
+- **Runtime, string, map, and numeric throughput**:
+  - Upgraded `StrBTree` to a 4-8 branching layout with faster search/insert_shared,
+    outlined map lookup, `ArrayItems::Boxed` fast paths + fold, and `Cow`-free
+    `with_utf8_ref` FFI bridges.
+  - Added fast Ryu `d2s` pointer float formatting, `O(1)` `PursString::char_at_cu`
+    and `is_ascii_fast` paths, unboxed `CodePoints` / `joinWith` intrinsics,
+    24-byte `cmp_str_fast`, SSO `Value::clone` fast path, inline `ClassShared`
+    clone, and `128 MiB` process arena cap with `CROSS_STICKY_HITS = 1` and
+    32-bit Fibonacci `tid` hash on macOS.
+  - Added `EffBorrow`, SWAR/bitopt BCE, Strategy U/D `while` BCE, general slice
+    BCE, `PairTree` boxing, `RecordVTable` field IDs, PGO-inlinable branch
+    outlines, and `--ffi` override precedence.
+- **Documentation**:
+  - Clarified in `README.md` that `--dev` trades runtime speed for fast debug
+    builds (skipping cross-module optimizations, monomorphization, and `-O3`/LTO)
+    while default release mode should be used for production and benchmarks.
+
+### Fixed
+
+- **Codegen and AutoPar correctness fixes**:
+  - Expanded `localDirectFns` captures and borrowed outer capture cloning
+    (`closureCloneOutsideExpr`) across `AutoPar` (`emitPartialMap`,
+    `ParAffPureMap`), `ParParallel` fork-join/collections, `EmitUnfold`, and
+    `EmitFoldMapBatch`, fixing `E0425` when `AutoPar` generated `__pmap_cap_*`
+    for lifted local helper functions (`tests/codegen/auto-par-partial-local-fn.mjs`).
+  - Fixed `ValBorrowFns` exported consumed-reuse tracking, kept local `__vborrow`
+    companions for exported non-primitive functions, guarded `skipOwnedArg` on
+    `tcoLoopParams`, and excluded `exportedPborrowFns` from non-dyn higher-order
+    companions.
+  - Alpha-renamed `Abs` and `LetRec` binders when inlining local helpers,
+    synced cross-module `StringInto` ABI, guarded `borrowedRefValVars` ADT
+    aliases, and fixed `FieldBoxedArray` closed-record array indexing.
+  - Fixed `EffBorrow` top-level recursive self-calls, rejected borrowing variables
+    captured by non-inlined effect closures, cleared `targetStrOut` in `boxCtx`
+    inside `ST.run`, fixed `StringInto` `valBorrow` in `FoldMap`,
+    `IntItemsRef::Bytes` in GPU, `joinWith` borrow liveness, `Func::identity_addr`,
+    `E0308` scalar ref leaves, `E0382`/`E0425`/`E0599`/`E0600` edge cases, and
+    `NaN` `Ord Number` ordering.
+- **Sibling library semantic and performance updates**:
+  - `purescript-backend-optimizer`: preserved `GetCtorField` deref inlining for
+    Perceus reuse and avoided duplicating multi-use deref/index accessors in
+    `shouldInlineLet`.
+  - `purust-integers`: matched 32-bit PureScript semantics for `quot`/`rem`
+    including zero and `MIN_INT`.
+  - `purust-numbers`: matched ECMAScript IEEE-754 semantics for `round`, `min`,
+    `max`, `pow`, and `sign`.
+  - `purust-node-process`: routed `process` exit events through the
+    `purust_core::microtasks` exit hook.
+  - `purust-prelude`, `purust-foldable-traversable`, `purust-node-buffer`:
+    added `boxed_array_slice_now` and compact `ByteArray`/`IntArray` fast paths.
+
+### Dependencies
+
+- Pinned updated revisions in `bootstrap-sources.json`:
+  `purescript-backend-optimizer` (`726978082a10`), `polypurs` (`8c071b0715ff`),
+  `purust-foldable-traversable` (`21019b5d9742`), `purust-integers` (`0501149a561c`),
+  `purust-node-buffer` (`ec5e285b798e`), `purust-node-process` (`166077b4d5d7`),
+  `purust-numbers` (`5ba97b4263dd`), and `purust-prelude` (`793aabc89ae0`).
+
 ## [1.4.0] - 2026-12-27
 
 ### Added

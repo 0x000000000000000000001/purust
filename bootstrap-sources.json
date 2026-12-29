@@ -10,7 +10,7 @@
   },
   "optimizer": {
     "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
-    "rev": "318e8044d77385f3ac7a6d85972236daf11d5d0f"
+    "rev": "726978082a10df216de4966a805f8be2cb321edf"
   },
   "kernel": {
     "url": "https://github.com/0x000000000000000000001/purwgsl.git",
@@ -26,7 +26,7 @@
   "benchmark": {
     "polypurs": {
       "url": "https://github.com/0x000000000000000000001/polypurs.git",
-      "rev": "8427cba7464d66de7a8bd07bc5b2a985c573dda1"
+      "rev": "8c071b0715ff8b86f1cbc12caa0c8b111030cb16"
     }
   },
   "libraries": {
@@ -88,7 +88,7 @@
     },
     "foldable-traversable": {
       "url": "https://github.com/0x000000000000000000001/purust-foldable-traversable.git",
-      "rev": "e7b5df4ca334515b7868f2dfa280c527540bbdac"
+      "rev": "21019b5d97422ebadfbb01d758077a35a0ac3096"
     },
     "foreign": {
       "url": "https://github.com/0x000000000000000000001/purust-foreign.git",
@@ -108,7 +108,7 @@
     },
     "integers": {
       "url": "https://github.com/0x000000000000000000001/purust-integers.git",
-      "rev": "74642e3d99669f3a5a5b2e991e47369bdc36f7f2"
+      "rev": "0501149a561cf9d2ad8e3bac589ac821f5bc2ead"
     },
     "js-bigints": {
       "url": "https://github.com/0x000000000000000000001/purust-js-bigints.git",
@@ -132,7 +132,7 @@
     },
     "node-buffer": {
       "url": "https://github.com/0x000000000000000000001/purust-node-buffer.git",
-      "rev": "4396d3edc87aa81ab3ad31e8aa37ef701dcb4784"
+      "rev": "ec5e285b798ed210ffc41045f5a41c77c8ce3ce8"
     },
     "node-child-process": {
       "url": "https://github.com/0x000000000000000000001/purust-node-child-process.git",
@@ -164,7 +164,7 @@
     },
     "node-process": {
       "url": "https://github.com/0x000000000000000000001/purust-node-process.git",
-      "rev": "0e13b15d604adf60d86d37c225fbf21cb06e7be1"
+      "rev": "166077b4d5d7fd45b911801df5dc691b0556d43b"
     },
     "node-streams": {
       "url": "https://github.com/0x000000000000000000001/purust-node-streams.git",
@@ -180,7 +180,7 @@
     },
     "numbers": {
       "url": "https://github.com/0x000000000000000000001/purust-numbers.git",
-      "rev": "18aaf7c0f040a377745ca972c91a19c47a40ae16"
+      "rev": "5ba97b4263dda1269e5166905376b592ffb045aa"
     },
     "ordered-collections": {
       "url": "https://github.com/0x000000000000000000001/purust-ordered-collections.git",
@@ -192,7 +192,7 @@
     },
     "prelude": {
       "url": "https://github.com/0x000000000000000000001/purust-prelude.git",
-      "rev": "7371cbf07ad9df2f70a56df1c0d291185cc95d9e"
+      "rev": "793aabc89ae034e4dc07a67090d5580303996167"
     },
     "quickcheck": {
       "url": "https://github.com/0x000000000000000000001/purust-quickcheck.git",

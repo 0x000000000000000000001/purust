@@ -130,10 +130,16 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Analysis.ReturnCells`<br>`src/Purust/Analysis/ReturnCells.purs` | Rewrite | Rewrites constructor returns to reuse a consumed caller cell (`__purust_cell`). |
 | `Purust.Analysis.ReuseFields`<br>`src/Purust/Analysis/ReuseFields.purs` | Rewrite | Detects in-place scalar field updates on reused ADT cells. |
 | `Purust.Analysis.ShareNullaries`<br>`src/Purust/Analysis/ShareNullaries.purs` | Rewrite | Shares and reuses nullary ADT constructor allocations within a binding. |
+| `Purust.Opt.LocalSTArrayBorrow`<br>`src/Purust/Opt/LocalSTArrayBorrow.purs` | Rewrite | Borrowed frozen STArray analysis helpers extracted from `Purust.Opt.LocalSTArrayOpt`. |
 | `Purust.Opt.STArrayOpt`<br>`src/Purust/Opt/STArrayOpt.purs` | Rewrite | General `STArray` optimization analysis (borrowed read-only `peek`, `peek`/`poke` swap fusion, unboxed `Maybe` effect returns). |
+| `Purust.Opt.STCpBuilder`<br>`src/Purust/Opt/STCpBuilder.purs` | Rewrite | General `STArray CodePoint`/`Int` + `fromCodePointArray` fusion into stack-backed `PurustCpBuilder`. |
+| `Purust.Opt.STStringBuilder`<br>`src/Purust/Opt/STStringBuilder.purs` | Rewrite | General `STArray String` + `joinWith` fusion into `&mut String` builders and push-only `__sb` workers. |
+| `Purust.Opt.STStringBuilderCross`<br>`src/Purust/Opt/STStringBuilderCross.purs` | Rewrite | `STStringBuilder` worker analysis (mutual recursion, exact `discardsRet`, companion `otherStParams`) and cross-module export filtering. |
 | `Purust.Opt.ScopedEnvMap`<br>`src/Purust/Opt/ScopedEnvMap.purs` | Rewrite | Detects self-recursive functions with non-escaping lexically scoped `Map String v` environments eligible for stack-trailed lowering. |
 | `Purust.Opt.StateIdentityOps`<br>`src/Purust/Opt/StateIdentityOps.purs` | Emit | Specializes `Control.Monad.State.Trans` dictionaries instantiated on `Data.Identity` to avoid nested `Identity`/`ap` closures. |
 | `Purust.Opt.StringInto`<br>`src/Purust/Opt/StringInto.purs` | Emit | Destination-passing string companions (`__into(&mut String)`) for zero-intermediate-allocation builders and right-append loops. |
+| `Purust.Opt.StringIntoOpt`<br>`src/Purust/Opt/StringIntoOpt.purs` | Emit | Cross-module `StringInto` export discovery and speculative `Maybe String` `__opt_into` companions. |
+| `Purust.Opt.StringLiteralEmit`<br>`src/Purust/Opt/StringLiteralEmit.purs` | Emit | Fast ASCII literal push emission (`String::push` and `purust_push_short_ascii`) avoiding `_platform_memmove` calls on short literals. |
 | `Purust.Opt.TailStepOpt`<br>`src/Purust/Opt/TailStepOpt.purs` | Rewrite | Bounded case-of-known-constructor tail-step reduction and unboxed scalar-constructor fast-entry specialization for tail-recursive interpreter loops. |
 | `Purust.Opt.TailStepOpt.Subst`<br>`src/Purust/Opt/TailStepOpt/Subst.purs` | Rewrite | Capture-avoiding beta-reduction, known-constructor simplification, and syntax traversal helpers for tail-step specialization. |
 | `Purust.Opt.ThunkFusion`<br>`src/Purust/Opt/ThunkFusion.purs` | Rewrite | Eliminates redundant intermediate thunk allocations in producer pipelines. |
@@ -325,9 +331,25 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Expr.PrimOp1`<br>`src/Purust/CodeGen/Expr/PrimOp1.purs` | Emit | Unary primitive operator emission (numeric, boolean, tag, and string checks). |
 | `Purust.CodeGen.Expr.PrimOp2`<br>`src/Purust/CodeGen/Expr/PrimOp2.purs` | Emit | Binary primitive operator emission (arithmetic, comparisons, bitwise, and array/string ops). |
 | `Purust.CodeGen.Expr.Accessors`<br>`src/Purust/CodeGen/Expr/Accessors.purs` | Emit | Expression-level record field access, update, and projection emitters with borrowed scalar fast paths. |
+| `Purust.CodeGen.Array.STByteSafe`<br>`src/Purust/CodeGen/Array/STByteSafe.purs` | Emit | Static byte-range (`0..=255`) proofs for `STArray Int` writes, STWorker byte companions, and `PurustSTBuf::Bytes` helpers. |
+| `Purust.CodeGen.Array.STWorkerCross`<br>`src/Purust/CodeGen/Array/STWorkerCross.purs` | Emit | Cross-module `STArray` worker computation, safe export filtering, and synced `DirectEffFnInfo` borrowed-ref analysis. |
+| `Purust.CodeGen.Effect.RefBorrowEmit`<br>`src/Purust/CodeGen/Effect/RefBorrowEmit.purs` | Emit | Zero-clone closed-record field borrow helpers and unboxed scalar `STRef`/`Ref` read/write emission. |
+| `Purust.CodeGen.Expr.AppBorrowDirect`<br>`src/Purust/CodeGen/Expr/AppBorrowDirect.purs` | Emit | Direct zero-clone `&T` argument lowering for `__pborrow` and `__vborrow` calls. |
+| `Purust.CodeGen.Expr.ArrayBorrow`<br>`src/Purust/CodeGen/Expr/ArrayBorrow.purs` | Emit | Zero-clone array borrowing from ADT constructor fields (`GetCtorField`). |
+| `Purust.CodeGen.Expr.BitPatternOpt`<br>`src/Purust/CodeGen/Expr/BitPatternOpt.purs` | Emit | General 32-bit bitwise/algebraic pattern fusion (split-16 multiply, BCE-proven 4-byte LE loads, 8-byte mismatch scans). |
+| `Purust.CodeGen.Expr.EffectClosureEmit`<br>`src/Purust/CodeGen/Expr/EffectClosureEmit.purs` | Emit | Effect closure (`emitEffectClosure`) emission with fast typed-capture cloning. |
+| `Purust.CodeGen.Expr.LetBorrow`<br>`src/Purust/CodeGen/Expr/LetBorrow.purs` | Emit | Zero-clone borrowed `&Adt` and `&Value` let-binding lowering for aliases, borrowed-ADT fields, and `unsafeIndex` reads. |
+| `Purust.CodeGen.Expr.StringIntoCall`<br>`src/Purust/CodeGen/Expr/StringIntoCall.purs` | Emit | `StringInto` companion call emission (`tryEmitStringIntoCall`) with zero-copy borrowed arguments. |
+| `Purust.CodeGen.Loop.EffBorrow`<br>`src/Purust/CodeGen/Loop/EffBorrow.purs` | Emit | General `&Value` (`borrowedRefParams`) inference for `DirectEffFnInfo` (`__eff_rb`) and `STWorkerSpec` (`__st`). |
+| `Purust.CodeGen.Loop.SliceBceAnalysis`<br>`src/Purust/CodeGen/Loop/SliceBceAnalysis.purs` | Emit | Sound index offset, static-range, and alias analysis for pre-loop slice bounds-check elision. |
+| `Purust.CodeGen.Loop.SliceBceByteCopy`<br>`src/Purust/CodeGen/Loop/SliceBceByteCopy.purs` | Emit | `ST.for` byte bulk-copy (`copy_from_slice`/`copy_within`/word chunks) and constant-byte fill recognizers for `STArrByte`/`STArrByteGuard`. |
+| `Purust.CodeGen.Loop.SliceBceEffectEmit`<br>`src/Purust/CodeGen/Loop/SliceBceEffectEmit.purs` | Emit | Pre-loop slice bounds-check elision emitters for `ST.for` and `ST.while` loops. |
+| `Purust.CodeGen.Loop.SliceBceEmit`<br>`src/Purust/CodeGen/Loop/SliceBceEmit.purs` | Emit | Pre-loop slice bounds-check elision guard builder and pure TCO emitter. |
+| `Purust.CodeGen.Loop.SliceForwardFns`<br>`src/Purust/CodeGen/Loop/SliceForwardFns.purs` | Emit | Intra-module `&[u8]`/`&[i32]`/`&[f64]` slice parameter forwarding analysis (`__sl` companions via `PurustIntSlice`). |
 | `Purust.Emission`<br>`src/Purust/Emission.purs` | Emit | Parallel per-module Rust emission harness across compiler hosts. |
 | `Purust.PerceusLowering`<br>`src/Purust/PerceusLowering.purs` | Emit | Computes which generated ADTs and dictionaries can safely use `PerceusPtr` in threaded workspaces while preserving FFI `Arc` compatibility. |
 | `Purust.Threading`<br>`src/Purust/Threading.purs` | Emit | Detects reachable async/threaded modules or FFI and rewrites emitted Rust and prelude sources between `Rc`, `PerceusPtr`, and `Arc` / Tokio. |
+| `Purust.Threading.Reachability`<br>`src/Purust/Threading/Reachability.purs` | Emit | Value-binding and FFI-item reachability analysis for automatic `--threaded` detection and single-threaded dead FFI pruning. |
 | `Purust.Workspace`<br>`src/Purust/Workspace.purs` | Emit | Emits the standalone Cargo workspace manifest, crate files, FFI wiring, and `main.rs` or `lib.rs`. |
 | `Purust.Workspace.Grouping`<br>`src/Purust/Workspace/Grouping.purs` | Emit | Partitions large module DAGs into shallow acyclic Cargo crate groups with persistent incremental stability and zero-rewrite submodule headers. |
 | `Purust.Workspace.Library`<br>`src/Purust/Workspace/Library.purs` | Emit | Renders the root `Cargo.toml` and `src/lib.rs` entry crate for embeddable `--lib` workspaces without `main()` or a global allocator. |
@@ -342,6 +364,13 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Prelude.RecordSetMat`<br>`src/Purust/CodeGen/Prelude/RecordSetMat.purs` | Runtime | Generates record `materialize` and `set_*` methods for `purust_core::Value`. |
 | `Purust.CodeGen.Prelude.RecordDescRuntime`<br>`src/Purust/CodeGen/Prelude/RecordDescRuntime.purs` | Runtime | Generates data-driven `RecordFieldDesc` vtable and materialization runtime helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ValueImpl`<br>`src/Purust/CodeGen/Prelude/ValueImpl.purs` | Runtime | Generates the core `Value` enum, unwrapper methods, `Debug`/`PartialEq`/`Display`, and `Thunk` helpers in `purust_core`. |
+| `Purust.CodeGen.Prelude.ValueClassImpl`<br>`src/Purust/CodeGen/Prelude/ValueClassImpl.purs` | Runtime | Generates class, Perceus, and Bytes `impl Value` methods for `purust_core`. |
+| `Purust.CodeGen.Prelude.ExternalFfiUpgrade`<br>`src/Purust/CodeGen/Prelude/ExternalFfiUpgrade.purs` | Runtime | Transparent `Value::ByteArray` and `PurustSTBuf::Bytes` upgrades for external FFI crates. |
+| `Purust.CodeGen.Prelude.FloatFormat`<br>`src/Purust/CodeGen/Prelude/FloatFormat.purs` | Runtime | Zero-dependency Ryu d2s IEEE-754 f64 shortest-decimal formatter for `purust_show_number_into`. |
+| `Purust.CodeGen.Prelude.IntSlice`<br>`src/Purust/CodeGen/Prelude/IntSlice.purs` | Runtime | Compact `Value::ByteArray` helpers and sealed `PurustIntSlice` monomorphization trait for `purust_core`. |
+| `Purust.CodeGen.Prelude.STArrayFfi`<br>`src/Purust/CodeGen/Prelude/STArrayFfi.purs` | Runtime | Upgraded `Data.Array.ST` FFI runtime with compact `PurustSTBuf::Bytes(Vec<u8>)` and `SharedBytes`. |
+| `Purust.CodeGen.Prelude.STArrayFfiOps`<br>`src/Purust/CodeGen/Prelude/STArrayFfiOps.purs` | Runtime | Mutation, splice, sort, and assoc-array operations for upgraded `Data.Array.ST` FFI. |
+| `Purust.CodeGen.Prelude.StringCodePoints`<br>`src/Purust/CodeGen/Prelude/StringCodePoints.purs` | Runtime | Fast unboxed CodePoints array conversion and `joinWith` runtime helpers for `purust_core`. |
 | `Purust.CodeGen.Prelude.FastExn`<br>`src/Purust/CodeGen/Prelude/FastExn.purs` | Runtime | Generates fast exception (`fast_exn`) and Church-dispatch (`church_dispatch`) runtime helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ArrayShow`<br>`src/Purust/CodeGen/Prelude/ArrayShow.purs` | Runtime | Generates typed `Int32Array`/`NumberArray` runtime helpers and `Show` formatting kernels in `purust_core`. |
 | `Purust.CodeGen.Prelude.PerceusAdt`<br>`src/Purust/CodeGen/Prelude/PerceusAdt.purs` | Runtime | Generates `PurustPerceus`, `PurustFreeze`, `PurustBoxedType`, and `PurustBoxable` runtime glue inside `purust_core`. |
@@ -386,6 +415,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.MapIntrinsics.RoStrHashMap`<br>`src/Purust/MapIntrinsics/RoStrHashMap.purs` | Emit | Emits the adaptive read-only string hash map (`__PurustRoStrHashMap`) for loop-invariant lookups. |
 | `Purust.MapIntrinsics.ScopedMaps`<br>`src/Purust/MapIntrinsics/ScopedMaps.purs` | Emit | Emits stack-trailed scoped map environment runtime types (`__PurustScopedStrScalarEnv`, `__PurustScopedStrEnv`, `__PurustScopedIntScalarEnv`, `__PurustScopedIntEnv`). |
 | `Purust.MapIntrinsics.StrBTree`<br>`src/Purust/MapIntrinsics/StrBTree.purs` | Emit | Emits the compact inline CoW prefix-keyed string B-tree (`StrBTree`) backing persistent `Map String a` operations. |
+| `Purust.MapIntrinsics.StrBTreeTail`<br>`src/Purust/MapIntrinsics/StrBTreeTail.purs` | Emit | Emits tail operations (`alter_opt_str`, visitors, `lookup_ref_by`, `map_values_mut`) for `StrBTree`. |
 | `Purust.ModuleValues`<br>`src/Purust/ModuleValues.purs` | Runtime | Identifies eligible zero-arity module values and emits thread-local memoization cells. |
 | `Purust.NativeArrays`<br>`src/Purust/NativeArrays.purs` | Runtime | Embedded Rust runtime helpers for native `Array` operations. |
 | `Purust.RecordFields`<br>`src/Purust/RecordFields.purs` | Runtime | Embedded `RecordFields` and `SharedRecord` runtime backing dynamic records and `Foreign.Object`. |
