@@ -24,6 +24,10 @@
   <strong>Zero Node.js · Zero <a href="https://github.com/purescript/purescript"><code>purs</code></a> · Just Rust</strong>
 </p>
 
+<p align="center">
+  <strong><a href="https://0x000000000000000000001.github.io/purescript.github.io/playground/?target=rust">Try <code>purust</code> in the interactive browser Playground &rarr;</a></strong>
+</p>
+
 ---
 
 `purust` is a **self-hosted native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
@@ -37,7 +41,7 @@ Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
 
 ## Try it and delete it (no global install)
 
-Install in a temporary folder without touching `~/.local/bin` or your `PATH`:
+Just want to inspect the generated Rust first? [Try `purust` live in your browser](https://0x000000000000000000001.github.io/purescript.github.io/playground/?target=rust) (zero install, runs locally in a Web Worker). Or install in a temporary folder without touching `~/.local/bin` or your `PATH`:
 
 ```bash
 mkdir -p /tmp/purust-try && cd /tmp/purust-try
