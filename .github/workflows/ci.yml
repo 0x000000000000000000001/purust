@@ -478,7 +478,6 @@ jobs:
 
       - name: Fetch latest main compiler artifact for same-runner A/B (best-effort)
         id: base
-        if: github.event_name == 'pull_request'
         continue-on-error: true
         run: |
           run_id=$(gh run list --workflow ci.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')

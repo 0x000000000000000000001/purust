@@ -50,7 +50,7 @@ fn main() {
     for function in &functions { for other in [&any, &int, &functions[1]] {
         check(function, other, "f", empty(), false); check(other, function, "f", empty(), false); delegations += 2;
     } }
-    for ty in [adt("M", "D"), adt("Foreign.Object", "Object"), adt("Prim", "Int"), adt("Effect", "Effect")] {
+    for ty in [adt("M", "D"), adt("Foreign.Object", "Object"), adt("Prim", "Int"), adt("Effect", "Effect"), adt("Data.Float32", "Float32")] {
         check(&any, &ty, "dictionary", empty(), false); check(&ty, &any, "dictionary", empty(), false);
         check(&ty, &int, "x", empty(), false); check(&int, &ty, "x", empty(), false); delegations += 4;
     }

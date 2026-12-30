@@ -143,6 +143,7 @@ fn tr_run_synthetic() -> usize {
         ("M", "é😀"),
         ("M", "$opaque$Op"),
         ("Pipes_Internal", "X"),
+        ("Data_Float32", "$opaque$Float32"),
         ("Data_Functor", "VariantF"),
         ("Other", "T"),
     ] {
@@ -180,6 +181,9 @@ fn tr_run_synthetic() -> usize {
         ("EmptyFqn", &[]),
         ("Void", &["M", "Void"]),
         ("X", &["Pipes", "Internal", "X"]),
+        ("Float32", &["Data", "Float32", "Float32"]),
+        ("Float32", &["Data.Float32", "Float32"]),
+        ("Other", &["Data", "Float32", "Other"]),
         ("Type", &["Prim", "Type"]),
         ("Prim", &["Prim"]),
         ("Foo", &["PrimX", "Foo"]),

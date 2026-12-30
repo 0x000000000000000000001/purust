@@ -169,6 +169,9 @@ fn purust_codegen_render_adt(
     if actual_class == "Void" || (mod_name == "Pipes_Internal" && actual_class == "X") {
         return Some("purust_core::Void".to_string());
     }
+    if mod_name == "Data_Float32" && actual_class == "Float32" {
+        return Some("f32".to_string());
+    }
     if mod_name == "Data_ArrayBuffer_Types"
         && matches!(actual_class, "ArrayBuffer" | "ArrayView")
     {
