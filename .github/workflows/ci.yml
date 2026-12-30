@@ -504,19 +504,24 @@ jobs:
           restore-keys: |
             spago-polypurs-v1-${{ runner.os }}-
 
-      - name: Fetch pinned purust-* libraries
-        run: node tools/ci/fetch-bootstrap.mjs --libs all --lib-root "$RUNNER_TEMP/purust-libs"
+      - name: Fetch pinned purust-* libraries and polypurs
+        run: |
+          node tools/ci/fetch-bootstrap.mjs --libs all --lib-root "$RUNNER_TEMP/purust-libs"
+          node tools/ci/fetch-bootstrap.mjs --polypurs "$RUNNER_TEMP/polypurs"
 
-      - name: Run 3-layer polypurs compile-time and runtime guardrails
+      - name: Verify 100% polypurs README manifest sync
+        run: python3 "$RUNNER_TEMP/polypurs/bin/ci/readme_manifest.py" --backend purust --check-sync
+
+      - name: Run 2-layer polypurs compile-time and runtime guardrails
         run: |
           extra=()
           if [[ -n "${{ steps.base.outputs.bin }}" ]]; then
-            extra+=(--base-compiler "${{ steps.base.outputs.bin }}")
+            extra+=(--base-compiler "${{ steps.base.outputs.bin }}" --ab-on-alert)
           fi
           node tools/ci-benchmark-guard.mjs \
             --compiler "${{ steps.candidate.outputs.bin }}" \
             "${extra[@]}" \
-            --clone-polypurs "$RUNNER_TEMP/polypurs" \
+            --polypurs "$RUNNER_TEMP/polypurs" \
             --lib-root "$RUNNER_TEMP/purust-libs" \
             --skip-dev-run \
             --report "$RUNNER_TEMP/benchmark-guard/report.json" \
@@ -528,6 +533,153 @@ jobs:
         with:
           name: benchmark-guard-linux-amd64-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/benchmark-guard/report.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  polypurs-coverage:
+    name: polypurs coverage (${{ matrix.slice }})
+    needs: [plan, build]
+    if: needs.plan.outputs.build == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        slice:
+          - core-extra+extended
+          - scaling
+          - rewrites-0/3
+          - rewrites-1/3
+          - rewrites-2/3
+    defaults:
+      run:
+        shell: bash
+        working-directory: purust/purust
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PURUST_RELEASE_FULL: ${{ startsWith(github.ref, 'refs/tags/') || inputs.full == true }}
+      CARGO_BUILD_JOBS: "2"
+      RAYON_NUM_THREADS: "2"
+    steps:
+      - name: Check out purust
+        uses: actions/checkout@v4
+        with:
+          path: purust/purust
+          ref: ${{ startsWith(github.ref, 'refs/tags/') && github.ref || '' }}
+          fetch-depth: 0
+
+      - name: Verify checked-out source identity
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.8.0"
+          cache: npm
+          cache-dependency-path: purust/purust/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npm devDependencies (Spago)
+        run: npm ci --ignore-scripts
+
+      - name: Download freshly built candidate compiler (linux-amd64)
+        id: candidate
+        run: |
+          if [[ "$PURUST_RELEASE_FULL" == "true" ]]; then
+            node tools/ci/select-artifact.mjs --prefix candidate-linux-amd64 --dir "$RUNNER_TEMP/candidate"
+          else
+            node tools/ci/select-artifact.mjs --exact release-linux-amd64 --dir "$RUNNER_TEMP/candidate"
+          fi
+          version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')
+          prefix="purust-$version-linux-amd64"
+          (cd "$RUNNER_TEMP/candidate" && shasum -a 256 -c "$prefix-SHA256SUMS")
+          chmod +x "$RUNNER_TEMP/candidate/$prefix"
+          echo "bin=$RUNNER_TEMP/candidate/$prefix" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch pinned purust-* libraries, PBO, and polypurs
+        run: |
+          node tools/ci/fetch-bootstrap.mjs --libs all --lib-root "$RUNNER_TEMP/purust-libs"
+          node tools/ci/fetch-bootstrap.mjs --deps --workspace-root "$RUNNER_TEMP/deps"
+          node tools/ci/fetch-bootstrap.mjs --polypurs "$RUNNER_TEMP/polypurs"
+
+      - name: Cache polypurs Spago packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/polypurs-spago
+          key: polypurs-spago-v1-${{ runner.os }}-${{ hashFiles('purust/purust/bootstrap-sources.json') }}
+          restore-keys: |
+            polypurs-spago-v1-${{ runner.os }}-
+
+      - name: Cache shared Cargo target directory for shard
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/build-cache/cargo-target
+          key: polypurs-cargo-v1-${{ matrix.slice }}-${{ runner.os }}-${{ hashFiles('purust/purust/bootstrap-sources.json') }}
+          restore-keys: |
+            polypurs-cargo-v1-${{ matrix.slice }}-${{ runner.os }}-
+            polypurs-cargo-v1-
+
+      - name: Verify 100% polypurs README manifest sync
+        run: python3 "$RUNNER_TEMP/polypurs/bin/ci/readme_manifest.py" --backend purust --check-sync
+
+      - name: Run README-driven polypurs coverage slice (${{ matrix.slice }})
+        env:
+          SLICE: ${{ matrix.slice }}
+          CANDIDATE_BIN: ${{ steps.candidate.outputs.bin }}
+        run: |
+          PBO_DIR="$RUNNER_TEMP/deps/purescript-backend-optimizer"
+          RUNNER="$RUNNER_TEMP/polypurs/bin/ci/run_suite.py"
+          REPORT_DIR="$RUNNER_TEMP/polypurs-coverage"
+          mkdir -p "$REPORT_DIR"
+          common_args=(
+            --backend purust
+            --compiler "$CANDIDATE_BIN"
+            --lib-root "$RUNNER_TEMP/purust-libs"
+            --pbo-dir "$PBO_DIR"
+            --spago-cache "$HOME/.cache/polypurs-spago"
+            --spago-bin "$PWD/node_modules/.bin/spago"
+            --build-cache "$RUNNER_TEMP/build-cache"
+            --rounds 1
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          )
+          case "$SLICE" in
+            core-extra+extended)
+              python3 "$RUNNER" "${common_args[@]}" \
+                --category core-extra --profiles release,dev \
+                --json "$REPORT_DIR/core-extra.json"
+              python3 "$RUNNER" "${common_args[@]}" \
+                --category extended --profiles release \
+                --json "$REPORT_DIR/extended.json"
+              ;;
+            scaling)
+              python3 "$RUNNER" "${common_args[@]}" \
+                --category scaling --profiles release \
+                --json "$REPORT_DIR/scaling.json"
+              ;;
+            rewrites-*)
+              shard="${SLICE#rewrites-}"
+              safe_shard="${shard//\//-}"
+              python3 "$RUNNER" "${common_args[@]}" \
+                --category rewrites --shard "$shard" --profiles release \
+                --json "$REPORT_DIR/rewrites-$safe_shard.json"
+              ;;
+            *)
+              echo "Unknown polypurs coverage slice: $SLICE" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Upload polypurs coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: polypurs-coverage-${{ matrix.slice == 'rewrites-0/3' && 'rewrites-0-3' || (matrix.slice == 'rewrites-1/3' && 'rewrites-1-3' || (matrix.slice == 'rewrites-2/3' && 'rewrites-2-3' || matrix.slice)) }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/polypurs-coverage/*.json
           if-no-files-found: warn
           retention-days: 90
 
@@ -735,7 +887,7 @@ jobs:
 
   finalize:
     name: qualify and attest (${{ matrix.target }})
-    needs: [plan, build, miri, fixtures, libraries, benchmark-guard]
+    needs: [plan, build, miri, fixtures, libraries, benchmark-guard, polypurs-coverage]
     if: >-
       needs.plan.result == 'success' &&
       needs.build.result == 'success' &&
@@ -743,6 +895,7 @@ jobs:
       needs.fixtures.result == 'success' &&
       needs.libraries.result == 'success' &&
       needs.benchmark-guard.result == 'success' &&
+      needs.polypurs-coverage.result == 'success' &&
       (startsWith(github.ref, 'refs/tags/') || inputs.full == true)
     runs-on: ubuntu-24.04
     permissions:

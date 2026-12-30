@@ -30,7 +30,7 @@
   "benchmark": {
     "polypurs": {
       "url": "https://github.com/0x000000000000000000001/polypurs.git",
-      "rev": "8c071b0715ff8b86f1cbc12caa0c8b111030cb16"
+      "rev": "2a555e33a35a9f1fda2d0891fcea621f0ab001af"
     }
   },
   "libraries": {

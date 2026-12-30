@@ -1,30 +1,32 @@
 #!/usr/bin/env node
-// Three-layer CI benchmark & compile-time guardrail powered by polypurs.
+// Two-layer CI benchmark and compile-time guardrail powered by polypurs and its
+// shared universal calibrator (polypurs/bin/ci/calibrator.mjs).
 //
 // Layer 1 (deterministic, zero timing noise, blocking):
-//   - Zero-purs compilation of polypurs full benchmark suite (AppWip, or legacy AppAll) in cold Release,
-//     warm incremental no-op (mtime preservation), and --dev
+//   - Zero-purs compilation of polypurs full benchmark suite (AppWip) in cold Release,
+//     warm incremental no-op (mtime preservation), and optional --dev
 //   - --profile-build JSON integrity: status === "completed", >= 200 emitted modules,
 //     0 rewrite-limit warnings
-//   - Emitted Rust code-size budget (total .rs bytes <= 1.25x baseline, max file <= 1.50x)
+//   - Emitted Rust code-size budget: +2% warn / +5% fail (min delta 1024 B)
 //   - General structural codegen sentinels on hot emitted modules
 //   - 100% exact oracle validation across all suite benchmarks via polypurs/bin/benchmark/validate.py
 //
-// Layer 2 (compile-time ceilings, blocking):
-//   - Cold Release purust compiler <= 60s, slowest single module <= 15s
-//   - Warm incremental no-op <= 25s, --dev <= 45s
-//   - Cargo release build <= 360s
+// Layer 2 Pass 1 (universal C11 probe interleaved before & after each phase):
+//   - Interleaves ~50ms C11 cpu_alu + mem_alloc probe around cold Release compile,
+//     warm incremental compile, --dev compile, and AppWip runtime execution
+//   - Absolute compile-time ceilings (blocking)
+//   - Normalized ratios (same-platform baseline): +5% warn, +10% runtime fail
+//     (macro40 G(purust/C) and normalized total), +15% compile fail
 //
-// Layer 3 (noise-resistant runtime guardrails, blocking):
-//   - Same-runner C11 -O3 normalization on the 40 macro benchmarks (macro40.c):
-//     G(purust / C) <= 1.50x baseline + per-macro anti-explosion cap
-//   - Calibrated Rust micro-loop across all suite benchmarks:
-//     total <= 3.0x calibrated baseline + per-case anti-explosion cap (baseline >= 150 us)
+// Layer 2 Pass 2 (conditional paired interleaved ABBA escalation):
+//   - With --base-compiler and --ab-on-alert, triggered ONLY when Pass 1 crosses
+//     alert (>= +5%), alternating A-B, B-A, ... on the same runner with a strict
+//     +5% blocking gate (zero overhead when Pass 1 is green)
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BASELINE_PATH = path.join(ROOT, "tools/ci-benchmark-baseline.json");
@@ -61,6 +63,7 @@ const parseArgs = (argv) => {
   const opts = {
     bin: fs.existsSync(defaultNative) ? defaultNative : defaultJs,
     baseCompiler: null,
+    abOnAlert: false,
     polypurs: defaultPolypurs,
     clonePolypurs: null,
     libRoot: path.resolve(ROOT, ".."),
@@ -74,8 +77,9 @@ const parseArgs = (argv) => {
     maxCompileDevMs: 45000,
     maxSingleModuleMs: 15000,
     maxCargoBuildMs: 360000,
-    codeSizeTotalMultiplier: 1.25,
-    codeSizeMaxFileMultiplier: 1.5,
+    codeSizeWarnRatio: 1.02,
+    codeSizeTotalMultiplier: 1.05,
+    codeSizeMaxFileMultiplier: 1.05,
     macroGeomeanMultiplier: 1.5,
     macroCaseMultiplier: 3.5,
     macroCaseMinCUs: 20,
@@ -84,8 +88,8 @@ const parseArgs = (argv) => {
     caseMultiplier: 5.0,
     caseMinBaselineUs: 150,
     caseMinDeltaUs: 2500,
-    abGeomeanFailRatio: 1.15,
-    abTotalFailRatio: 1.2,
+    abGeomeanFailRatio: 1.05,
+    abTotalFailRatio: 1.05,
     abCaseFailRatio: 1.75,
     abCaseMinBaseUs: 150,
     abCaseMinDeltaUs: 1500,
@@ -94,6 +98,7 @@ const parseArgs = (argv) => {
     const a = argv[i];
     if (a === "--bin" || a === "--compiler") opts.bin = path.resolve(argv[++i]);
     else if (a === "--base-compiler") opts.baseCompiler = argv[++i] ? path.resolve(argv[i]) : null;
+    else if (a === "--ab-on-alert") opts.abOnAlert = true;
     else if (a === "--polypurs") opts.polypurs = path.resolve(argv[++i]);
     else if (a === "--clone-polypurs") opts.clonePolypurs = path.resolve(argv[++i]);
     else if (a === "--lib-root") opts.libRoot = path.resolve(argv[++i]);
@@ -104,7 +109,7 @@ const parseArgs = (argv) => {
     else if (a === "--warn-only") opts.warnOnly = true;
     else if (a === "-h" || a === "--help") {
       console.log(
-        "Usage: node tools/ci-benchmark-guard.mjs [--compiler|--bin <purust>] [--base-compiler <purust>] [--polypurs <dir> | --clone-polypurs <dir>] [--lib-root <dir>] [--markdown|--summary-file <md>] [--report|--json <file>] [--write-baseline] [--skip-dev-run] [--warn-only]",
+        "Usage: node tools/ci-benchmark-guard.mjs [--compiler|--bin <purust>] [--base-compiler <purust>] [--ab-on-alert] [--polypurs <dir> | --clone-polypurs <dir>] [--lib-root <dir>] [--markdown|--summary-file <md>] [--report|--json <file>] [--write-baseline] [--skip-dev-run] [--warn-only]",
       );
       process.exit(0);
     } else {
@@ -124,6 +129,19 @@ const invokePurust = (bin, args, cwd, timeout = 180000) =>
   bin.endsWith(".js")
     ? runCmd(process.execPath, ["--stack-size=65536", bin, ...args], { cwd, timeout })
     : runCmd(bin, args, { cwd, timeout });
+
+const loadUniversalCalibrator = async (polypursDir) => {
+  const calPath = path.join(polypursDir, "bin/ci/calibrator.mjs");
+  if (!fs.existsSync(calPath)) {
+    throw new Error(`Missing universal calibrator in polypurs checkout: ${calPath}`);
+  }
+  const mod = await import(pathToFileURL(calPath).href);
+  const { runUniversalProbe, measureInterleaved, runPairedAB, evaluateMetric, DEFAULT_THRESHOLDS } = mod;
+  if (!runUniversalProbe || !measureInterleaved || !runPairedAB || !evaluateMetric || !DEFAULT_THRESHOLDS) {
+    throw new Error(`Incomplete calibrator exports in ${calPath}`);
+  }
+  return { runUniversalProbe, measureInterleaved, runPairedAB, evaluateMetric, DEFAULT_THRESHOLDS };
+};
 
 const calibrateRustRunner = (workDir) => {
   const srcPath = path.join(workDir, "rust_cal.rs");
@@ -161,8 +179,7 @@ fn main() {
   if (comp.status !== 0) throw new Error(`rustc calibration failed:\n${comp.stderr}`);
   const run = runCmd(binPath, [], { timeout: 30000 });
   if (run.status !== 0) throw new Error(`rust calibration run failed:\n${run.stderr}`);
-  const parsed = JSON.parse(run.stdout.trim());
-  return parsed;
+  return JSON.parse(run.stdout.trim());
 };
 
 const runMacro40CReference = (polypursDir, workDir) => {
@@ -195,6 +212,8 @@ const prepareWorkspace = (polypursDir, libRoot) => {
     filter: (p) => {
       const base = path.basename(p);
       return !(
+        base === "scaling" ||
+        base === "extended" ||
         base === "JsonTypedAst" ||
         base.startsWith("JsonTypedAst.") ||
         base === "JsonDecoding" ||
@@ -404,9 +423,156 @@ export const computeMacro40RunnerScale = (cMacro40, baseline) => {
   return Number.isFinite(median) && median > 0 ? median : 1.0;
 };
 
+export const resolvePlatformBaseline = (baseline, currentPlatform) => {
+  if (!baseline) return null;
+  if (baseline.platforms && baseline.platforms[currentPlatform]) {
+    return baseline.platforms[currentPlatform];
+  }
+  if (baseline.platform === currentPlatform) return baseline;
+  return null;
+};
+
+export const evaluateCalibratedGuard = ({
+  evaluateMetric,
+  thresholds,
+  codeSize,
+  baseline,
+  platformBaseline,
+  currentHost,
+  relCompileMs,
+  relCompileNorm,
+  warmCompileMs,
+  warmCompileNorm,
+  allTotalMs,
+  runtimeNorm,
+  macro40GeomeanVsC,
+  macro40TotalMs,
+  opts = {},
+}) => {
+  const evaluations = {};
+  const warnings = [];
+  const failures = [];
+  const sizeThresholds = {
+    ...thresholds,
+    code_size_warn_ratio: opts.codeSizeWarnRatio ?? thresholds.code_size_warn_ratio,
+    code_size_fail_ratio: opts.codeSizeTotalMultiplier ?? thresholds.code_size_fail_ratio,
+  };
+  const maxFileThresholds = {
+    ...thresholds,
+    code_size_warn_ratio: opts.codeSizeWarnRatio ?? thresholds.code_size_warn_ratio,
+    code_size_fail_ratio: opts.codeSizeMaxFileMultiplier ?? thresholds.code_size_fail_ratio,
+  };
+
+  if (baseline?.code_size) {
+    const evTotal = evaluateMetric({
+      name: "code_size_total",
+      kind: "code_size",
+      currentValue: codeSize.totalBytes,
+      baselineValue: baseline.code_size.totalBytes,
+      thresholds: sizeThresholds,
+    });
+    evaluations.code_size_total = evTotal;
+    if (evTotal.status === "fail") failures.push(evTotal.reason);
+    else if (evTotal.status === "warn") warnings.push(evTotal.reason);
+
+    const evMax = evaluateMetric({
+      name: "code_size_max_file",
+      kind: "code_size",
+      currentValue: codeSize.maxFileBytes,
+      baselineValue: baseline.code_size.maxFileBytes,
+      thresholds: maxFileThresholds,
+    });
+    evaluations.code_size_max_file = evMax;
+    if (evMax.status === "fail") failures.push(`${evMax.reason} (${codeSize.maxFile})`);
+    else if (evMax.status === "warn") warnings.push(`${evMax.reason} (${codeSize.maxFile})`);
+  }
+
+  let runtimeNeedsAb = false;
+  let compileNeedsAb = false;
+  const pass1RuntimeIssues = [];
+  const pass1CompileIssues = [];
+
+  if (platformBaseline) {
+    const sameHost = !platformBaseline.compiler_host || platformBaseline.compiler_host === currentHost;
+    if (sameHost && relCompileNorm != null && platformBaseline.compile_release_norm > 0) {
+      const evComp = evaluateMetric({
+        name: "compile_release_norm",
+        kind: "compile",
+        currentValue: relCompileNorm,
+        baselineValue: platformBaseline.compile_release_norm,
+        rawDelta: relCompileMs - (platformBaseline.compile_release_ms ?? 0),
+        thresholds,
+      });
+      evaluations.compile_release_norm = evComp;
+      if (evComp.needsAb) compileNeedsAb = true;
+      if (evComp.status === "fail" || evComp.status === "warn") {
+        pass1CompileIssues.push(evComp);
+      }
+    }
+    if (sameHost && warmCompileNorm != null && platformBaseline.compile_warm_norm > 0) {
+      const evWarm = evaluateMetric({
+        name: "compile_warm_norm",
+        kind: "compile",
+        currentValue: warmCompileNorm,
+        baselineValue: platformBaseline.compile_warm_norm,
+        rawDelta: warmCompileMs - (platformBaseline.compile_warm_ms ?? 0),
+        thresholds,
+      });
+      evaluations.compile_warm_norm = evWarm;
+      if (evWarm.needsAb) compileNeedsAb = true;
+      if (evWarm.status === "fail" || evWarm.status === "warn") {
+        pass1CompileIssues.push(evWarm);
+      }
+    }
+    if (macro40GeomeanVsC !== null && platformBaseline.macro40_geomean_vs_c > 0) {
+      const baseGeo = platformBaseline.macro40_geomean_vs_c;
+      const impliedMsDelta = (macro40GeomeanVsC / baseGeo - 1) * Math.max(macro40TotalMs || allTotalMs, 0);
+      const evMacro = evaluateMetric({
+        name: "macro40_geomean_vs_c",
+        kind: "runtime",
+        currentValue: macro40GeomeanVsC,
+        baselineValue: baseGeo,
+        rawDelta: impliedMsDelta,
+        thresholds,
+      });
+      evaluations.macro40_geomean_vs_c = evMacro;
+      if (evMacro.needsAb) runtimeNeedsAb = true;
+      if (evMacro.status === "fail" || evMacro.status === "warn") {
+        pass1RuntimeIssues.push(evMacro);
+      }
+    }
+    if (runtimeNorm != null && platformBaseline.runtime_norm > 0) {
+      const baseTotal = platformBaseline.all_total_ms ?? baseline?.all_total_ms ?? 0;
+      const evRt = evaluateMetric({
+        name: "runtime_norm",
+        kind: "runtime",
+        currentValue: runtimeNorm,
+        baselineValue: platformBaseline.runtime_norm,
+        rawDelta: allTotalMs - baseTotal,
+        thresholds,
+      });
+      evaluations.runtime_norm = evRt;
+      if (evRt.needsAb) runtimeNeedsAb = true;
+      if (evRt.status === "fail" || evRt.status === "warn") {
+        pass1RuntimeIssues.push(evRt);
+      }
+    }
+  }
+
+  return {
+    evaluations,
+    warnings,
+    failures,
+    runtimeNeedsAb,
+    compileNeedsAb,
+    pass1RuntimeIssues,
+    pass1CompileIssues,
+  };
+};
+
 export const evaluateAbComparison = (baseMap, candMap, opts = {}) => {
-  const geomeanCap = opts.abGeomeanFailRatio ?? 1.15;
-  const totalCap = opts.abTotalFailRatio ?? 1.2;
+  const geomeanCap = opts.abGeomeanFailRatio ?? 1.05;
+  const totalCap = opts.abTotalFailRatio ?? 1.05;
   const caseCap = opts.abCaseFailRatio ?? 1.75;
   const minBaseUs = opts.abCaseMinBaseUs ?? 150;
   const minDeltaUs = opts.abCaseMinDeltaUs ?? 1500;
@@ -428,7 +594,7 @@ export const evaluateAbComparison = (baseMap, candMap, opts = {}) => {
     if (ratio > worst.ratio) worst = { label, ratio: Number(ratio.toFixed(3)), baseUs, candUs };
     if (baseUs >= minBaseUs && ratio > caseCap && candUs - baseUs > minDeltaUs) {
       caseFailures.push(
-        `Layer 3 (same-runner A/B case): ${label} ${candUs.toFixed(1)} us vs base ${baseUs.toFixed(1)} us (${ratio.toFixed(2)}x > ${caseCap}x)`,
+        `Layer 2 Pass 2 (same-runner A/B case): ${label} ${candUs.toFixed(1)} us vs base ${baseUs.toFixed(1)} us (${ratio.toFixed(2)}x > ${caseCap}x)`,
       );
     }
   }
@@ -437,11 +603,11 @@ export const evaluateAbComparison = (baseMap, candMap, opts = {}) => {
   const totalRatio = baseTotalUs > 0 ? Number((candTotalUs / baseTotalUs).toFixed(4)) : 1;
   const failures = [];
   if (shared.length > 0 && geomeanRatio > geomeanCap) {
-    failures.push(`Layer 3 (same-runner A/B): G(candidate/base) = ${geomeanRatio}x > cap ${geomeanCap}x`);
+    failures.push(`Layer 2 Pass 2 (same-runner A/B): G(candidate/base) = ${geomeanRatio}x > cap ${geomeanCap}x`);
   }
   if (shared.length > 0 && totalRatio > totalCap) {
     failures.push(
-      `Layer 3 (same-runner A/B): total ${(candTotalUs / 1000).toFixed(2)} ms vs base ${(baseTotalUs / 1000).toFixed(2)} ms (${totalRatio}x > ${totalCap}x)`,
+      `Layer 2 Pass 2 (same-runner A/B): total ${(candTotalUs / 1000).toFixed(2)} ms vs base ${(baseTotalUs / 1000).toFixed(2)} ms (${totalRatio}x > ${totalCap}x)`,
     );
   }
   failures.push(...caseFailures);
@@ -490,29 +656,62 @@ const mergeBestOfRuns = (runMaps) => {
   return merged;
 };
 
-function main() {
+const formatProbeSummary = (m) =>
+  m
+    ? {
+        profile: m.profile,
+        probeKind: m.probeKind,
+        rawMedianMs: m.rawMedianMs,
+        probeMedianMs: m.probeMedianMs,
+        normMedianRatio: m.normMedianRatio,
+        maxProbeDrift: m.maxProbeDrift,
+        probeStable: m.probeStable,
+      }
+    : null;
+
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const failures = [];
+  const warnings = [];
   const polypursDir = opts.clonePolypurs ? clonePinnedPolypurs(opts.clonePolypurs) : opts.polypurs;
+  const cal = await loadUniversalCalibrator(polypursDir);
+  const { runUniversalProbe, measureInterleaved, runPairedAB, evaluateMetric, DEFAULT_THRESHOLDS } = cal;
   const { work, entryModule, isUnified, expectedCount } = prepareWorkspace(polypursDir, opts.libRoot);
 
   try {
-    console.log(`[bench-guard] purust: ${opts.bin}`);
-    if (opts.baseCompiler) console.log(`[bench-guard] base:   ${opts.baseCompiler}`);
-    console.log(`[bench-guard] polypurs: ${polypursDir} (entry: ${entryModule}, ${expectedCount} cases)`);
+    const currentPlatform = `${os.platform()}-${os.arch()}`;
+    const currentHost = opts.bin.endsWith(".js") ? "js" : "native";
+    const probeCacheDir = path.join(work, "probe-cache");
+    const initProbe = runUniversalProbe({ rounds: 1, cacheDir: probeCacheDir });
 
-    // 1. Cold Release compile with --profile-build
-    const relOut = path.join(work, "out-release");
-    const relRes = invokePurust(
-      opts.bin,
-      ["--spago", "--main", entryModule, "--out", relOut, "--force", "--profile-build"],
-      work,
-      180000,
-    );
-    if (relRes.status !== 0) {
-      throw new Error(`Cold Release compile failed:\n${relRes.stderr}\n${relRes.stdout}`);
+    console.log(`[bench-guard] purust:   ${opts.bin} (host=${currentHost}, platform=${currentPlatform})`);
+    if (opts.baseCompiler) {
+      console.log(`[bench-guard] base:     ${opts.baseCompiler} (abOnAlert=${opts.abOnAlert})`);
     }
-    const relParsed = parseCompileOutput(relRes.stderr);
+    console.log(
+      `[bench-guard] polypurs: ${polypursDir} (entry: ${entryModule}, ${expectedCount} cases, probe=${initProbe.kind} cpu=${Number(initProbe.cpu_ms).toFixed(1)}ms mem=${Number(initProbe.mem_ms).toFixed(1)}ms)`,
+    );
+
+    // 1. Cold Release compile with --profile-build, interleaved with universal C11 probe
+    const relOut = path.join(work, "out-release");
+    const relMeasured = measureInterleaved(
+      () => {
+        const res = invokePurust(
+          opts.bin,
+          ["--spago", "--main", entryModule, "--out", relOut, "--force", "--profile-build"],
+          work,
+          180000,
+        );
+        if (res.status !== 0) {
+          throw new Error(`Cold Release compile failed:\n${res.stderr}\n${res.stdout}`);
+        }
+        const parsed = parseCompileOutput(res.stderr);
+        const compileMs = Math.round(parsed.profile?.total_ms ?? res.wallMs);
+        return { elapsedMs: compileMs, payload: { res, parsed, compileMs } };
+      },
+      { profile: "composite", rounds: 1, warmup: 0, cacheDir: probeCacheDir },
+    );
+    const { parsed: relParsed, compileMs: relCompileMs } = relMeasured.payload;
     const relProf = relParsed.profile;
     if (!relProf || relProf.status !== "completed") {
       failures.push("Layer 1: missing or incomplete --profile-build JSON in Release compile");
@@ -524,7 +723,6 @@ function main() {
       failures.push(`Layer 1: expected >= 200 emitted modules for ${entryModule}, got ${relProf.modules}`);
     }
 
-    const relCompileMs = Math.round(relProf?.total_ms ?? relRes.wallMs);
     const slowestMod = relProf?.slowest_modules?.[0] ?? { name: "?", ms: 0 };
     if (relCompileMs > opts.maxCompileReleaseMs) {
       failures.push(`Layer 2: cold Release compile ${relCompileMs} ms > ${opts.maxCompileReleaseMs} ms`);
@@ -535,15 +733,22 @@ function main() {
       );
     }
 
-    // 2. Warm incremental no-op run (mtime preservation + speed cap)
+    // 2. Warm incremental no-op run (mtime preservation + universal probe interleaved)
     const sampleFile = path.join(relOut, "src/main.rs");
     const mtimeBefore = fs.statSync(sampleFile).mtimeMs;
-    const warmRes = invokePurust(
-      opts.bin,
-      ["--spago", "--main", entryModule, "--out", relOut, "--profile-build"],
-      work,
-      120000,
+    const warmMeasured = measureInterleaved(
+      () => {
+        const res = invokePurust(
+          opts.bin,
+          ["--spago", "--main", entryModule, "--out", relOut, "--profile-build"],
+          work,
+          120000,
+        );
+        return { elapsedMs: Math.round(res.wallMs), payload: res };
+      },
+      { profile: "composite", rounds: 1, warmup: 0, cacheDir: probeCacheDir },
     );
+    const warmRes = warmMeasured.payload;
     if (warmRes.status !== 0) {
       failures.push(`Layer 1: warm incremental compile failed: ${warmRes.stderr}`);
     } else {
@@ -558,16 +763,24 @@ function main() {
     }
     const warmCompileMs = Math.round(warmRes.wallMs);
 
-    // 3. Optional --dev cold compile
+    // 3. Optional --dev cold compile (interleaved with universal probe)
     let devCompileMs = null;
+    let devMeasured = null;
     if (!opts.skipDevRun) {
       const devOut = path.join(work, "out-dev");
-      const devRes = invokePurust(
-        opts.bin,
-        ["--dev", "--spago", "--main", entryModule, "--out", devOut, "--output", path.join(work, "out-dev-cache"), "--profile-build"],
-        work,
-        180000,
+      devMeasured = measureInterleaved(
+        () => {
+          const res = invokePurust(
+            opts.bin,
+            ["--dev", "--spago", "--main", entryModule, "--out", devOut, "--output", path.join(work, "out-dev-cache"), "--profile-build"],
+            work,
+            180000,
+          );
+          return { elapsedMs: Math.round(res.wallMs), payload: res };
+        },
+        { profile: "composite", rounds: 1, warmup: 0, cacheDir: probeCacheDir },
       );
+      const devRes = devMeasured.payload;
       if (devRes.status !== 0) {
         failures.push(`Layer 1: --dev compile failed: ${devRes.stderr}`);
       } else {
@@ -584,7 +797,7 @@ function main() {
     const codeSize = measureEmittedRustSize(relOut);
     failures.push(...checkStructuralSentinels(relOut));
 
-    // 5. Cargo release build + run + exact oracle validation
+    // 5. Cargo release build + interleaved AppWip runtime run + exact oracle validation
     const cargoRes = runCmd("cargo", ["build", "--release"], {
       cwd: relOut,
       timeout: opts.maxCargoBuildMs + 60000,
@@ -598,10 +811,19 @@ function main() {
     }
 
     const binPath = path.join(relOut, "target/release/purust_output");
-    const runRes = runCmd(binPath, [], { cwd: work, timeout: 180000 });
-    if (runRes.status !== 0) {
-      throw new Error(`${entryModule} binary failed (exit ${runRes.status}):\n${runRes.stderr}`);
-    }
+    const runMeasured = measureInterleaved(
+      () => {
+        const res = runCmd(binPath, [], { cwd: work, timeout: 180000 });
+        if (res.status !== 0) {
+          throw new Error(`${entryModule} binary failed (exit ${res.status}):\n${res.stderr}`);
+        }
+        const parsedRows = parseBenchmarks(res.stdout);
+        const totalMs = parsedRows.reduce((s, r) => s + r.us, 0) / 1000;
+        return { elapsedMs: totalMs, payload: { runRes: res, rows: parsedRows, totalMs } };
+      },
+      { profile: "composite", rounds: 1, warmup: 0, cacheDir: probeCacheDir },
+    );
+    const { runRes, rows, totalMs: allTotalMs } = runMeasured.payload;
 
     const validatePy = path.join(polypursDir, "bin/benchmark/validate.py");
     const valArgs = isUnified
@@ -623,60 +845,17 @@ function main() {
       failures.push(`Layer 1: incomplete oracle validation output:\n${valRes.stderr}`);
     }
 
-    const rows = parseBenchmarks(runRes.stdout);
     if (rows.length !== expectedCount) {
       failures.push(`Layer 1: expected ${expectedCount} parsed benchmarks, got ${rows.length}`);
     }
     const benchMap = Object.fromEntries(rows.map((r) => [r.label, r.us]));
-    const allTotalMs = rows.reduce((s, r) => s + r.us, 0) / 1000;
 
-    // 6. Layer 3: Rust micro-loop calibration + C11 -O3 macro40 normalization + optional same-runner A/B
+    // 6. C11 -O3 macro40 reference + Rust micro-loop calibration
     const rustCal = calibrateRustRunner(work);
     const cMacro40 = runMacro40CReference(polypursDir, work);
 
-    let abComparison = null;
-    if (opts.baseCompiler && fs.existsSync(opts.baseCompiler)) {
-      const baseOut = path.join(work, "out-base");
-      const baseCache = path.join(work, "out-base-cache");
-      const baseCompile = invokePurust(
-        opts.baseCompiler,
-        ["--spago", "--main", entryModule, "--out", baseOut, "--output", baseCache, "--force", "--profile-build"],
-        work,
-        180000,
-      );
-      if (baseCompile.status === 0) {
-        const baseCargo = runCmd("cargo", ["build", "--release"], { cwd: baseOut, timeout: opts.maxCargoBuildMs + 60000 });
-        if (baseCargo.status === 0) {
-          const baseBin = path.join(baseOut, "target/release/purust_output");
-          // Interleaved ABBA execution (cand run 1 already captured in benchMap).
-          const baseRun1 = runCmd(baseBin, [], { cwd: work, timeout: 180000 });
-          const baseRun2 = runCmd(baseBin, [], { cwd: work, timeout: 180000 });
-          const candRun2 = runCmd(binPath, [], { cwd: work, timeout: 180000 });
-          if (baseRun1.status === 0 && baseRun2.status === 0 && candRun2.status === 0) {
-            const baseMerged = mergeBestOfRuns([
-              Object.fromEntries(parseBenchmarks(baseRun1.stdout).map((r) => [r.label, r.us])),
-              Object.fromEntries(parseBenchmarks(baseRun2.stdout).map((r) => [r.label, r.us])),
-            ]);
-            const candMerged = mergeBestOfRuns([
-              benchMap,
-              Object.fromEntries(parseBenchmarks(candRun2.stdout).map((r) => [r.label, r.us])),
-            ]);
-            const evalAb = evaluateAbComparison(baseMerged, candMerged, opts);
-            const baseProf = parseCompileOutput(baseCompile.stderr).profile;
-            abComparison = {
-              ...evalAb,
-              baseCompileReleaseMs: Math.round(baseProf?.total_ms ?? baseCompile.wallMs),
-              candCompileReleaseMs: relCompileMs,
-            };
-            failures.push(...evalAb.failures);
-          }
-        }
-      }
-      fs.rmSync(baseOut, { recursive: true, force: true });
-      fs.rmSync(baseCache, { recursive: true, force: true });
-    }
-
     let macro40GeomeanVsC = null;
+    let macro40TotalMs = 0;
     const macro40Ratios = {};
     if (cMacro40) {
       const ratios = [];
@@ -685,86 +864,144 @@ function main() {
           const ratio = benchMap[label] / cInfo.us;
           macro40Ratios[label] = Number(ratio.toFixed(4));
           ratios.push(ratio);
+          macro40TotalMs += benchMap[label] / 1000;
         }
       }
       macro40GeomeanVsC = Number(geoMean(ratios).toFixed(4));
     }
 
+    const existingBaseline = fs.existsSync(BASELINE_PATH)
+      ? JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8"))
+      : null;
+
     if (opts.writeBaseline) {
-      const baseline = {
+      const existingPlatforms = existingBaseline?.platforms ? { ...existingBaseline.platforms } : {};
+      existingPlatforms[currentPlatform] = {
         generated_at: new Date().toISOString().slice(0, 10),
-        platform: `${os.platform()}-${os.arch()}`,
-        modules: relProf?.modules ?? 0,
-        expected_cases: expectedCount,
-        code_size: codeSize,
+        compiler_host: currentHost,
+        universal_probe: {
+          kind: initProbe.kind,
+          cpu_ms: Number(initProbe.cpu_ms),
+          mem_ms: Number(initProbe.mem_ms),
+          composite_ms: Number(initProbe.composite_ms),
+        },
+        compile_release_ms: relCompileMs,
+        compile_release_norm: relMeasured.normMedianRatio,
+        compile_warm_ms: warmCompileMs,
+        compile_warm_norm: warmMeasured.normMedianRatio,
+        compile_dev_ms: devCompileMs,
+        compile_dev_norm: devMeasured ? devMeasured.normMedianRatio : null,
+        cargo_build_release_ms: cargoBuildMs,
         rust_cal_ms: rustCal.cal_ms,
-        rust_cal_checksum: rustCal.checksum,
         all_total_ms: Number(allTotalMs.toFixed(3)),
+        runtime_norm: runMeasured.normMedianRatio,
         macro40_geomean_vs_c: macro40GeomeanVsC,
         macro40_ratios_vs_c: macro40Ratios,
         cases_us: Object.fromEntries(rows.map((r) => [r.label, Number(r.us.toFixed(3))])),
       };
-      fs.writeFileSync(BASELINE_PATH, JSON.stringify(baseline, null, 2) + "\n", "utf8");
-      console.log(`[bench-guard] Wrote baseline to ${BASELINE_PATH}`);
+      const baselineOut = {
+        generated_at: new Date().toISOString().slice(0, 10),
+        platform: currentPlatform,
+        compiler_host: currentHost,
+        modules: relProf?.modules ?? 0,
+        expected_cases: expectedCount,
+        code_size: codeSize,
+        universal_probe: existingPlatforms[currentPlatform].universal_probe,
+        compile_release_ms: relCompileMs,
+        compile_release_norm: relMeasured.normMedianRatio,
+        compile_warm_ms: warmCompileMs,
+        compile_warm_norm: warmMeasured.normMedianRatio,
+        compile_dev_ms: devCompileMs,
+        compile_dev_norm: devMeasured ? devMeasured.normMedianRatio : null,
+        rust_cal_ms: rustCal.cal_ms,
+        rust_cal_checksum: rustCal.checksum,
+        all_total_ms: Number(allTotalMs.toFixed(3)),
+        runtime_norm: runMeasured.normMedianRatio,
+        macro40_geomean_vs_c: macro40GeomeanVsC,
+        macro40_ratios_vs_c: macro40Ratios,
+        cases_us: Object.fromEntries(rows.map((r) => [r.label, Number(r.us.toFixed(3))])),
+        platforms: existingPlatforms,
+      };
+      fs.writeFileSync(BASELINE_PATH, JSON.stringify(baselineOut, null, 2) + "\n", "utf8");
+      console.log(`[bench-guard] Wrote baseline to ${BASELINE_PATH} (platform=${currentPlatform})`);
     }
 
     let scale = 1.0;
-    let baseline = null;
-    if (fs.existsSync(BASELINE_PATH)) {
-      baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8"));
+    let baseline = fs.existsSync(BASELINE_PATH) ? JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) : null;
+    const platformBaseline = resolvePlatformBaseline(baseline, currentPlatform);
+    const timingBaseline = platformBaseline ?? baseline;
+    let evaluations = {};
+    let abComparison = null;
+    let compileAbResult = null;
+    let pass2Triggered = false;
 
-      // Code size budget
-      const maxTotalBytes = Math.round(baseline.code_size.totalBytes * opts.codeSizeTotalMultiplier);
-      if (codeSize.totalBytes > maxTotalBytes) {
-        failures.push(
-          `Layer 1: emitted Rust total size ${codeSize.totalBytes} B > ${maxTotalBytes} B (${opts.codeSizeTotalMultiplier}x baseline)`,
-        );
-      }
-      const maxSingleBytes = Math.round(baseline.code_size.maxFileBytes * opts.codeSizeMaxFileMultiplier);
-      if (codeSize.maxFileBytes > maxSingleBytes) {
-        failures.push(
-          `Layer 1: largest Rust file ${codeSize.maxFile} is ${codeSize.maxFileBytes} B > ${maxSingleBytes} B (${opts.codeSizeMaxFileMultiplier}x baseline)`,
-        );
-      }
+    if (baseline) {
+      const guardEval = evaluateCalibratedGuard({
+        evaluateMetric,
+        thresholds: DEFAULT_THRESHOLDS,
+        codeSize,
+        baseline,
+        platformBaseline,
+        currentHost,
+        relCompileMs,
+        relCompileNorm: relMeasured.normMedianRatio,
+        warmCompileMs,
+        warmCompileNorm: warmMeasured.normMedianRatio,
+        allTotalMs,
+        runtimeNorm: runMeasured.normMedianRatio,
+        macro40GeomeanVsC,
+        macro40TotalMs,
+        opts,
+      });
+      evaluations = guardEval.evaluations;
+      warnings.push(...guardEval.warnings);
+      failures.push(...guardEval.failures);
 
-      // Layer 3A: C11 -O3 macro40 geomean & per-case ratio guard
-      if (macro40GeomeanVsC !== null && baseline.macro40_geomean_vs_c) {
-        const capGeo = Number((baseline.macro40_geomean_vs_c * opts.macroGeomeanMultiplier).toFixed(3));
-        if (macro40GeomeanVsC > capGeo) {
-          failures.push(
-            `Layer 3 (C11 macro40): G(purust/C) = ${macro40GeomeanVsC}x > cap ${capGeo}x (baseline ${baseline.macro40_geomean_vs_c}x)`,
-          );
+      // Cross-platform fallback ceilings when no same-platform timing baseline is present
+      if (!platformBaseline) {
+        if (macro40GeomeanVsC !== null && baseline.macro40_geomean_vs_c) {
+          const capGeo = Number((baseline.macro40_geomean_vs_c * opts.macroGeomeanMultiplier).toFixed(3));
+          if (macro40GeomeanVsC > capGeo) {
+            failures.push(
+              `Layer 2 (cross-arch macro40): G(purust/C) = ${macro40GeomeanVsC}x > cap ${capGeo}x (baseline ${baseline.macro40_geomean_vs_c}x)`,
+            );
+          }
         }
+      }
+
+      // Per-case anti-explosion checks against timingBaseline
+      if (macro40GeomeanVsC !== null && timingBaseline?.macro40_ratios_vs_c && cMacro40) {
         for (const [label, cInfo] of Object.entries(cMacro40)) {
-          const baseRatio = baseline.macro40_ratios_vs_c?.[label];
+          const baseRatio = timingBaseline.macro40_ratios_vs_c?.[label];
           const curUs = benchMap[label];
           if (!baseRatio || typeof curUs !== "number" || cInfo.us < opts.macroCaseMinCUs) continue;
           const curRatio = curUs / cInfo.us;
           const expectedUs = cInfo.us * baseRatio;
           if (curRatio > baseRatio * opts.macroCaseMultiplier && curUs - expectedUs > opts.macroCaseMinDeltaUs) {
             failures.push(
-              `Layer 3 (C11 macro40 case): ${label} ratio ${curRatio.toFixed(2)}x/C vs baseline ${baseRatio.toFixed(2)}x/C (${curUs.toFixed(1)} us vs C ${cInfo.us.toFixed(1)} us)`,
+              `Layer 2 (macro40 case): ${label} ratio ${curRatio.toFixed(2)}x/C vs baseline ${baseRatio.toFixed(2)}x/C (${curUs.toFixed(1)} us vs C ${cInfo.us.toFixed(1)} us)`,
             );
           }
         }
       }
 
-      // Layer 3B: Calibrated runner scale (max of Rust micro-loop and C11 -O3 macro40 median)
-      const rustScale = baseline.rust_cal_ms > 0 ? rustCal.cal_ms / baseline.rust_cal_ms : 1.0;
-      const cMacroScale = computeMacro40RunnerScale(cMacro40, baseline);
+      const rustScale = timingBaseline?.rust_cal_ms > 0 ? rustCal.cal_ms / timingBaseline.rust_cal_ms : 1.0;
+      const cMacroScale = computeMacro40RunnerScale(cMacro40, timingBaseline);
       scale = Math.min(4.0, Math.max(1.0, rustScale, cMacroScale));
-      const baseTotalMs = baseline.all_total_ms ?? baseline.all143_total_ms;
-      const totalCapMs = baseTotalMs * scale * opts.totalMultiplier;
-      if (allTotalMs > totalCapMs) {
-        failures.push(
-          `Layer 3 (${entryModule} ${expectedCount}): total ${allTotalMs.toFixed(2)} ms > cap ${totalCapMs.toFixed(2)} ms (baseline ${baseTotalMs} ms * scale ${scale.toFixed(2)} * ${opts.totalMultiplier})`,
-        );
+      const baseTotalMs = timingBaseline?.all_total_ms ?? timingBaseline?.all143_total_ms;
+      if (baseTotalMs > 0) {
+        const totalCapMs = baseTotalMs * scale * opts.totalMultiplier;
+        if (allTotalMs > totalCapMs) {
+          failures.push(
+            `Layer 2 (${entryModule} ${expectedCount}): total ${allTotalMs.toFixed(2)} ms > cap ${totalCapMs.toFixed(2)} ms (baseline ${baseTotalMs} ms * scale ${scale.toFixed(2)} * ${opts.totalMultiplier})`,
+          );
+        }
       }
       const baseCasesUs = Object.fromEntries(
-        Object.entries(baseline.cases_us || {}).map(([k, v]) => [canonicalLabel(k), v]),
+        Object.entries(timingBaseline?.cases_us || baseline.cases_us || {}).map(([k, v]) => [canonicalLabel(k), v]),
       );
       const missingBaseCases = rows.filter((r) => typeof baseCasesUs[r.label] !== "number").map((r) => r.label);
-      if (baseline.cases_us && missingBaseCases.length > 0) {
+      if (Object.keys(baseCasesUs).length > 0 && missingBaseCases.length > 0) {
         failures.push(
           `Layer 1 (baseline coverage): missing ${missingBaseCases.length} benchmark(s) in baseline.cases_us (${missingBaseCases.slice(0, 5).join(", ")})`,
         );
@@ -775,57 +1012,231 @@ function main() {
         const scaledBase = baseUs * scale;
         if (r.us > scaledBase * opts.caseMultiplier && r.us - scaledBase > opts.caseMinDeltaUs) {
           failures.push(
-            `Layer 3 (case explosion): ${r.label} took ${r.us.toFixed(1)} us vs calibrated baseline ${scaledBase.toFixed(1)} us (${(r.us / scaledBase).toFixed(2)}x)`,
+            `Layer 2 (case explosion): ${r.label} took ${r.us.toFixed(1)} us vs calibrated baseline ${scaledBase.toFixed(1)} us (${(r.us / scaledBase).toFixed(2)}x)`,
           );
+        }
+      }
+
+      // Layer 2 Pass 2: conditional paired interleaved ABBA escalation
+      const shouldRunPass2 =
+        opts.baseCompiler &&
+        fs.existsSync(opts.baseCompiler) &&
+        (!opts.abOnAlert || guardEval.runtimeNeedsAb || guardEval.compileNeedsAb);
+
+      let runtimeAbHandled = false;
+      let compileAbHandled = false;
+
+      if (shouldRunPass2) {
+        pass2Triggered = true;
+        console.log(
+          `[bench-guard] Pass 2 ABBA escalation triggered (abOnAlert=${opts.abOnAlert}, runtimeAlert=${guardEval.runtimeNeedsAb}, compileAlert=${guardEval.compileNeedsAb})`,
+        );
+        const baseOut = path.join(work, "out-base");
+        const baseCache = path.join(work, "out-base-cache");
+        const baseCompile = invokePurust(
+          opts.baseCompiler,
+          ["--spago", "--main", entryModule, "--out", baseOut, "--output", baseCache, "--force", "--profile-build"],
+          work,
+          180000,
+        );
+        if (baseCompile.status === 0) {
+          const baseProf = parseCompileOutput(baseCompile.stderr).profile;
+          const baseCompileMs = Math.round(baseProf?.total_ms ?? baseCompile.wallMs);
+
+          if (guardEval.compileNeedsAb) {
+            const abCompOutBase = path.join(work, "out-ab-comp-base");
+            const abCompOutHead = path.join(work, "out-ab-comp-head");
+            const compAb = runPairedAB(
+              () => {
+                fs.rmSync(abCompOutBase, { recursive: true, force: true });
+                const r = invokePurust(
+                  opts.baseCompiler,
+                  ["--spago", "--main", entryModule, "--out", abCompOutBase, "--output", path.join(work, "ab-cache-b"), "--force", "--profile-build"],
+                  work,
+                  180000,
+                );
+                if (r.status !== 0) throw new Error(`ABBA base compile failed: ${r.stderr}`);
+                return { elapsedMs: Math.round(parseCompileOutput(r.stderr).profile?.total_ms ?? r.wallMs), payload: null };
+              },
+              () => {
+                fs.rmSync(abCompOutHead, { recursive: true, force: true });
+                const r = invokePurust(
+                  opts.bin,
+                  ["--spago", "--main", entryModule, "--out", abCompOutHead, "--output", path.join(work, "ab-cache-h"), "--force", "--profile-build"],
+                  work,
+                  180000,
+                );
+                if (r.status !== 0) throw new Error(`ABBA head compile failed: ${r.stderr}`);
+                return { elapsedMs: Math.round(parseCompileOutput(r.stderr).profile?.total_ms ?? r.wallMs), payload: null };
+              },
+              { pairs: 3, warmupPairs: 0 },
+            );
+            fs.rmSync(abCompOutBase, { recursive: true, force: true });
+            fs.rmSync(abCompOutHead, { recursive: true, force: true });
+            const compVerdict = evaluateMetric({
+              name: "compile_release_abba",
+              kind: "compile",
+              currentValue: relMeasured.normMedianRatio,
+              baselineValue: platformBaseline?.compile_release_norm ?? relMeasured.normMedianRatio,
+              thresholds: DEFAULT_THRESHOLDS,
+              abResult: compAb,
+            });
+            evaluations.compile_release_abba = compVerdict;
+            compileAbResult = { ...compAb, verdict: compVerdict };
+            compileAbHandled = true;
+            if (compVerdict.status === "fail") {
+              failures.push(`Layer 2 Pass 2 (compile ABBA): ${compVerdict.reason}`);
+            } else {
+              console.log(`[bench-guard] Pass 2 compile ABBA cleared alert: ${compVerdict.reason}`);
+            }
+          }
+
+          if (guardEval.runtimeNeedsAb || !opts.abOnAlert) {
+            const baseCargo = runCmd("cargo", ["build", "--release"], { cwd: baseOut, timeout: opts.maxCargoBuildMs + 60000 });
+            if (baseCargo.status === 0) {
+              const baseBin = path.join(baseOut, "target/release/purust_output");
+              const baseMaps = [];
+              const headMaps = [];
+              const runOne = (exe, sink) => {
+                const r = runCmd(exe, [], { cwd: work, timeout: 180000 });
+                if (r.status !== 0) throw new Error(`ABBA run failed (${exe}): ${r.stderr}`);
+                const rRows = parseBenchmarks(r.stdout);
+                const rMap = Object.fromEntries(rRows.map((x) => [x.label, x.us]));
+                sink.push(rMap);
+                const totMs = rRows.reduce((s, x) => s + x.us, 0) / 1000;
+                return { elapsedMs: totMs, payload: rMap };
+              };
+              const rtAb = runPairedAB(
+                () => runOne(baseBin, baseMaps),
+                () => runOne(binPath, headMaps),
+                { pairs: DEFAULT_THRESHOLDS.ab_pairs, warmupPairs: DEFAULT_THRESHOLDS.ab_warmup_pairs },
+              );
+              const rtVerdict = evaluateMetric({
+                name: "runtime_abba",
+                kind: "runtime",
+                currentValue: runMeasured.normMedianRatio,
+                baselineValue: platformBaseline?.runtime_norm ?? runMeasured.normMedianRatio,
+                thresholds: DEFAULT_THRESHOLDS,
+                abResult: rtAb,
+              });
+              evaluations.runtime_abba = rtVerdict;
+              const baseMerged = mergeBestOfRuns(baseMaps);
+              const candMerged = mergeBestOfRuns([benchMap, ...headMaps]);
+              const evalAb = evaluateAbComparison(baseMerged, candMerged, opts);
+              abComparison = {
+                ...evalAb,
+                pairedAbba: {
+                  pairs: rtAb.pairs,
+                  baseMedianMs: rtAb.baseMedianMs,
+                  headMedianMs: rtAb.headMedianMs,
+                  deltaMs: rtAb.deltaMs,
+                  pairedMedianRatio: rtAb.pairedMedianRatio,
+                  verdict: rtVerdict,
+                },
+                baseCompileReleaseMs: baseCompileMs,
+                candCompileReleaseMs: relCompileMs,
+              };
+              runtimeAbHandled = true;
+              if (rtVerdict.status === "fail") {
+                failures.push(`Layer 2 Pass 2 (runtime ABBA): ${rtVerdict.reason}`);
+              } else {
+                console.log(`[bench-guard] Pass 2 runtime ABBA cleared alert: ${rtVerdict.reason}`);
+              }
+              if (evalAb.failures.length > 0 && rtVerdict.status === "fail") {
+                failures.push(...evalAb.failures);
+              }
+            }
+          }
+        }
+        fs.rmSync(baseOut, { recursive: true, force: true });
+        fs.rmSync(baseCache, { recursive: true, force: true });
+      }
+
+      // Apply Pass 1 issues that were NOT resolved by Pass 2 ABBA
+      if (!runtimeAbHandled) {
+        for (const ev of guardEval.pass1RuntimeIssues) {
+          if (ev.status === "fail") failures.push(ev.reason);
+          else if (ev.status === "warn") warnings.push(ev.reason);
+        }
+      }
+      if (!compileAbHandled) {
+        for (const ev of guardEval.pass1CompileIssues) {
+          if (ev.status === "fail") failures.push(ev.reason);
+          else if (ev.status === "warn") warnings.push(ev.reason);
         }
       }
     }
 
     const report = {
       ok: failures.length === 0,
+      platform: currentPlatform,
+      compiler_host: currentHost,
       modules: relProf?.modules ?? 0,
+      universal_probe: {
+        kind: initProbe.kind,
+        cpu_ms: Number(initProbe.cpu_ms),
+        mem_ms: Number(initProbe.mem_ms),
+        composite_ms: Number(initProbe.composite_ms),
+      },
       compile_release_ms: relCompileMs,
+      compile_release_probe: formatProbeSummary(relMeasured),
       compile_warm_ms: warmCompileMs,
+      compile_warm_probe: formatProbeSummary(warmMeasured),
       compile_dev_ms: devCompileMs,
+      compile_dev_probe: formatProbeSummary(devMeasured),
       slowest_module: slowestMod,
       cargo_build_release_ms: cargoBuildMs,
       code_size: codeSize,
       oracles_validated: rows.length,
       expected_cases: expectedCount,
       all_total_ms: Number(allTotalMs.toFixed(3)),
+      runtime_probe: formatProbeSummary(runMeasured),
       macro40_geomean_vs_c: macro40GeomeanVsC,
       macro40_ratios_vs_c: macro40Ratios,
       cases_us: Object.fromEntries(rows.map((r) => [r.label, Number(r.us.toFixed(3))])),
       rust_cal_ms: rustCal.cal_ms,
       runner_scale: Number(scale.toFixed(3)),
+      same_platform_baseline: Boolean(platformBaseline),
+      pass2_triggered: pass2Triggered,
+      evaluations,
       ab_comparison: abComparison,
+      compile_ab: compileAbResult,
+      warnings,
       failures,
     };
 
-    const baseTotalDisplay = baseline ? (baseline.all_total_ms ?? baseline.all143_total_ms) : null;
+    const baseTotalDisplay = timingBaseline ? (timingBaseline.all_total_ms ?? timingBaseline.all143_total_ms) : null;
+    const baseMacroGeoDisplay = timingBaseline?.macro40_geomean_vs_c ?? null;
     const md = [
       `## purust CI Benchmark Guard (${report.ok ? "PASS" : "FAIL"})`,
       "",
       "| Metric | Measured | Cap / Baseline |",
       "| --- | ---: | ---: |",
+      `| Universal probe (\`${initProbe.kind}\`, \`${currentPlatform}\`) | cpu ${Number(initProbe.cpu_ms).toFixed(1)} ms, mem ${Number(initProbe.mem_ms).toFixed(1)} ms | composite ${Number(initProbe.composite_ms).toFixed(1)} ms |`,
       `| Modules compiled (\`${entryModule}\`) | ${report.modules} | >= 200 |`,
-      `| Cold Release \`purust\` compile | ${report.compile_release_ms} ms | <= ${opts.maxCompileReleaseMs} ms |`,
+      `| Cold Release \`purust\` compile | ${report.compile_release_ms} ms (norm ${relMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileReleaseMs} ms${platformBaseline?.compile_release_norm ? ` (base norm ${platformBaseline.compile_release_norm.toFixed(2)}x, +15% fail)` : ""} |`,
       `| Slowest single module (\`${slowestMod.name}\`) | ${slowestMod.ms} ms | <= ${opts.maxSingleModuleMs} ms |`,
-      `| Warm incremental no-op | ${report.compile_warm_ms} ms | <= ${opts.maxCompileWarmMs} ms (mtime preserved) |`,
-      ...(devCompileMs !== null ? [`| Cold \`--dev\` compile | ${devCompileMs} ms | <= ${opts.maxCompileDevMs} ms |`] : []),
+      `| Warm incremental no-op | ${report.compile_warm_ms} ms (norm ${warmMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileWarmMs} ms (mtime preserved) |`,
+      ...(devCompileMs !== null ? [`| Cold \`--dev\` compile | ${devCompileMs} ms (norm ${devMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileDevMs} ms |`] : []),
       `| \`cargo build --release\` | ${report.cargo_build_release_ms} ms | <= ${opts.maxCargoBuildMs} ms |`,
-      `| Emitted Rust size | ${(codeSize.totalBytes / 1024).toFixed(1)} KiB (${codeSize.fileCount} files) | ${baseline ? `<= ${((baseline.code_size.totalBytes * opts.codeSizeTotalMultiplier) / 1024).toFixed(1)} KiB` : "baseline written"} |`,
+      `| Emitted Rust size | ${(codeSize.totalBytes / 1024).toFixed(1)} KiB (${codeSize.fileCount} files) | ${baseline ? `base ${(baseline.code_size.totalBytes / 1024).toFixed(1)} KiB (+2% warn / +5% fail)` : "baseline written"} |`,
       `| Exact oracle validation | ${rows.length}/${expectedCount} | ${expectedCount}/${expectedCount} |`,
-      `| \`${entryModule}\` ${expectedCount} total runtime | ${allTotalMs.toFixed(2)} ms | ${baseline ? `baseline ${baseTotalDisplay} ms (scale ${scale.toFixed(2)}x)` : "baseline written"} |`,
+      `| \`${entryModule}\` ${expectedCount} total runtime | ${allTotalMs.toFixed(2)} ms (norm ${runMeasured.normMedianRatio.toFixed(4)}x) | ${timingBaseline ? `base ${baseTotalDisplay} ms${platformBaseline?.runtime_norm ? ` (norm ${platformBaseline.runtime_norm.toFixed(4)}x, +10% fail)` : ` (scale ${scale.toFixed(2)}x)`}` : "baseline written"} |`,
       ...(macro40GeomeanVsC !== null
-        ? [`| Macro-40 same-runner \`G(purust/C -O3)\` | ${macro40GeomeanVsC}x | ${baseline?.macro40_geomean_vs_c ? `baseline ${baseline.macro40_geomean_vs_c}x (cap ${(baseline.macro40_geomean_vs_c * opts.macroGeomeanMultiplier).toFixed(2)}x)` : "baseline written"} |`]
+        ? [`| Macro-40 same-runner \`G(purust/C -O3)\` | ${macro40GeomeanVsC}x | ${baseMacroGeoDisplay ? `base ${baseMacroGeoDisplay}x (${platformBaseline ? "+5% warn / +10% fail" : `cap ${(baseMacroGeoDisplay * opts.macroGeomeanMultiplier).toFixed(2)}x`})` : "baseline written"} |`]
         : []),
-      ...(abComparison
+      ...(abComparison?.pairedAbba
         ? [
-            `| Same-runner A/B \`G(candidate/base)\` (${abComparison.casesCompared} cases) | ${abComparison.geomeanRatio}x | <= ${opts.abGeomeanFailRatio}x (base ${abComparison.baseTotalMs} ms -> cand ${abComparison.candTotalMs} ms) |`,
+            `| Pass 2 paired ABBA runtime (${abComparison.pairedAbba.pairs} pairs) | ${abComparison.pairedAbba.pairedMedianRatio.toFixed(4)}x (${abComparison.pairedAbba.baseMedianMs} ms -> ${abComparison.pairedAbba.headMedianMs} ms) | <= 1.05x (${abComparison.pairedAbba.verdict.status.toUpperCase()}) |`,
+          ]
+        : []),
+      ...(compileAbResult
+        ? [
+            `| Pass 2 paired ABBA compile (${compileAbResult.pairs} pairs) | ${compileAbResult.pairedMedianRatio.toFixed(4)}x (${compileAbResult.baseMedianMs} ms -> ${compileAbResult.headMedianMs} ms) | <= 1.05x (${compileAbResult.verdict.status.toUpperCase()}) |`,
           ]
         : []),
       "",
+      ...(warnings.length ? ["### Warnings", ...warnings.map((w) => `- ${w}`), ""] : []),
       ...(failures.length ? ["### Failures", ...failures.map((f) => `- ${f}`), ""] : []),
     ].join("\n");
 
@@ -846,5 +1257,5 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  await main();
 }

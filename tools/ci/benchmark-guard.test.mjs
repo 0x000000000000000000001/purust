@@ -7,8 +7,10 @@ import {
   canonicalLabel,
   computeMacro40RunnerScale,
   evaluateAbComparison,
+  evaluateCalibratedGuard,
   geoMean,
   parseBenchmarks,
+  resolvePlatformBaseline,
 } from "../ci-benchmark-guard.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -75,4 +77,116 @@ test("computeMacro40RunnerScale derives median cross-architecture scale from C r
   // Ratios: [2.5, 2.0, 1.8] -> median = 2.0
   assert.ok(Math.abs(computeMacro40RunnerScale(cMacro40, baseline) - 2.0) < 1e-9);
   assert.equal(computeMacro40RunnerScale(null, baseline), 1.0);
+});
+
+test("resolvePlatformBaseline selects matching platform entry or returns null cross-arch", () => {
+  const baseline = {
+    platform: "darwin-arm64",
+    all_total_ms: 4.4,
+    platforms: {
+      "linux-amd64": { all_total_ms: 14.1, macro40_geomean_vs_c: 1.924 },
+      "darwin-arm64": { all_total_ms: 4.4, macro40_geomean_vs_c: 1.38 },
+    },
+  };
+  assert.equal(resolvePlatformBaseline(baseline, "linux-amd64")?.all_total_ms, 14.1);
+  assert.equal(resolvePlatformBaseline(baseline, "darwin-arm64")?.all_total_ms, 4.4);
+  assert.equal(resolvePlatformBaseline(baseline, "linux-arm64"), null);
+});
+
+test("evaluateCalibratedGuard enforces Layer-1 code size (+2% warn / +5% fail) and Layer-2 Pass-1 escalation", () => {
+  const mockThresholds = {
+    code_size_warn_ratio: 1.02,
+    code_size_fail_ratio: 1.05,
+    code_size_min_delta_bytes: 1024,
+    runtime_warn_ratio: 1.05,
+    runtime_fail_ratio: 1.1,
+    runtime_min_delta_ms: 0.25,
+    compile_warn_ratio: 1.05,
+    compile_fail_ratio: 1.15,
+    compile_min_delta_ms: 150,
+    ab_escalation_trigger_ratio: 1.05,
+    ab_fail_ratio: 1.05,
+  };
+  const mockEvaluate = ({ name, kind, currentValue, baselineValue, rawDelta, thresholds }) => {
+    const ratio = currentValue / baselineValue;
+    const delta = rawDelta ?? currentValue - baselineValue;
+    if (kind === "code_size") {
+      if (ratio > thresholds.code_size_fail_ratio && delta > thresholds.code_size_min_delta_bytes) {
+        return { name, kind, status: "fail", ratio, needsAb: false, reason: `${name} fail` };
+      }
+      if (ratio > thresholds.code_size_warn_ratio && delta > thresholds.code_size_min_delta_bytes) {
+        return { name, kind, status: "warn", ratio, needsAb: false, reason: `${name} warn` };
+      }
+      return { name, kind, status: "pass", ratio, needsAb: false, reason: "ok" };
+    }
+    const warnR = thresholds[`${kind}_warn_ratio`];
+    const failR = thresholds[`${kind}_fail_ratio`];
+    const minD = thresholds[`${kind}_min_delta_ms`];
+    if (ratio >= failR && delta >= minD) {
+      return { name, kind, status: "fail", ratio, needsAb: true, reason: `${name} fail` };
+    }
+    if (ratio >= warnR && delta >= minD) {
+      return { name, kind, status: "warn", ratio, needsAb: true, reason: `${name} warn` };
+    }
+    return { name, kind, status: "pass", ratio, needsAb: false, reason: "ok" };
+  };
+
+  const baseline = {
+    code_size: { totalBytes: 10000000, maxFileBytes: 2000000 },
+    all_total_ms: 10.0,
+  };
+  const platformBaseline = {
+    compiler_host: "native",
+    compile_release_ms: 5000,
+    compile_release_norm: 100,
+    compile_warm_ms: 5000,
+    compile_warm_norm: 100,
+    all_total_ms: 10.0,
+    runtime_norm: 0.25,
+    macro40_geomean_vs_c: 1.9,
+  };
+
+  // Clean pass: no warnings, no failures, no ABBA escalation
+  const clean = evaluateCalibratedGuard({
+    evaluateMetric: mockEvaluate,
+    thresholds: mockThresholds,
+    codeSize: { totalBytes: 10050000, maxFileBytes: 2010000, maxFile: "purust_core/src/lib.rs" },
+    baseline,
+    platformBaseline,
+    currentHost: "native",
+    relCompileMs: 5100,
+    relCompileNorm: 102,
+    warmCompileMs: 5050,
+    warmCompileNorm: 101,
+    allTotalMs: 10.2,
+    runtimeNorm: 0.255,
+    macro40GeomeanVsC: 1.92,
+    macro40TotalMs: 6.0,
+  });
+  assert.equal(clean.failures.length, 0);
+  assert.equal(clean.warnings.length, 0);
+  assert.equal(clean.runtimeNeedsAb, false);
+  assert.equal(clean.compileNeedsAb, false);
+
+  // Code size +6% fails deterministically; runtime +8% triggers Pass 2 ABBA escalation
+  const alerted = evaluateCalibratedGuard({
+    evaluateMetric: mockEvaluate,
+    thresholds: mockThresholds,
+    codeSize: { totalBytes: 10600000, maxFileBytes: 2060000, maxFile: "purust_core/src/lib.rs" },
+    baseline,
+    platformBaseline,
+    currentHost: "native",
+    relCompileMs: 5800,
+    relCompileNorm: 116,
+    warmCompileMs: 5000,
+    warmCompileNorm: 100,
+    allTotalMs: 10.8,
+    runtimeNorm: 0.27,
+    macro40GeomeanVsC: 2.05,
+    macro40TotalMs: 6.0,
+  });
+  assert.equal(alerted.failures.length, 1);
+  assert.equal(alerted.warnings.length, 1);
+  assert.equal(alerted.runtimeNeedsAb, true);
+  assert.equal(alerted.compileNeedsAb, true);
 });
