@@ -17,6 +17,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, localVarName, normalizeUnboxedFieldTy, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isStateIdAppExpr, shadowReuseVars)
@@ -121,7 +122,7 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                       bRef = if Set.member bNm reuseContext.borrowedAdtVars then bNm else "(" <> bNm <> ").as_ref()"
                       bCtor = sanitizeIdent (unwrap cIdent)
                       matchPats = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                  in if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
+                  in if lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod tyStr (unwrap cIdent) fIdx == EnumFieldDefault && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") then
                        Just ("{ match " <> bRef <> " { " <> innerAdt <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() } }")
                      else Nothing
             _ -> Nothing
@@ -399,7 +400,7 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                       bRef = if Set.member bNm curReuse.borrowedAdtVars then bNm else "(" <> bNm <> ").as_ref()"
                       bCtor = sanitizeIdent (unwrap cIdent)
                       matchPats = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                  in if not (bMod == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") then
+                  in if not (bMod == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") && lookupEnumFieldKindCtx curReuse renames valueEnums aritiesMap globalClassFields bMod tyStr (unwrap cIdent) fIdx == EnumFieldDefault && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") then
                        Just ("{ match " <> bRef <> " { " <> innerAdt <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() } }")
                      else Nothing
             _ -> Nothing

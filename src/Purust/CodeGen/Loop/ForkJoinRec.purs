@@ -24,6 +24,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Purust.CodeGen.Array.AutoPar (estimateExprCost, isPureExprWith, isValueSendSync)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Loop.ForkJoinRecGuard (buildRootDepthGuard)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
@@ -499,11 +500,12 @@ tryEmitForkJoinRec inp body
           Just rb, NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
             | Just baseNm <- localVarName base
             , Set.member baseNm borrowedSet
+            , bMod <- case mbMod of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                Nothing -> inp.modNameStr
+            , lookupEnumFieldKindCtx inp.fnReuseContext inp.renames inp.valueEnums inp.mergedArities inp.globalClassFields bMod bTy bCn fIdx == EnumFieldDefault
             , ctorFieldRepr mbMod bCn fIdx == rb.adtRepr ->
-                let bMod = case mbMod of
-                      Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-                      Nothing -> inp.modNameStr
-                    bCtor = sanitizeIdent bCn
+                let bCtor = sanitizeIdent bCn
                     bEnum = if bMod == inp.modNameStr then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
                     matchPats = String.joinWith ", " (map (\i -> if i == fIdx then "ref __fj_bf" else "_") (Array.range 0 fIdx)) <> ", .."
                     scrut = if rb.rcBorrow then "(" <> baseNm <> ").as_ref()" else "*" <> baseNm

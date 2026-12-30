@@ -26,6 +26,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Either (Either(..))
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LinearStrMapOp(..), ReuseContext, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, intSliceGetOptExpr, isArenaLocalVar, isArenaRcInVar)
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
@@ -85,7 +86,7 @@ emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity re
               fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "(&**__f)"
                       else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                       else ""
-          in if fExpr /= "" && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed || isBorrowedRc) then
+          in if fExpr /= "" && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx == EnumFieldDefault && (isRc || isBorrowed || isBorrowedRc) then
                let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
                    baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
                in { bind: "", ref: "{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }" }

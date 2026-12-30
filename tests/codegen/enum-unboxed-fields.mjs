@@ -612,3 +612,198 @@ test('unboxed enum fields (Option<T>, inline/boxed Record_*, boxed Array) across
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('unboxed enum Maybe fields in derived/local Eq borrowChain and __aborrow TCO (Release, --dev, --threaded)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'purust-enum-unboxed-rec-borrow-'));
+  try {
+    mkdirSync(join(dir, 'src/Data'), { recursive: true });
+    writeFileSync(join(dir, 'src/Effect.purs'), `module Effect (Effect) where
+foreign import data Effect :: Type -> Type
+`);
+    writeFileSync(join(dir, 'src/Data/Unit.purs'), `module Data.Unit (Unit, unit) where
+foreign import data Unit :: Type
+foreign import unit :: Unit
+`);
+    writeFileSync(join(dir, 'src/Data/Unit.rs'), `pub fn Data_Unit_unit() -> () { () }
+`);
+    writeFileSync(join(dir, 'src/Data/Eq.purs'), `module Data.Eq (class Eq, eq) where
+class Eq a where
+  eq :: a -> a -> Boolean
+instance eqInt :: Eq Int where
+  eq = eqIntImpl
+instance eqString :: Eq String where
+  eq = eqStringImpl
+foreign import eqIntImpl :: Int -> Int -> Boolean
+foreign import eqStringImpl :: String -> String -> Boolean
+`);
+    writeFileSync(join(dir, 'src/Data/Eq.rs'), `pub fn eqIntImpl(a: i32, b: i32) -> bool { a == b }
+pub fn eqStringImpl(a: &str, b: &str) -> bool { a == b }
+`);
+    writeFileSync(join(dir, 'src/Data/HeytingAlgebra.purs'), `module Data.HeytingAlgebra (class HeytingAlgebra, conj, disj, (&&), (||)) where
+class HeytingAlgebra a where
+  conj :: a -> a -> a
+  disj :: a -> a -> a
+infixr 3 conj as &&
+infixr 2 disj as ||
+instance heytingAlgebraBoolean :: HeytingAlgebra Boolean where
+  conj = boolConj
+  disj = boolDisj
+foreign import boolConj :: Boolean -> Boolean -> Boolean
+foreign import boolDisj :: Boolean -> Boolean -> Boolean
+`);
+    writeFileSync(join(dir, 'src/Data/HeytingAlgebra.rs'), `pub fn Data_HeytingAlgebra_boolConj(a: bool, b: bool) -> bool { a && b }
+pub fn Data_HeytingAlgebra_boolDisj(a: bool, b: bool) -> bool { a || b }
+`);
+    writeFileSync(join(dir, 'src/Data/Maybe.purs'), `module Data.Maybe (Maybe(..)) where
+data Maybe a = Nothing | Just a
+`);
+    writeFileSync(join(dir, 'src/Data/Tuple.purs'), `module Data.Tuple (Tuple(..)) where
+data Tuple a b = Tuple a b
+`);
+    writeFileSync(join(dir, 'src/ArrHelpers.purs'), `module ArrHelpers (arrLen, arrAt, anyArr, allZipArr) where
+
+import Data.HeytingAlgebra ((&&), (||))
+
+foreign import arrLen :: forall a. Array a -> Int
+foreign import arrAt :: forall a. Int -> Array a -> a
+foreign import addInt :: Int -> Int -> Int
+foreign import ltInt :: Int -> Int -> Boolean
+foreign import eqInt :: Int -> Int -> Boolean
+
+anyArr :: forall a. (a -> Boolean) -> Array a -> Boolean
+anyArr p xs = go 0 (arrLen xs)
+  where
+  go i n = if ltInt i n then p (arrAt i xs) || go (addInt i 1) n else false
+
+allZipArr :: forall a. (a -> a -> Boolean) -> Array a -> Array a -> Boolean
+allZipArr p xs ys = eqInt (arrLen xs) (arrLen ys) && go 0 (arrLen xs)
+  where
+  go i n = if ltInt i n then p (arrAt i xs) (arrAt i ys) && go (addInt i 1) n else true
+`);
+    writeFileSync(join(dir, 'src/ArrHelpers.rs'), `pub fn ArrHelpers_arrLen(arr: crate::UnknownType) -> i64 { arr.array_len() as i64 }
+pub fn ArrHelpers_arrAt(i: i64, arr: crate::UnknownType) -> crate::UnknownType { arr.array_get(i as usize) }
+pub fn ArrHelpers_addInt(a: i64, b: i64) -> i64 { a.wrapping_add(b) }
+pub fn ArrHelpers_ltInt(a: i64, b: i64) -> bool { a < b }
+pub fn ArrHelpers_eqInt(a: i64, b: i64) -> bool { a == b }
+`);
+    writeFileSync(join(dir, 'src/RecTypes.purs'), `module RecTypes (RecTy(..), hasFlag, eqRecTy) where
+
+import ArrHelpers (allZipArr, anyArr)
+import Data.Eq (class Eq, eq)
+import Data.HeytingAlgebra ((&&), (||))
+import Data.Maybe (Maybe(..))
+import Data.Tuple (Tuple(..))
+
+data RecTy
+  = RFlag
+  | RAtom String Int
+  | RPair RecTy RecTy
+  | RRow (Array (Tuple String RecTy)) (Maybe RecTy)
+  | RBranch (Maybe (Tuple RecTy RecTy))
+
+instance eqRecTyInst :: Eq RecTy where
+  eq = eqRecTy
+
+eqRecTy :: RecTy -> RecTy -> Boolean
+eqRecTy a b = case a, b of
+  RFlag, RFlag -> true
+  RAtom s1 n1, RAtom s2 n2 -> eq s1 s2 && eq n1 n2
+  RPair l1 r1, RPair l2 r2 -> eq l1 l2 && eq r1 r2
+  RRow fs1 Nothing, RRow fs2 Nothing ->
+    allZipArr (\\(Tuple k1 t1) (Tuple k2 t2) -> eq k1 k2 && eq t1 t2) fs1 fs2
+  RRow fs1 (Just tl1), RRow fs2 (Just tl2) ->
+    allZipArr (\\(Tuple k1 t1) (Tuple k2 t2) -> eq k1 k2 && eq t1 t2) fs1 fs2 && eq tl1 tl2
+  RBranch Nothing, RBranch Nothing -> true
+  RBranch (Just (Tuple l1 r1)), RBranch (Just (Tuple l2 r2)) -> eq l1 l2 && eq r1 r2
+  _, _ -> false
+
+-- Tree recursion with a tail self-call descending through Maybe RecTy (Option<PerceusPtr<RecTy>>)
+-- and Maybe (Tuple RecTy RecTy) (Option<PerceusPtr<Tuple>>), triggering __aborrow<'__pa> TCO.
+hasFlag :: RecTy -> Boolean
+hasFlag = case _ of
+  RFlag -> true
+  RAtom _ _ -> false
+  RPair a b -> hasFlag a || hasFlag b
+  RRow fs mTl ->
+    anyArr (\\(Tuple _ t) -> hasFlag t) fs
+      || case mTl of
+        Nothing -> false
+        Just tl -> hasFlag tl
+  RBranch mPair ->
+    case mPair of
+      Nothing -> false
+      Just (Tuple l r) -> hasFlag l || hasFlag r
+`);
+    writeFileSync(join(dir, 'src/Main.purs'), `module Main (main) where
+
+import Data.Eq (eq)
+import Data.HeytingAlgebra ((&&))
+import Data.Maybe (Maybe(..))
+import Data.Tuple (Tuple(..))
+import Effect (Effect)
+import Data.Unit (Unit)
+import RecTypes (RecTy(..), hasFlag)
+
+foreign import printBools :: Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Effect Unit
+
+main :: Effect Unit
+main =
+  let
+    t1 = RRow [ Tuple "a" (RAtom "x" 1) ] (Just (RRow [ Tuple "b" (RAtom "y" 2) ] (Just RFlag)))
+    t2 = RRow [ Tuple "a" (RAtom "x" 1) ] (Just (RRow [ Tuple "b" (RAtom "y" 2) ] (Just RFlag)))
+    t3 = RRow [ Tuple "a" (RAtom "x" 1) ] (Just (RRow [ Tuple "b" (RAtom "z" 2) ] Nothing))
+    b1 = RBranch (Just (Tuple (RAtom "k" 3) t1))
+    b2 = RBranch (Just (Tuple (RAtom "k" 3) t2))
+    b3 = RBranch (Just (Tuple (RAtom "k" 3) t3))
+  in
+    printBools (eq t1 t2) (eq t1 t3) (hasFlag t1) (hasFlag t3) (eq b1 b2) (hasFlag b1 && (if hasFlag b3 then false else true))
+`);
+    writeFileSync(join(dir, 'src/Main.rs'), `pub fn printBools(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool) {
+    println!("{},{},{},{},{},{}", a, b, c, d, e, f);
+}
+`);
+
+    const variants = [
+      { name: 'release', extraFlags: [], dev: false },
+      { name: 'dev', extraFlags: ['--dev'], dev: true },
+      { name: 'threaded-release', extraFlags: ['--threaded'], dev: false },
+    ];
+    for (const v of variants) {
+      const outDir = join(dir, `out-${v.name}`);
+      const binPath = join(dir, `bin-${v.name}`);
+      const build = spawnSync(
+        launcher,
+        [
+          '--main', 'Main',
+          '--no-daemon',
+          '--no-cache',
+          '--sources', 'src/**/*.purs',
+          '--output', outDir,
+          '-o', binPath,
+          ...v.extraFlags,
+        ],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          timeout: 240000,
+          env: { ...process.env, CARGO_BUILD_JOBS: '2', RAYON_NUM_THREADS: '2' },
+        }
+      );
+      assert.equal(
+        build.status,
+        0,
+        `[${v.name}] build failed:\nSTDOUT:\n${build.stdout}\nSTDERR:\n${build.stderr}`
+      );
+      if (!v.dev) {
+        const recRs = readFileSync(join(outDir, 'purust_output/Purs_RecTypes/src/lib.rs'), 'utf8');
+        assert.match(recRs, /RRow\(std::option::Option<perceus_ptr::PerceusPtr<Vec<crate::UnknownType>>>, std::option::Option</, `[${v.name}] RRow fields should be unboxed`);
+        assert.match(recRs, /RecTypes_hasFlag__aborrow/, `[${v.name}] hasFlag should emit __aborrow TCO companion`);
+      }
+      const run = spawnSync(binPath, [], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+      assert.equal(run.status, 0, `[${v.name}] binary failed:\n${run.stderr}`);
+      assert.equal(run.stdout.trimEnd(), 'true,false,true,false,true,true', `[${v.name}] output mismatch`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

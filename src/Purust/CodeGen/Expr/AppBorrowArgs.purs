@@ -33,7 +33,7 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, match
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), EnumMaybeInner(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, UnboxedRetKind(..), WorklistSlotKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
@@ -419,26 +419,57 @@ emitBorrowedAdtArgWith env@{ emitExpr, renames, valueEnums, modNameStr, allZeroA
               let si = stepInfo s
                   bf = "__bf" <> show k
                   matchPats = String.joinWith ", " (map (\idx -> if idx == si.fIdx then "ref " <> bf else "_") (Array.range 0 si.fIdx)) <> ", .."
-              in if si.fKind /= EnumFieldDefault then Nothing
-              else case Array.index steps (k + 1) of
-                Nothing ->
-                  if si.fRepr == ab.adtRepr then
-                    let leaf = if ab.rcBorrow then bf else bf <> ".as_ref()"
-                    in Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> leaf <> ", _ => unreachable!() } }", needsBorrowShared: false }
-                  else if not ab.rcBorrow && (si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value") then
-                    Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ".unwrap_class::<" <> ab.innerAdt <> ">(), _ => unreachable!() } }", needsBorrowShared: false }
-                  else if ab.rcBorrow && canUseTemp && (si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value") then
-                    Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ", _ => unreachable!() } }", needsBorrowShared: true }
-                  else Nothing
-                Just sNext ->
-                  let nextInfo = stepInfo sNext
-                      mbNextRef =
-                        if si.fRepr == "std::rc::Rc<" <> nextInfo.bEnum <> ">" then Just (bf <> ".as_ref()")
-                        else if si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value" then Just (bf <> ".unwrap_class::<" <> nextInfo.bEnum <> ">()")
-                        else Nothing
-                  in mbNextRef >>= \nextRef ->
-                       emitChain steps (k + 1) nextRef # map (\inner ->
-                         inner { code = "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> inner.code <> ", _ => unreachable!() } }" })
+              in case si.fKind of
+                EnumFieldMaybe inner -> case Array.index steps (k + 1) of
+                  Just sJust
+                    | jsi <- stepInfo sJust
+                    , jsi.bMod == "Data_Maybe" && jsi.bCtor == "Just" && jsi.fIdx == 0 ->
+                        let ef = "__ef" <> show k
+                            mbInnerRepr = case inner of
+                              MaybeInnerNative innerTy -> Just (codegenExprTypeWithValueEnums valueEnums modNameStr false innerTy)
+                              MaybeInnerValue -> Just "crate::UnknownType"
+                              _ -> Nothing
+                            wrapOpt body =
+                              "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => match " <> bf <> " { std::option::Option::Some(ref " <> ef <> ") => " <> body <> ", std::option::Option::None => unreachable!() }, _ => unreachable!() } }"
+                        in mbInnerRepr >>= \iRepr -> case Array.index steps (k + 2) of
+                          Nothing ->
+                            if iRepr == ab.adtRepr then
+                              let leaf = if ab.rcBorrow then ef else ef <> ".as_ref()"
+                              in Just { code: wrapOpt leaf, needsBorrowShared: false }
+                            else if not ab.rcBorrow && (iRepr == "crate::UnknownType" || iRepr == "purust_core::Value") then
+                              Just { code: wrapOpt (ef <> ".unwrap_class::<" <> ab.innerAdt <> ">()"), needsBorrowShared: false }
+                            else if ab.rcBorrow && canUseTemp && (iRepr == "crate::UnknownType" || iRepr == "purust_core::Value") then
+                              Just { code: wrapOpt ef, needsBorrowShared: true }
+                            else Nothing
+                          Just sAfter ->
+                            let afterInfo = stepInfo sAfter
+                                mbNextRef =
+                                  if iRepr == "std::rc::Rc<" <> afterInfo.bEnum <> ">" then Just (ef <> ".as_ref()")
+                                  else if iRepr == "crate::UnknownType" || iRepr == "purust_core::Value" then Just (ef <> ".unwrap_class::<" <> afterInfo.bEnum <> ">()")
+                                  else Nothing
+                            in mbNextRef >>= \nextRef ->
+                                 emitChain steps (k + 2) nextRef # map (\res -> res { code = wrapOpt res.code })
+                  _ -> Nothing
+                EnumFieldDefault -> case Array.index steps (k + 1) of
+                  Nothing ->
+                    if si.fRepr == ab.adtRepr then
+                      let leaf = if ab.rcBorrow then bf else bf <> ".as_ref()"
+                      in Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> leaf <> ", _ => unreachable!() } }", needsBorrowShared: false }
+                    else if not ab.rcBorrow && (si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value") then
+                      Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ".unwrap_class::<" <> ab.innerAdt <> ">(), _ => unreachable!() } }", needsBorrowShared: false }
+                    else if ab.rcBorrow && canUseTemp && (si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value") then
+                      Just { code: "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ", _ => unreachable!() } }", needsBorrowShared: true }
+                    else Nothing
+                  Just sNext ->
+                    let nextInfo = stepInfo sNext
+                        mbNextRef =
+                          if si.fRepr == "std::rc::Rc<" <> nextInfo.bEnum <> ">" then Just (bf <> ".as_ref()")
+                          else if si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value" then Just (bf <> ".unwrap_class::<" <> nextInfo.bEnum <> ">()")
+                          else Nothing
+                    in mbNextRef >>= \nextRef ->
+                         emitChain steps (k + 1) nextRef # map (\inner ->
+                           inner { code = "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> inner.code <> ", _ => unreachable!() } }" })
+                _ -> Nothing
           emitChainRoot steps bRef =
             emitChain steps 0 bRef # map (\res ->
               if res.needsBorrowShared then "(" <> res.code <> ").borrow_class_shared::<" <> ab.innerAdt <> ">().as_ref()"
@@ -537,7 +568,7 @@ emitBorrowedRefValArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                 else if codegenExprTypeWithValueEnums valueEnums modNameStr false (fromMaybe Any (Map.lookup bNm bound)) == "std::rc::Rc<" <> bEnum <> ">" then Just ("(" <> bNm <> ").as_ref()")
                 else Nothing
           in case mbBRef of
-            Just bRef | not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") ->
+            Just bRef | not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx == EnumFieldDefault && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") ->
               let matchPats = String.joinWith ", " (map (\idx -> if idx == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
               in "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() } }"
             _ -> fallback

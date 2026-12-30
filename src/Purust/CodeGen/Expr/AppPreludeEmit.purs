@@ -17,6 +17,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), EnumMaybeInner(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
@@ -210,30 +211,55 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                         Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                         Nothing -> modNameStr
                       cSan = sanitizeIdent cNm
-                  in case localVarName base >>= \bv -> Map.lookup bv reuseContext.unboxedVars of
-                    Just (UnboxedMaybe innerTy) | mN == "Data_Maybe" && cSan == "Just" && fIdx == 0 ->
-                      let bv = fromMaybe "" (localVarName base)
-                          iR = codegenExprTypeWithValueEnums valueEnums modNameStr false innerTy
-                      in if iR == "std::rc::Rc<" <> expectedEnum <> ">" then Just ("(" <> bv <> ").as_ref().unwrap().as_ref()")
-                         else if iR == "crate::UnknownType" || iR == "purust_core::Value" then Just ("(" <> bv <> ").as_ref().unwrap().unwrap_class::<" <> expectedEnum <> ">()")
-                         else Nothing
-                    _ -> case localVarName base >>= \bv -> Map.lookup bv reuseContext.borrowedTupleVars of
-                      Just tv | mN == "Data_Tuple" && cSan == "Tuple" && ((fIdx == 0 && not tv.kIsStr) || fIdx == 1) ->
-                        Just ("(" <> (if fIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_class::<" <> expectedEnum <> ">()")
-                      _ ->
-                        let eN = if mN == modNameStr then "crate::" <> sanitizeIdent tyStr else "Purs_" <> mN <> "::" <> sanitizeIdent tyStr
-                            cFqn = mN <> "_" <> cSan
-                            fTy = case Map.lookup cFqn aritiesMap of
-                              Just cT -> fromMaybe Any (Array.index (extractAllArgTypes cT) fIdx)
-                              Nothing -> Any
-                            fR = codegenExprTypeWithValueEnums valueEnums modNameStr false fTy
-                            mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                        in if not (mN == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") && not (isValueEnum valueEnums mN tyStr) && (fR == "std::rc::Rc<" <> expectedEnum <> ">" || fR == "crate::UnknownType" || fR == "purust_core::Value") then
-                             map (\bRef ->
-                               let leaf = if fR == "std::rc::Rc<" <> expectedEnum <> ">" then "(__bf).as_ref()" else "(__bf).unwrap_class::<" <> expectedEnum <> ">()"
-                               in "{ match " <> bRef <> " { " <> eN <> "::" <> cSan <> "(" <> mArgs <> ") => " <> leaf <> ", _ => unreachable!() } }"
-                             ) (borrowChain eN base)
+                  in case mN == "Data_Maybe" && cSan == "Just" && fIdx == 0, stripCodegenWrappers base of
+                    true, NeutralExpr (Accessor outerBase (GetCtorField (Qualified oMbM _) _ (ProperName oTyStr) (Ident oCNm) _ oIdx))
+                      | oMod <- case oMbM of
+                          Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                          Nothing -> modNameStr
+                      , not (oMod == "Data_Map_Internal" && sanitizeIdent oTyStr == "Map")
+                      , not (isValueEnum valueEnums oMod oTyStr)
+                      , EnumFieldMaybe inner <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields oMod oTyStr oCNm oIdx ->
+                          let oEnum = if oMod == modNameStr then "crate::" <> sanitizeIdent oTyStr else "Purs_" <> oMod <> "::" <> sanitizeIdent oTyStr
+                              oCSan = sanitizeIdent oCNm
+                              oArgs = String.joinWith ", " (map (\i -> if i == oIdx then "ref __bf" else "_") (Array.range 0 oIdx)) <> ", .."
+                              mbLeaf = case inner of
+                                MaybeInnerNative innerTy ->
+                                  let iR = codegenExprTypeWithValueEnums valueEnums modNameStr false innerTy
+                                  in if iR == "std::rc::Rc<" <> expectedEnum <> ">" then Just "__ef.as_ref()"
+                                     else if iR == "crate::UnknownType" || iR == "purust_core::Value" then Just ("__ef.unwrap_class::<" <> expectedEnum <> ">()")
+                                     else Nothing
+                                MaybeInnerValue -> Just ("__ef.unwrap_class::<" <> expectedEnum <> ">()")
+                                _ -> Nothing
+                          in mbLeaf >>= \leaf -> map (\bRef ->
+                               "{ match " <> bRef <> " { " <> oEnum <> "::" <> oCSan <> "(" <> oArgs <> ") => match __bf { std::option::Option::Some(ref __ef) => " <> leaf <> ", std::option::Option::None => unreachable!() }, _ => unreachable!() } }"
+                             ) (borrowChain oEnum outerBase)
+                    _, _ -> case localVarName base >>= \bv -> Map.lookup bv reuseContext.unboxedVars of
+                      Just (UnboxedMaybe innerTy) | mN == "Data_Maybe" && cSan == "Just" && fIdx == 0 ->
+                        let bv = fromMaybe "" (localVarName base)
+                            iR = codegenExprTypeWithValueEnums valueEnums modNameStr false innerTy
+                        in if iR == "std::rc::Rc<" <> expectedEnum <> ">" then Just ("(" <> bv <> ").as_ref().unwrap().as_ref()")
+                           else if iR == "crate::UnknownType" || iR == "purust_core::Value" then Just ("(" <> bv <> ").as_ref().unwrap().unwrap_class::<" <> expectedEnum <> ">()")
                            else Nothing
+                      _ -> case localVarName base >>= \bv -> Map.lookup bv reuseContext.borrowedTupleVars of
+                        Just tv | mN == "Data_Tuple" && cSan == "Tuple" && ((fIdx == 0 && not tv.kIsStr) || fIdx == 1) ->
+                          Just ("(" <> (if fIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_class::<" <> expectedEnum <> ">()")
+                        _ ->
+                          let eN = if mN == modNameStr then "crate::" <> sanitizeIdent tyStr else "Purs_" <> mN <> "::" <> sanitizeIdent tyStr
+                              cFqn = mN <> "_" <> cSan
+                              fTy = case Map.lookup cFqn aritiesMap of
+                                Just cT -> fromMaybe Any (Array.index (extractAllArgTypes cT) fIdx)
+                                Nothing -> Any
+                              fR = codegenExprTypeWithValueEnums valueEnums modNameStr false fTy
+                              mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
+                          in if not (mN == "Data_Map_Internal" && sanitizeIdent tyStr == "Map")
+                                && not (isValueEnum valueEnums mN tyStr)
+                                && lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields mN tyStr cNm fIdx == EnumFieldDefault
+                                && (fR == "std::rc::Rc<" <> expectedEnum <> ">" || fR == "crate::UnknownType" || fR == "purust_core::Value") then
+                               map (\bRef ->
+                                 let leaf = if fR == "std::rc::Rc<" <> expectedEnum <> ">" then "(__bf).as_ref()" else "(__bf).unwrap_class::<" <> expectedEnum <> ">()"
+                                 in "{ match " <> bRef <> " { " <> eN <> "::" <> cSan <> "(" <> mArgs <> ") => " <> leaf <> ", _ => unreachable!() } }"
+                               ) (borrowChain eN base)
+                             else Nothing
                 _ -> Nothing
               emitEqRef targetExpr targetAlive =
                 case borrowChain eqW.enumName targetExpr of
