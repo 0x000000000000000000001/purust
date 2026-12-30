@@ -326,7 +326,7 @@ computeModuleSTStringBuilderWorkersWithExports valueEnums modNameStr globalAriti
       guard (r.ok && r.allString)
       pure { name: d.name, cand: c, res: r }
     ) decls
-    fixGrounded fuel grounded =
+    fixGrounded fuel dis grounded =
       if fuel <= 0 then grounded
       else
         let next = Array.foldl (\g di ->
@@ -335,9 +335,23 @@ computeModuleSTStringBuilderWorkersWithExports valueEnums modNameStr globalAriti
                 || Array.any (\cn -> Set.member cn g) (Array.fromFoldable di.res.calledWorkers)
               then Set.insert di.name g
               else g
-            ) grounded declInfo
-        in if Set.size next == Set.size grounded then grounded else fixGrounded (fuel - 1) next
-    groundedNames = fixGrounded (Array.length declInfo + 2) (Map.keys externalWorkers)
+            ) grounded dis
+        in if Set.size next == Set.size grounded then grounded else fixGrounded (fuel - 1) dis next
+    extKeys = Map.keys externalWorkers
+    pruneClosed fuel dis =
+      if fuel <= 0 then Set.empty
+      else
+        let g0 = fixGrounded (Array.length dis + 2) dis extKeys
+            g1 = Array.foldl (\acc di ->
+              if Set.member di.name acc
+                && Array.all (\cn -> Set.member cn acc) (Array.fromFoldable di.res.calledWorkers)
+              then acc
+              else Set.delete di.name acc
+            ) g0 dis
+            surviving = Array.filter (\di -> Set.member di.name g1) dis
+        in if Array.length surviving == Array.length dis then g1
+           else pruneClosed (fuel - 1) surviving
+    groundedNames = pruneClosed (Array.length declInfo + 2) declInfo
     isUnitEffRet nm = case Map.lookup nm globalArities of
       Just fnTy -> case unwrapType (effectResultType (extractFinalRetType fnTy)) of
         Unit -> true

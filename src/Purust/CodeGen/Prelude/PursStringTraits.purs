@@ -14,7 +14,7 @@ pursStringTraitsSource =
   "            let ptr = self.raw_perceus_ptr();\n" <>
   "            unsafe { perceus_ptr::inc_raw_u32(ptr); }\n" <>
   "        }\n" <>
-  "        Self { head: self.head, tail: self.tail, tag: self.tag, _marker: std::marker::PhantomData }\n" <>
+  "        unsafe { std::ptr::read(self) }\n" <>
   "    }\n" <>
   "}\n" <>
   "impl std::ops::Drop for PursString {\n" <>
@@ -158,10 +158,9 @@ pursStringTraitsSource =
   "        if ((self.tag_byte() | other.tag_byte()) & 0x80) == 0 {\n" <>
   "            let a0 = u64::from_ne_bytes(unsafe { self.head.inline });\n" <>
   "            let b0 = u64::from_ne_bytes(unsafe { other.head.inline });\n" <>
-  "            let st = self.tail;\n" <>
-  "            let ot = other.tail;\n" <>
-  "            let a1 = u64::from_ne_bytes([st[0], st[1], st[2], st[3], st[4], st[5], st[6], self.tag.get() & 0x0F]);\n" <>
-  "            let b1 = u64::from_ne_bytes([ot[0], ot[1], ot[2], ot[3], ot[4], ot[5], ot[6], other.tag.get() & 0x0F]);\n" <>
+  "            let mask = u64::from_ne_bytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);\n" <>
+  "            let a1 = unsafe { std::ptr::read_unaligned((self as *const Self as *const u8).add(8) as *const u64) } & mask;\n" <>
+  "            let b1 = unsafe { std::ptr::read_unaligned((other as *const Self as *const u8).add(8) as *const u64) } & mask;\n" <>
   "            return a0 == b0 && a1 == b1;\n" <>
   "        }\n" <>
   "        let a = self.as_str().as_bytes();\n" <>
@@ -207,10 +206,8 @@ pursStringTraitsSource =
   "            let a0 = u64::from_be_bytes(unsafe { self.head.inline });\n" <>
   "            let b0 = u64::from_be_bytes(unsafe { other.head.inline });\n" <>
   "            if a0 != b0 { return if a0 < b0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
-  "            let st = self.tail;\n" <>
-  "            let ot = other.tail;\n" <>
-  "            let a1 = u64::from_be_bytes([st[0], st[1], st[2], st[3], st[4], st[5], st[6], 0]);\n" <>
-  "            let b1 = u64::from_be_bytes([ot[0], ot[1], ot[2], ot[3], ot[4], ot[5], ot[6], 0]);\n" <>
+  "            let a1 = u64::from_be(unsafe { std::ptr::read_unaligned((self as *const Self as *const u8).add(8) as *const u64) }) & !0xFFu64;\n" <>
+  "            let b1 = u64::from_be(unsafe { std::ptr::read_unaligned((other as *const Self as *const u8).add(8) as *const u64) }) & !0xFFu64;\n" <>
   "            if a1 != b1 { return if a1 < b1 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
   "            return (self.tag.get() & 0x0F).cmp(&(other.tag.get() & 0x0F));\n" <>
   "        }\n" <>
@@ -295,8 +292,7 @@ pursStringTraitsSource =
   "            if slen < 8 || klen < 8 {\n" <>
   "                return slen.cmp(&klen);\n" <>
   "            }\n" <>
-  "            let st = self.tail;\n" <>
-  "            let a1 = u64::from_be_bytes([st[0], st[1], st[2], st[3], st[4], st[5], st[6], 0]);\n" <>
+  "            let a1 = u64::from_be(unsafe { std::ptr::read_unaligned((self as *const Self as *const u8).add(8) as *const u64) }) & !0xFFu64;\n" <>
   "            let b1 = if klen >= 15 {\n" <>
   "                u64::from_be_bytes(unsafe { [*kb.get_unchecked(8), *kb.get_unchecked(9), *kb.get_unchecked(10), *kb.get_unchecked(11), *kb.get_unchecked(12), *kb.get_unchecked(13), *kb.get_unchecked(14), 0] })\n" <>
   "            } else {\n" <>

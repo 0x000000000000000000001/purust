@@ -625,6 +625,8 @@ stdlibNowHelpers modName ffiContentRaw =
       "#[inline] pub fn Data_Array_ST_push_ref_now(v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_now(v, a.clone()) }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_ints_asc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| l.unwrap_int().cmp(&r.unwrap_int()), a) }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_ints_desc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| r.unwrap_int().cmp(&l.unwrap_int()), a) }\n") <>
+    (if String.contains (Pattern "Data_Array_ST_length_ref_now") ffiContentRaw then "" else
+      "\n#[inline] pub fn Data_Array_ST_length_ref_now(a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_length_now(a.clone()) }\n") <>
     (if String.contains (Pattern "Data_Array_ST_push_int_ref_now") ffiContentRaw then "" else
       "\n#[inline] pub fn Data_Array_ST_push_int_ref_now(n: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_ref_now(crate::mk_int(n), a) }\n") <>
     (if String.contains (Pattern "Data_Array_ST_sort_by_inline") ffiContentRaw then ""

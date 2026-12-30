@@ -239,24 +239,16 @@ pursStringRuntimeSource =
   "        }\n" <>
   "        self.slice_bytes_fallback(start, end)\n" <>
   "    }\n" <>
-  "    #[inline(always)] fn start_raw(&self) -> u32 { u32::from_le_bytes([self.tail[0], self.tail[1], self.tail[2], self.tail[3]]) }\n" <>
-  "    #[inline(always)] fn len_word(&self) -> u32 { u32::from_le_bytes([self.tail[4], self.tail[5], self.tail[6], self.tag.get()]) }\n" <>
+  "    #[inline(always)] fn start_raw(&self) -> u32 { u32::from_le(unsafe { std::ptr::read_unaligned((self as *const Self as *const u8).add(8) as *const u32) }) }\n" <>
+  "    #[inline(always)] fn len_word(&self) -> u32 { u32::from_le(unsafe { std::ptr::read_unaligned((self as *const Self as *const u8).add(12) as *const u32) }) }\n" <>
   "    #[inline(always)] unsafe fn buf_ref(&self) -> &PursStrBuf { perceus_ptr::PerceusPtr::<PursStrBuf>::ref_from_raw(self.raw_perceus_ptr()) }\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_inline_bytes(bytes: &[u8], ascii: bool) -> Self {\n" <>
-  "        let mut h = [0u8; 8];\n" <>
-  "        let mut t = [0u8; 7];\n" <>
+  "        let mut raw = [0u8; 16];\n" <>
   "        let n = bytes.len();\n" <>
-  "        if n <= 8 {\n" <>
-  "            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), h.as_mut_ptr(), n); }\n" <>
-  "        } else {\n" <>
-  "            unsafe {\n" <>
-  "                std::ptr::copy_nonoverlapping(bytes.as_ptr(), h.as_mut_ptr(), 8);\n" <>
-  "                std::ptr::copy_nonoverlapping(bytes.as_ptr().add(8), t.as_mut_ptr(), n - 8);\n" <>
-  "            }\n" <>
-  "        }\n" <>
-  "        let tag = (n as u8) | if ascii { 0x40 } else { 0x20 };\n" <>
-  "        Self { head: PursStringHead { inline: h }, tail: t, tag: unsafe { std::num::NonZeroU8::new_unchecked(tag) }, _marker: std::marker::PhantomData }\n" <>
+  "        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), raw.as_mut_ptr(), n); }\n" <>
+  "        raw[15] = (n as u8) | if ascii { 0x40 } else { 0x20 };\n" <>
+  "        unsafe { std::ptr::read_unaligned(raw.as_ptr() as *const Self) }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_heap_parts(ptr: *mut u8, start: u32, len: u32) -> Self {\n" <>
