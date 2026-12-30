@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-30
+
+### Fixed
+
+- **ST/StringBuilder `LetBorrow` gating and self-TCO ADT borrow safety (`Purust.CodeGen.Expr.LetBorrow`)**:
+  - Gated zero-clone array-element ADT borrows on active ST/StringBuilder worker targets so mixed fast (`__st`) and fallback (`__eff_rb`) call paths never pass `&T` to an owned `Rc<T>`/`Arc<T>` callee (fixing `E0308` regressions in `ST.for` writers).
+  - Allowed borrowed ADT bindings to feed self-TCO `borrowedAdtVars` parameters without triggering `E0597` borrow-lifetime errors.
+- **ST loop slice rebinding, byte-worker group closure, and `Data_Array_ST_length_ref_now` guard**:
+  - Rebound `intSTArrVars.vecVar` to the 0-based hoisted `&mut [i32]` slice in `EmitLoops` and `EmitCountedLoop` so fallback peeks do not conflict with active mutable slice borrows (`E0502`).
+  - Added a greatest-fixpoint closure (`Purust.CodeGen.Array.STByteSafe.resolveGroupByteWorkers`) and strict `STArrInt` callee matching in `STWorkerAnalysis` so callers only emit `__stb` calls when sibling callees also emit byte workers.
+  - Guarded the `Data_Array_ST_length_ref_now` fallback shim in `EmitModule` on `Data_Array_ST_length_now` availability.
+- **Native `Data.Float32.Float32` type rendering parity (`src/Purust/CodeGen/TypeRepr.rs`)**:
+  - Mapped `Data_Float32::Float32` to `f32` in the native Rust FFI renderer `purust_codegen_render_adt` (matching `Purust.CodeGen.TypeRepr.Render`), taking precedence over `$opaque$Float32` from `foreign import data Float32 :: Type`, with differential native parity coverage (`tests/codegen/float32-type-render-native.mjs`).
+
+### Performance
+
+- **Optimized `PursString` word-load and clone paths**:
+  - Improved `PursString` header word loads and inline/shared clone paths while maintaining Miri strict-provenance cleanliness, recovering ~3.8% runtime on string-heavy workloads.
+
+### CI & Quality
+
+- Deployed 100% README-driven `polypurs` CI coverage across 5 matrix shards (`core-extra+extended`, `scaling`, `rewrites-0/3`, `rewrites-1/3`, `rewrites-2/3`) and integrated the universal C11 probe calibrator with conditional paired interleaved ABBA escalation in `tools/ci-benchmark-guard.mjs`.
+
 ## [1.6.0] - 2026-12-30
 
 ### Added
