@@ -19,6 +19,7 @@ import Purust.Analysis.ReturnCells (reuseNestedConstructor)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, matchBoundedLocalExpr, ownedFieldsPattern, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset)
+import Purust.CodeGen.EnumFields (ownedFieldsHasUnboxed)
 import Purust.CodeGen.Ir.Core (hasTailSelfCall, matchLinearLetUpdate)
 import Purust.CodeGen.List.Analysis (matchTwoListQueueLetUpdate)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
@@ -169,7 +170,7 @@ tryEmitDeadCellTransfer { emitExpr, renames, valueEnums, currentMod, allZeroArit
       isBuilder qualified = Array.any (\helper -> helper.name == qualified) (Array.fromFoldable (Map.values reuseContext.constructors))
       representation = codegenExprTypeWithValueEnums valueEnums currentMod false
       candidates =
-        let rawCands = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ]) (projectionChain val)
+        let rawCands = Array.filter (not <<< ownedFieldsHasUnboxed reuseContext renames valueEnums aritiesMap globalClassFields currentMod) (ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ]) (projectionChain val))
         in case reuseContext.activeArena of
           Just ar -> Array.filter (\f -> f.nativeType /= "crate::" <> ar.adt.rustEnumName) rawCands
           Nothing -> rawCands

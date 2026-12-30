@@ -22,6 +22,7 @@ import Purust.CodeGen.Ir.Analysis (copyScalarType, unboxedVarRefValExpr)
 import Purust.CodeGen.ReuseContextOps (isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
 import Purust.DataLayout (ValueEnums)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 exprOnlyBorrowsScalarFields :: ValueEnums -> String -> Map.Map String ExprType -> String -> NeutralExpr -> Boolean
 exprOnlyBorrowsScalarFields valueEnums modNameStr aritiesMap target = go
@@ -52,7 +53,7 @@ directCtorFieldBorrow
   -> Int
   -> NeutralExpr
   -> Maybe String
-directCtorFieldBorrow { valueEnums, modNameStr, reuseContext, aritiesMap, bound, alive, argsArray, argsFree } expectedRepr i (Qualified mbMod _) (ProperName bTy) (Ident bCn) fIdx base = do
+directCtorFieldBorrow { renames, valueEnums, modNameStr, reuseContext, aritiesMap, globalClassFields, bound, alive, argsArray, argsFree } expectedRepr i (Qualified mbMod _) (ProperName bTy) (Ident bCn) fIdx base = do
   bNm <- localVarName base
   let bMod = case mbMod of
         Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
@@ -79,6 +80,7 @@ directCtorFieldBorrow { valueEnums, modNameStr, reuseContext, aritiesMap, bound,
   guard (not (Map.member bNm reuseContext.downcastAdtVars))
   cTy <- Map.lookup (bMod <> "_" <> bCtor) aritiesMap
   declFieldTy <- Array.index (extractAllArgTypes cTy) fIdx
+  guard (lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx == EnumFieldDefault)
   guard (codegenExprTypeWithValueEnums valueEnums modNameStr false declFieldTy == expectedRepr)
   let laterArgsSafe =
         Set.member bNm alive

@@ -17,7 +17,7 @@ import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, matchesTargetRecordStruct, refFieldStoreFromValue)
 import Purust.DataLayout (ValueEnums)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Int as Int
 import Data.Array as Array
@@ -43,6 +43,7 @@ import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift, tryCurriedEffectWorker)
 import Purust.Opt.LoopVecOpt (extractArrayElemTy, isSnocStrRetBody)
 import Purust.CodeGen.Expr.ChurchDispatchEmit (matchParametricChurchDispatch)
 import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), enumFieldMaybeInnerUnboxedTy, lookupEnumFieldKindCtx)
 
 convertUnboxedRet :: TypedRecordLayouts -> Map String String -> ValueEnums -> Map String (Array (Tuple String ExprType)) -> String -> UnboxedRetKind -> UnboxedRetKind -> String -> String
 convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod srcUk dstUk code =
@@ -507,6 +508,9 @@ detectCompoundUnboxedLetKind renames valueEnums currentMod reuseContext aritiesM
               Nothing -> Nothing
           _ -> Nothing
   in case stripCodegenWrappers expr of
+    NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNm) (Ident ctorNm) _ fIdx))
+      | isNothing reuseContext.activeArena && isNothing (localVarName base >>= \nm -> if Map.member nm reuseContext.stackListParams || Map.member nm reuseContext.unboxedVars || Map.member nm reuseContext.borrowedTupleVars then Just nm else Nothing)
+      , EnumFieldMaybe inner <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields (maybe currentMod (\(ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn) mbMod) tyNm ctorNm fIdx -> Just (UnboxedMaybe (enumFieldMaybeInnerUnboxedTy inner))
     NeutralExpr (Branch _ _) -> inferCompound 8 bound reuseContext.unboxedVars expr
     NeutralExpr (Let _ _ _ _) -> inferCompound 8 bound reuseContext.unboxedVars expr
     NeutralExpr (App _ _) -> inferCompound 8 bound reuseContext.unboxedVars expr

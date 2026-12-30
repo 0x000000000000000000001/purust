@@ -45,6 +45,7 @@ import Purust.CodeGen.Effect.RefBorrowEmit (borrowDirectEffArg, emitBorrowLastDi
 import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedAdtArgWith, emitBorrowedRefValArg, emitDirectRecArg)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 import Purust.CodeGen.Expr.AppSpecial (emitInlineLoopApp, emitLazyAppOpt)
+import Purust.CodeGen.EnumFields (ownedFieldsHasUnboxed)
 import Purust.Opt.STStringBuilder (tryEmitSTStringBuilderPushExpr, tryEmitSTStringBuilderWorkerCall)
 
 emitAppArm :: ExprCtx -> NeutralExpr -> NonEmptyArray.NonEmptyArray NeutralExpr -> String
@@ -53,7 +54,7 @@ emitAppArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
         candidates =
           if reuseContext.devMode then []
           else
-            let rawCands = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ]) (Array.concatMap projectionChain (NonEmptyArray.toArray args))
+            let rawCands = Array.filter (not <<< ownedFieldsHasUnboxed reuseContext renames valueEnums aritiesMap globalClassFields currentMod) (ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ]) (Array.concatMap projectionChain (NonEmptyArray.toArray args)))
             in case reuseContext.activeArena of
               Just ar -> Array.filter (\f -> f.nativeType /= "crate::" <> ar.adt.rustEnumName) rawCands
               Nothing -> rawCands

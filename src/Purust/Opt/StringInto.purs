@@ -32,6 +32,7 @@ import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, FusedOptCall(..), R
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.StringLiteralEmit (emitPushLitIntoOutExpr, tryEmitBorrowedArrayStrPush)
 import Purust.Utf16 (rustStrLiteral)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 isSimpleCrossStringIntoRepr :: String -> Boolean
 isSimpleCrossStringIntoRepr r =
@@ -378,7 +379,7 @@ emitIntoExprWithOut emitExpr renames valueEnums currentMod allZeroArity aritiesM
                 Nothing -> Any
               fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
               mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __f" else "_") (Array.range 0 fIdx)) <> ", .."
-          in if bMod == "Data_Map_Internal" && tyNm == "Map" then Nothing
+          in if (bMod == "Data_Map_Internal" && tyNm == "Map") || lookupEnumFieldKindCtx curReuse renames valueEnums aritiesMap globalClassFields bMod tyNm ctorNm fIdx /= EnumFieldDefault then Nothing
              else if fRepr == "purust_core::PursString" || fRepr == "String" then
                Just (outExpr <> ".push_str({ match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => (&**__f), _ => unreachable!() } });")
              else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then

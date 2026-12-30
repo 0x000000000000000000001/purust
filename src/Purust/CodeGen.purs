@@ -97,6 +97,7 @@ import Purust.CodeGen.Bindings (PrivateCompanion, codegenBindingGroup, codegenBi
 import Purust.Opt.StringIntoOpt (computeOptStringIntoFns, computeSyncedLocalStringIntoFns)
 import Purust.Opt.STStringBuilder (computeModuleSTStringBuilderWorkersWithExports)
 import Purust.CodeGen.Expr (codegenExpr_)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), classifyEnumField, declHasUnboxedFields, enumFieldRustType, enumFieldStoreFromAbi, enumFieldTakeDummy)
 import Purust.CodeGen.TypeRepr (codegenPrelude, codegenPreludeWithRenames, codegenPreludeWithRenamesAndLayouts, fieldRenames, recordFieldIdent, recordStructName, sanitizeIdent, getArity, extractAllArgTypes, extractFinalRetType, codegenExprType, codegenExprTypeWithValueEnums, uncurriedFnSignature) as TypeReprReExport
 import Purust.CodeGen.Loop.Analysis (computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns) as LoopAnalysisReExport
 
@@ -147,21 +148,25 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
     backendMod = schemas.module { bindings = tailSteppedBindings, dataDecls = moduleDataDecls }
     schemasAritiesMap = if Map.isEmpty defunc.arities then schemas.arities else Map.union defunc.arities schemas.arities
     renames = options.fieldRenames
-    
-    scalarDummyFor fieldTy = case codegenExprTypeWithValueEnums valueEnums modNameStr false fieldTy of
-      "i64" -> Just "0_i64"
-      "f64" -> Just "0.0_f64"
-      "bool" -> Just "false"
-      "char" -> Just "'\\0'"
-      "()" -> Just "()"
-      "crate::UnknownType" -> Just "purust_core::Value::Unit"
-      "purust_core::Value" -> Just "purust_core::Value::Unit"
-      _ -> Nothing
+    enumFieldKindFor declName ctorName idx fTy = classifyEnumField devMode typedRecordLayouts renames options.knownRecordShapes valueEnums schemasAritiesMap globalClassFields modNameStr declName ctorName idx fTy
+    declHasUnboxed decl = declHasUnboxedFields devMode typedRecordLayouts renames options.knownRecordShapes valueEnums schemasAritiesMap globalClassFields modNameStr decl
+
+    scalarDummyFor declName ctorName idx fieldTy = case enumFieldKindFor declName ctorName idx fieldTy of
+      EnumFieldDefault -> case codegenExprTypeWithValueEnums valueEnums modNameStr false fieldTy of
+        "i64" -> Just "0_i64"
+        "f64" -> Just "0.0_f64"
+        "bool" -> Just "false"
+        "char" -> Just "'\\0'"
+        "()" -> Just "()"
+        "crate::UnknownType" -> Just "purust_core::Value::Unit"
+        "purust_core::Value" -> Just "purust_core::Value::Unit"
+        _ -> Nothing
+      k -> enumFieldTakeDummy k
     takeDummyForDecl decl = case Array.find (Array.null <<< _.fields) decl.constructors of
       Just ctor -> Just ("Self::" <> sanitizeIdent ctor.name)
       Nothing -> Array.findMap (\ctor ->
         map (\args -> "Self::" <> sanitizeIdent ctor.name <> "(" <> String.joinWith ", " args <> ")")
-          (traverse scalarDummyFor ctor.fields)
+          (traverse identity (Array.mapWithIndex (scalarDummyFor decl.name ctor.name) ctor.fields))
       ) decl.constructors
     localTakeDummies = Map.fromFoldable $ Array.mapMaybe (\decl ->
       if isValueEnum valueEnums modNameStr decl.name then Nothing
@@ -181,7 +186,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
         enumName = sanitizeIdent decl.name
         baseCtors = map (\ctor ->
           let ctorNameClean = sanitizeIdent ctor.name
-              fields = map (\fieldTy -> codegenExprTypeWithValueEnums valueEnums modNameStr false fieldTy) ctor.fields
+              fields = Array.mapWithIndex (\idx fieldTy -> enumFieldRustType valueEnums modNameStr (enumFieldKindFor decl.name ctor.name idx fieldTy) fieldTy) ctor.fields
           in "    " <> ctorNameClean <> if Array.length fields > 0 then "(" <> String.joinWith ", " fields <> ")" else ""
         ) decl.constructors
         ctors =
@@ -330,7 +335,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
       let resultType = ADT decl.name [unwrap backendMod.name, decl.name] []
           native = "crate::" <> sanitizeIdent decl.name
           repr = representation resultType
-      in if repr == "std::rc::Rc<" <> native <> ">" || (repr == native && copyTagType resultType)
+      in if not (declHasUnboxed decl) && (repr == "std::rc::Rc<" <> native <> ">" || (repr == native && copyTagType resultType))
         then map (\ctor -> Tuple ctor.name { resultType, fields: ctor.fields }) decl.constructors
         else []) moduleDataDecls)
     constructorInfo (Qualified mbMod (Ident name)) =
@@ -354,7 +359,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
             ]
           else []
         localEntries = Array.mapMaybe (\decl ->
-          if isValueEnum valueEnums modNameStr decl.name || Array.length decl.constructors /= 2 then Nothing
+          if isValueEnum valueEnums modNameStr decl.name || Array.length decl.constructors /= 2 || declHasUnboxed decl then Nothing
           else
             let
               adtRepr = "std::rc::Rc<crate::" <> sanitizeIdent decl.name <> ">"
@@ -567,7 +572,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
       let enumName = sanitizeIdent decl.name
           adtTy = ADT decl.name [ unwrap backendMod.name, decl.name ] []
           rcRepr = "std::rc::Rc<crate::" <> enumName <> ">"
-          ok = not (isValueEnum valueEnums modNameStr decl.name) && not (hasStandardMap && decl.name == "Map") && representation adtTy == rcRepr && Array.length decl.constructors >= 1 && Array.length decl.constructors <= 4 && Array.all (\c -> Array.length c.fields <= 4 && not (Array.any (\fTy -> representation fTy == rcRepr) c.fields)) decl.constructors
+          ok = not (isValueEnum valueEnums modNameStr decl.name) && not (hasStandardMap && decl.name == "Map") && not (declHasUnboxed decl) && representation adtTy == rcRepr && Array.length decl.constructors >= 1 && Array.length decl.constructors <= 4 && Array.all (\c -> Array.length c.fields <= 4 && not (Array.any (\fTy -> representation fTy == rcRepr) c.fields)) decl.constructors
       in if ok then Just (Tuple rcRepr (UnboxedAdt { modName: modNameStr, tyName: enumName, origTy: adtTy, ctors: Map.fromFoldable (map (\c -> Tuple (sanitizeIdent c.name) c.fields) decl.constructors) })) else Nothing
     ) moduleDataDecls
     localUnboxedRetFns = if devMode then Map.empty else Map.union exportedUnboxedRetFns (computeUnboxedRetFns renames valueEnums modNameStr globalAritiesMap globalClassFields adtBorrowFns privateWorkerSet fnIterSet localUnboxedAdts externalUnboxedRetFns namedGroups)
@@ -583,7 +588,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
     linearListInfo = if devMode then { headPeelListFns: Map.empty, rangeListFns: Map.empty } else computeLinearListFns valueEnums modNameStr globalAritiesMap namedGroups
     roStrMapFns = if devMode then Map.empty else computeRoStrMapFns valueEnums modNameStr localOrdKinds globalAritiesMap namedGroups
     roStrMapForeachStrFns = if devMode then Set.empty else computeRoStrMapForeachStrFns modNameStr roStrMapFns globalAritiesMap namedGroups
-    spineProducers = if devMode then Map.empty else analyzeSpineProducers valueEnums modNameStr globalAritiesMap globalClassFields namedGroups
+    spineProducers = if devMode then Map.empty else Map.filter (\sp -> classifyEnumField devMode typedRecordLayouts renames options.knownRecordShapes valueEnums globalAritiesMap globalClassFields sp.adtMod sp.adtType sp.ctorName sp.elemFieldIdx sp.elemTy == EnumFieldDefault) (analyzeSpineProducers valueEnums modNameStr globalAritiesMap globalClassFields namedGroups)
     spineConsumers = if devMode then Map.empty else analyzeSpineConsumers valueEnums modNameStr localStackAdts globalAritiesMap globalClassFields namedGroups
     unboxedRecStateFns = if devMode then Map.empty else analyzeUnboxedRecStateFns typedRecordLayouts renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ effBlockedNames, Map.keys directEffFns0, Map.keys roStrMapFns ]) namedGroups
     tcoRecValFns = if devMode then Map.empty else computeTcoRecValFns typedRecordLayouts renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ effBlockedNames, Map.keys directEffFns0, Map.keys roStrMapFns, Map.keys unboxedRecStateFns, Map.keys localUncurriedFns, Map.keys globalUncurriedFns ]) (hasStandardMap || hasStandardListTypes || hasStandardListMod) namedGroups
@@ -592,7 +597,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
       _ -> Nothing) g.bindings) namedGroups
     endoListBuilders = if devMode then Map.empty else computeEndoListBuilders modNameStr globalAritiesMap namedGroups
     modLocalPureFns = if autoPar then Map.union (computeModulePureFnsWithExternal valueEnums modNameStr globalAritiesMap crossRouting.externalPureFns namedGroups) crossRouting.externalPureFns else Map.empty
-    candArenaAdts = if devMode then Map.empty else collectArenaAdts valueEnums modNameStr hasStandardMap moduleDataDecls
+    candArenaAdts = if devMode then Map.empty else collectArenaAdts valueEnums modNameStr hasStandardMap (Array.filter (not <<< declHasUnboxed) moduleDataDecls)
     arenaBlockedNames = Set.unions [ privateWorkerSet, fnIterSet, exportedPborrowFns, Map.keys directEffFns0, Map.keys roStrMapFns, Map.keys hoSpecFns, Map.keys unboxedRecStateFns, Map.keys tcoRecValFns, Map.keys spineProducers, Map.keys spineConsumers, Map.keys endoListBuilders ]
     arenaInfo0 = if devMode then { arenaAdts: Map.empty, arenaFns: Map.empty, arenaEqWorkers: Set.empty } else collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns localUnboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
     privateArcAdts = computePrivateArcAdts { autoPar, devMode, threaded: options.threaded, hasForeign: not (Map.isEmpty schemas.module.foreign), valueEnums, modNameStr, modDotted: unwrap backendMod.name, exportedIdents: options.moduleExports, dataDecls: moduleDataDecls, localUnboxedAdts, aritiesMap: globalAritiesMap, globalClassFields, localPureFns: modLocalPureFns, arenaAdts: arenaInfo0.arenaAdts, arenaFns: arenaInfo0.arenaFns, namedGroups }
@@ -702,7 +707,7 @@ codegenModuleCore pruneCompanions crossRouting devMode autoPar autoGpu emitCross
     rebuilderItems = map (\helper ->
       let ret = representation helper.resultType
           params = Array.mapWithIndex (\i ty -> "a" <> show i <> ": " <> representation ty) helper.fields
-          values = String.joinWith ", " (Array.mapWithIndex (\i _ -> "a" <> show i) helper.fields)
+          values = String.joinWith ", " (Array.mapWithIndex (\i ty -> enumFieldStoreFromAbi renames valueEnums globalClassFields modNameStr (enumFieldKindFor helper.typeName helper.ctorName i ty) ("a" <> show i)) helper.fields)
           payload = "crate::" <> sanitizeIdent helper.typeName <> "::" <> sanitizeIdent helper.ctorName <> (if Array.null helper.fields then "" else "(" <> values <> ")")
           fullNm = modNameStr <> "_" <> helper.name
           code = "fn " <> fullNm <> "(" <> String.joinWith ", " (Array.snoc params ("mut __purust_cell: " <> ret)) <> ") -> " <> ret <> " {\n" <>

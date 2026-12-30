@@ -14,7 +14,7 @@ pursStringTraitsSource =
   "            let ptr = self.raw_perceus_ptr();\n" <>
   "            unsafe { perceus_ptr::inc_raw_u32(ptr); }\n" <>
   "        }\n" <>
-  "        Self { repr: self.repr, _marker: std::marker::PhantomData }\n" <>
+  "        Self { head: self.head, tail: self.tail, tag: self.tag, _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
   "}\n" <>
   "impl std::ops::Drop for PursString {\n" <>
@@ -156,12 +156,12 @@ pursStringTraitsSource =
   "    #[inline(always)]\n" <>
   "    fn eq(&self, other: &Self) -> bool {\n" <>
   "        if ((self.tag_byte() | other.tag_byte()) & 0x80) == 0 {\n" <>
-  "            let sr = unsafe { self.repr.inline };\n" <>
-  "            let or = unsafe { other.repr.inline };\n" <>
-  "            let a0 = u64::from_ne_bytes([sr[0], sr[1], sr[2], sr[3], sr[4], sr[5], sr[6], sr[7]]);\n" <>
-  "            let b0 = u64::from_ne_bytes([or[0], or[1], or[2], or[3], or[4], or[5], or[6], or[7]]);\n" <>
-  "            let a1 = u64::from_ne_bytes([sr[8], sr[9], sr[10], sr[11], sr[12], sr[13], sr[14], sr[15] & 0x3F]);\n" <>
-  "            let b1 = u64::from_ne_bytes([or[8], or[9], or[10], or[11], or[12], or[13], or[14], or[15] & 0x3F]);\n" <>
+  "            let a0 = u64::from_ne_bytes(unsafe { self.head.inline });\n" <>
+  "            let b0 = u64::from_ne_bytes(unsafe { other.head.inline });\n" <>
+  "            let st = self.tail;\n" <>
+  "            let ot = other.tail;\n" <>
+  "            let a1 = u64::from_ne_bytes([st[0], st[1], st[2], st[3], st[4], st[5], st[6], self.tag.get() & 0x0F]);\n" <>
+  "            let b1 = u64::from_ne_bytes([ot[0], ot[1], ot[2], ot[3], ot[4], ot[5], ot[6], other.tag.get() & 0x0F]);\n" <>
   "            return a0 == b0 && a1 == b1;\n" <>
   "        }\n" <>
   "        let a = self.as_str().as_bytes();\n" <>
@@ -204,15 +204,15 @@ pursStringTraitsSource =
   "    #[inline(always)]\n" <>
   "    fn cmp(&self, other: &Self) -> std::cmp::Ordering {\n" <>
   "        if ((self.tag_byte() | other.tag_byte()) & 0x80) == 0 {\n" <>
-  "            let sr = unsafe { self.repr.inline };\n" <>
-  "            let or = unsafe { other.repr.inline };\n" <>
-  "            let a0 = u64::from_be_bytes([sr[0], sr[1], sr[2], sr[3], sr[4], sr[5], sr[6], sr[7]]);\n" <>
-  "            let b0 = u64::from_be_bytes([or[0], or[1], or[2], or[3], or[4], or[5], or[6], or[7]]);\n" <>
+  "            let a0 = u64::from_be_bytes(unsafe { self.head.inline });\n" <>
+  "            let b0 = u64::from_be_bytes(unsafe { other.head.inline });\n" <>
   "            if a0 != b0 { return if a0 < b0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
-  "            let a1 = u64::from_be_bytes([sr[8], sr[9], sr[10], sr[11], sr[12], sr[13], sr[14], 0]);\n" <>
-  "            let b1 = u64::from_be_bytes([or[8], or[9], or[10], or[11], or[12], or[13], or[14], 0]);\n" <>
+  "            let st = self.tail;\n" <>
+  "            let ot = other.tail;\n" <>
+  "            let a1 = u64::from_be_bytes([st[0], st[1], st[2], st[3], st[4], st[5], st[6], 0]);\n" <>
+  "            let b1 = u64::from_be_bytes([ot[0], ot[1], ot[2], ot[3], ot[4], ot[5], ot[6], 0]);\n" <>
   "            if a1 != b1 { return if a1 < b1 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
-  "            return (sr[15] & 0x3F).cmp(&(or[15] & 0x3F));\n" <>
+  "            return (self.tag.get() & 0x0F).cmp(&(other.tag.get() & 0x0F));\n" <>
   "        }\n" <>
   "        cmp_str_fast(self.as_str(), other.as_str())\n" <>
   "    }\n" <>
@@ -223,11 +223,12 @@ pursStringTraitsSource =
   "        if index < 0 { return None; }\n" <>
   "        let idx = index as usize;\n" <>
   "        if self.is_inline() {\n" <>
-  "            let raw = unsafe { &self.repr.inline };\n" <>
-  "            let len = (raw[15] & 0x0F) as usize;\n" <>
+  "            let tag = self.tag_byte();\n" <>
+  "            let len = (tag & 0x0F) as usize;\n" <>
   "            if idx >= len { return None; }\n" <>
-  "            if (raw[15] & 0x40) != 0 { return Some(unsafe { *raw.get_unchecked(idx) } as char); }\n" <>
-  "            return unsafe { std::str::from_utf8_unchecked(raw.get_unchecked(..len)) }.chars().nth(idx);\n" <>
+  "            let raw = self.inline_bytes(len);\n" <>
+  "            if (tag & 0x40) != 0 { return Some(unsafe { *raw.get_unchecked(idx) } as char); }\n" <>
+  "            return unsafe { std::str::from_utf8_unchecked(raw) }.chars().nth(idx);\n" <>
   "        }\n" <>
   "        if self.is_shared_slice() {\n" <>
   "            let len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
@@ -243,7 +244,7 @@ pursStringTraitsSource =
   "            let len = (self.len_word() & 0x1FFF_FFFF) as usize;\n" <>
   "            if idx >= len { return None; }\n" <>
   "            let ptr = self.static_ptr();\n" <>
-  "            if self.meta()[0] != 0 { return Some(unsafe { *ptr.add(idx) } as char); }\n" <>
+  "            if self.tail[0] != 0 { return Some(unsafe { *ptr.add(idx) } as char); }\n" <>
   "            let s = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) };\n" <>
   "            return s.chars().nth(idx);\n" <>
   "        }\n" <>
@@ -290,12 +291,12 @@ pursStringTraitsSource =
   "        let kb = k.as_bytes();\n" <>
   "        let klen = kb.len();\n" <>
   "        if self.is_inline() {\n" <>
-  "            let sr = unsafe { self.repr.inline };\n" <>
-  "            let slen = (sr[15] & 0x3F) as usize;\n" <>
+  "            let slen = (self.tag.get() & 0x0F) as usize;\n" <>
   "            if slen < 8 || klen < 8 {\n" <>
   "                return slen.cmp(&klen);\n" <>
   "            }\n" <>
-  "            let a1 = u64::from_be_bytes([sr[8], sr[9], sr[10], sr[11], sr[12], sr[13], sr[14], 0]);\n" <>
+  "            let st = self.tail;\n" <>
+  "            let a1 = u64::from_be_bytes([st[0], st[1], st[2], st[3], st[4], st[5], st[6], 0]);\n" <>
   "            let b1 = if klen >= 15 {\n" <>
   "                u64::from_be_bytes(unsafe { [*kb.get_unchecked(8), *kb.get_unchecked(9), *kb.get_unchecked(10), *kb.get_unchecked(11), *kb.get_unchecked(12), *kb.get_unchecked(13), *kb.get_unchecked(14), 0] })\n" <>
   "            } else {\n" <>
@@ -375,10 +376,9 @@ pursStringTraitsSource =
   "pub fn purust_ascii_to_lower_purs(s: &str) -> PursString {\n" <>
   "    let bytes = s.as_bytes();\n" <>
   "    if bytes.len() <= PURS_STR_INLINE_CAP {\n" <>
-  "        let mut raw = [0u8; 16];\n" <>
-  "        for (i, &b) in bytes.iter().enumerate() { raw[i] = b.to_ascii_lowercase(); }\n" <>
-  "        raw[15] = (bytes.len() as u8) | 0x40;\n" <>
-  "        return PursString { repr: PursStringRepr { inline: raw }, _marker: std::marker::PhantomData };\n" <>
+  "        let mut buf = [0u8; 15];\n" <>
+  "        for (i, &b) in bytes.iter().enumerate() { buf[i] = b.to_ascii_lowercase(); }\n" <>
+  "        return PursString::from_inline_bytes(&buf[..bytes.len()], true);\n" <>
   "    }\n" <>
   "    PursString::from_ascii_owned(purust_ascii_to_lower(s))\n" <>
   "}\n" <>
@@ -386,10 +386,9 @@ pursStringTraitsSource =
   "pub fn purust_ascii_to_upper_purs(s: &str) -> PursString {\n" <>
   "    let bytes = s.as_bytes();\n" <>
   "    if bytes.len() <= PURS_STR_INLINE_CAP {\n" <>
-  "        let mut raw = [0u8; 16];\n" <>
-  "        for (i, &b) in bytes.iter().enumerate() { raw[i] = b.to_ascii_uppercase(); }\n" <>
-  "        raw[15] = (bytes.len() as u8) | 0x40;\n" <>
-  "        return PursString { repr: PursStringRepr { inline: raw }, _marker: std::marker::PhantomData };\n" <>
+  "        let mut buf = [0u8; 15];\n" <>
+  "        for (i, &b) in bytes.iter().enumerate() { buf[i] = b.to_ascii_uppercase(); }\n" <>
+  "        return PursString::from_inline_bytes(&buf[..bytes.len()], true);\n" <>
   "    }\n" <>
   "    PursString::from_ascii_owned(purust_ascii_to_upper(s))\n" <>
   "}\n\n"

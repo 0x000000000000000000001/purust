@@ -36,6 +36,7 @@ import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Effect.RefBorrowEmit (emitDiscardedScalarRefWriteExpr)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
 import Purust.Opt.STStringBuilder (emitDiscardedSTStringBuilderEffect)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitSTArrPokeExpr
   :: EmitExprFn -> Map.Map String String
@@ -412,7 +413,7 @@ tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseCon
                                            Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fIdx)
                                            Nothing -> Any
                                          fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
-                                     in if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && fRepr == ab.adtRepr then
+                                     in if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && fRepr == ab.adtRepr && lookupEnumFieldKindCtx boxCtx renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx == EnumFieldDefault then
                                           "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() } }"
                                         else "(" <> emitOwnedArg <> ").as_ref()"
                                _ -> "(" <> emitOwnedArg <> ").as_ref()"

@@ -9,6 +9,9 @@ module Purust.Analysis.RecordLayoutKinds
   , fromCopyLayouts
   , copyLayoutsOf
   , refLayoutsOf
+  , blockedEnumsOf
+  , boxableRecordStructsOf
+  , wideMaybeFieldsOf
   , maxInlineValueRecordBytes
   , maxEmbeddedRecordFieldBytes
   , maxEmbeddedRecordDepth
@@ -116,19 +119,31 @@ derive instance ordRecordRefFieldKind :: Ord RecordRefFieldKind
 newtype TypedRecordLayouts = TypedRecordLayouts
   { copy :: Map String (Map String RecordFieldKind)
   , ref :: Map String (Map String RecordRefFieldKind)
+  , blockedEnums :: Set String
+  , boxableRecordStructs :: Set String
+  , wideMaybeFields :: Set String
   }
 
 emptyTypedRecordLayouts :: TypedRecordLayouts
-emptyTypedRecordLayouts = TypedRecordLayouts { copy: Map.empty, ref: Map.empty }
+emptyTypedRecordLayouts = TypedRecordLayouts { copy: Map.empty, ref: Map.empty, blockedEnums: Set.empty, boxableRecordStructs: Set.empty, wideMaybeFields: Set.empty }
 
 fromCopyLayouts :: Map String (Map String RecordFieldKind) -> TypedRecordLayouts
-fromCopyLayouts copy = TypedRecordLayouts { copy, ref: Map.empty }
+fromCopyLayouts copy = TypedRecordLayouts { copy, ref: Map.empty, blockedEnums: Set.empty, boxableRecordStructs: Set.empty, wideMaybeFields: Set.empty }
 
 copyLayoutsOf :: TypedRecordLayouts -> Map String (Map String RecordFieldKind)
 copyLayoutsOf (TypedRecordLayouts r) = r.copy
 
 refLayoutsOf :: TypedRecordLayouts -> Map String (Map String RecordRefFieldKind)
 refLayoutsOf (TypedRecordLayouts r) = r.ref
+
+blockedEnumsOf :: TypedRecordLayouts -> Set String
+blockedEnumsOf (TypedRecordLayouts r) = r.blockedEnums
+
+boxableRecordStructsOf :: TypedRecordLayouts -> Set String
+boxableRecordStructsOf (TypedRecordLayouts r) = r.boxableRecordStructs
+
+wideMaybeFieldsOf :: TypedRecordLayouts -> Set String
+wideMaybeFieldsOf (TypedRecordLayouts r) = r.wideMaybeFields
 
 lookupRecordFieldKind :: TypedRecordLayouts -> String -> String -> Maybe RecordFieldKind
 lookupRecordFieldKind (TypedRecordLayouts r) structName field =

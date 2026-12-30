@@ -21,6 +21,7 @@ import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), lookupRecordFieldK
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
 import Purust.DataLayout (ValueEnums, isValueEnum)
@@ -126,8 +127,9 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
           , cName <- sanitizeIdent ctorName
           , Just cTy <- Map.lookup (modName <> "_" <> cName) aritiesMap
           , Just fTy <- Array.index (extractAllArgTypes cTy) fieldIdx
+          , fieldKind <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx
           , fRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false fTy
-          , fRepr == "crate::UnknownType" || fRepr == "purust_core::Value"
+          , fieldKind == EnumFieldBoxedArray || (fieldKind == EnumFieldDefault && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value"))
           , Just bTy <- Map.lookup bNm bound ->
               let baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
                   enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
@@ -145,11 +147,18 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
                       else Nothing
               in case mbBaseRef of
                 Just baseRef ->
-                  let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __aa_arr" else "_") (Array.range 0 fieldIdx)) <> ", .."
-                  in { rootVar: Just bNm
-                     , boxedSlice: false
-                     , wrap: \inner -> "{\n    match " <> baseRef <> " {\n        " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => {\n" <> inner <> "\n        }\n        _ => unreachable!(),\n    }\n}"
-                     }
+                  if fieldKind == EnumFieldBoxedArray then
+                    let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __aa_opt" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                    in { rootVar: Just bNm
+                       , boxedSlice: true
+                       , wrap: \inner -> "{\n    match " <> baseRef <> " {\n        " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => {\n            let __aa_vals: &[crate::UnknownType] = __aa_opt.as_deref().map_or(&[][..], |v| v.as_slice());\n" <> inner <> "\n        }\n        _ => unreachable!(),\n    }\n}"
+                       }
+                  else
+                    let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __aa_arr" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                    in { rootVar: Just bNm
+                       , boxedSlice: false
+                       , wrap: \inner -> "{\n    match " <> baseRef <> " {\n        " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => {\n" <> inner <> "\n        }\n        _ => unreachable!(),\n    }\n}"
+                       }
                 Nothing -> fallback unit
         NeutralExpr (Accessor recBase (GetProp k))
           | Just bNm <- localVarName recBase

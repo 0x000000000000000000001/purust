@@ -775,7 +775,7 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
     ) (Map.toUnfoldable (refLayoutsOf typedRecordLayouts) :: Array _)
   in
     Bin.sha256Utf8 $ String.joinWith "\x00"
-      [ "core-v8"
+      [ "core-v10"
       , exeFp
       , show threaded
       , String.joinWith "," tokens

@@ -30,6 +30,7 @@ import Purust.CodeGen.Loop.SliceBceAnalysis (emitBceUsizeIndex)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprBindsName, exprChildren, extractAllArgTypes, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FusedOptCall(..), InlineEffectLoop(..), LoopContext, ReuseContext, UnboxedRetKind(..))
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 matchArrayIndexRead :: String -> NeutralExpr -> Maybe { arrE :: NeutralExpr, idxE :: NeutralExpr }
 matchArrayIndexRead currentMod e = case stripCodegenWrappers e of
@@ -374,7 +375,7 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
             in case borrowedAdtBaseRef base bEnum of
               Nothing -> Nothing
               Just bRef ->
-                if bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map" then Nothing
+                if (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") || lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx /= EnumFieldDefault then Nothing
                 else if isBorrowableAdtRepr fRepr && onlyBorrowedAdtUse currentMod bodyReuse bodyExecInline fRepr name body then
                   let innerAdt = SCU.dropRight 1 (SCU.drop 12 fRepr)
                       baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }

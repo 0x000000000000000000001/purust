@@ -587,8 +587,8 @@ fn main() {
         tag: Some(crate::Value::SharedString(purust_core::PursString::from_str_slice("ok"))),
     });
     let tree = mk_doc(Doc::DPair(mk_array(vec![
-        box_pair("empty_arr", Doc::DArr(mk_array(vec![]))),
-        box_pair("pair", Doc::DArr(mk_array(vec![box_doc(Doc::DNum(-65.613616999999977)), box_doc(Doc::DNum(43.420273000000009))]))),
+        box_pair("empty_arr", Doc::DArr(mk_array(vec![]).into_boxed_array_opt())),
+        box_pair("pair", Doc::DArr(mk_array(vec![box_doc(Doc::DNum(-65.613616999999977)), box_doc(Doc::DNum(43.420273000000009))]).into_boxed_array_opt())),
         box_pair("many", Doc::DArr(mk_array(vec![
             box_doc(Doc::DNull),
             box_doc(Doc::DBool(true)),
@@ -596,9 +596,9 @@ fn main() {
             box_doc(Doc::DInt(-42)),
             box_doc(Doc::DStr(purust_core::PursString::from_str_slice("hi"))),
             box_doc(Doc::DRec(rec)),
-            box_doc(Doc::DPair(mk_array(vec![]))),
-        ]))),
-    ])));
+            box_doc(Doc::DPair(mk_array(vec![]).into_boxed_array_opt())),
+        ]).into_boxed_array_opt())),
+    ]).into_boxed_array_opt()));
     let serialized = Purs_BorrowSbSliceSuite::BorrowSbSliceSuite_serializeDoc(tree.clone());
     assert_eq!(
         serialized.as_str(),
@@ -607,7 +607,7 @@ fn main() {
     // Deep nesting triggers borrowed &Value STRef flag write
     let mut deep = Doc::DInt(7);
     for _ in 0..10 {
-        deep = Doc::DArr(mk_array(vec![box_doc(deep)]));
+        deep = Doc::DArr(mk_array(vec![box_doc(deep)]).into_boxed_array_opt());
     }
     let deep_out = Purs_BorrowSbSliceSuite::BorrowSbSliceSuite_serializeDoc(mk_doc(deep));
     assert!(deep_out.as_str().ends_with("!DEEP"), "expected !DEEP suffix, got {}", deep_out.as_str());

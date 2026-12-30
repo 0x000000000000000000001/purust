@@ -20,7 +20,7 @@ import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
 import PureScript.Backend.Optimizer.Syntax as Syn
@@ -28,6 +28,8 @@ import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
 import Purust.CodeGen.Expr.ArrayBorrow (emitCtorFieldArrayBorrow)
+import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.Expr.EffectClosureEmit (emitEffectClosure) as EffectClosureEmit
 import Purust.CodeGen.Ir.Simplify (collectPropBases, mkDeadRecPlan, setupDeadRec)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
@@ -96,6 +98,21 @@ emitAccessorIndexArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroAri
           , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
               let refE = borrowValueLocalExpr reuseContext bNm
               in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(" <> idxStr <> ") } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> getMethod <> "(" <> idxStr <> ") } })"
+        NeutralExpr (Accessor adtBase (GetCtorField (Qualified mbMod1 _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
+          | index >= 0
+          , modName <- case mbMod1 of
+              Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+              Nothing -> currentMod
+          , isNothing (localVarName adtBase >>= flip Map.lookup reuseContext.stackListParams)
+          , isNothing (localVarName adtBase >>= flip Map.lookup reuseContext.unboxedVars)
+          , isNothing (localVarName adtBase >>= flip Map.lookup reuseContext.borrowedTupleVars)
+          , lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx == EnumFieldBoxedArray ->
+              let { emitBorrowedAdt } = mkExprHelpers ctx
+                  enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                  cName = sanitizeIdent ctorName
+                  matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref __ab_opt" else "_") (Array.range 0 fieldIdx)) <> ", .."
+              in emitBorrowedAdt adtBase modName tyNameStr enumName alive (\refExpr ->
+                   "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> unboxValElem ("&__ab_opt.as_deref().expect(\"Array index out of bounds\")[" <> idxStr <> "]") <> ", _ => unreachable!() } }")
         _ -> case emitCtorFieldArrayBorrow ctx base (\arrRef -> "(" <> arrRef <> ")." <> getMethod <> "(" <> idxStr <> ")") of
           Just borrowed -> borrowed
           Nothing -> case localVarName base of

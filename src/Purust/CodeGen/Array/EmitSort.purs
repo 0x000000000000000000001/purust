@@ -28,6 +28,7 @@ import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedStrArg, isLiveStrBase)
 import Purust.CodeGen.Expr.StringIntoCall (tryEmitStringIntoCall)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitArraySort ::
   EmitExprFn ->
@@ -465,7 +466,7 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
                   Nothing -> Any
                 fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
                 mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __f" else "_") (Array.range 0 fIdx)) <> ", .."
-            in if fRepr == "crate::UnknownType" && not (bMod == "Data_Map_Internal" && tyNm == "Map") then
+            in if fRepr == "crate::UnknownType" && not (bMod == "Data_Map_Internal" && tyNm == "Map") && lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod tyNm ctorNm fIdx == EnumFieldDefault then
                  Just ("match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => __f, _ => unreachable!() }")
                else Nothing
       _ -> Nothing

@@ -43,7 +43,7 @@ import PureScript.Backend.Optimizer.Semantics
   )
 import PureScript.Backend.Optimizer.Syntax (Level(..))
 import Purust.Analysis.ASTCollector (ShapeOccurrence)
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts(..), copyLayoutsOf, refLayoutsOf)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts(..), blockedEnumsOf, boxableRecordStructsOf, copyLayoutsOf, refLayoutsOf, wideMaybeFieldsOf)
 import Purust.Cache.Bin
   ( BinBytes
   , BinReader
@@ -638,6 +638,9 @@ encodeGlobalState st = do
   writeMap w writeStr writeStr st.recordTypesByMod
   writeMap w writeStr (\w' fm -> writeMap w' writeStr writeRecordFieldKind fm) (copyLayoutsOf st.typedRecordLayouts)
   writeMap w writeStr (\w' fm -> writeMap w' writeStr writeRecordRefFieldKind fm) (refLayoutsOf st.typedRecordLayouts)
+  writeSet w writeStr (blockedEnumsOf st.typedRecordLayouts)
+  writeSet w writeStr (boxableRecordStructsOf st.typedRecordLayouts)
+  writeSet w writeStr (wideMaybeFieldsOf st.typedRecordLayouts)
   finishWriter w
 
 decodeGlobalState :: BinBytes -> Effect (Maybe GlobalCacheState)
@@ -649,7 +652,10 @@ decodeGlobalState bytes = openWireReader bytes >>= case _ of
     recordTypesByMod <- readMap wr.r readStr readStr
     copyLayouts <- readMap wr.r readStr (\r' -> readMap r' readStr readRecordFieldKind)
     refLayouts <- readMap wr.r readStr (\r' -> readMap r' readStr readRecordRefFieldKind)
-    let typedRecordLayouts = TypedRecordLayouts { copy: copyLayouts, ref: refLayouts }
+    blockedEnums <- readSet wr.r readStr
+    boxableRecordStructs <- readSet wr.r readStr
+    wideMaybeFields <- readSet wr.r readStr
+    let typedRecordLayouts = TypedRecordLayouts { copy: copyLayouts, ref: refLayouts, blockedEnums, boxableRecordStructs, wideMaybeFields }
     done <- wireReaderAtEnd wr
     pure $ if not done then Nothing else Just
       { contextKey, monoSigByMod, recordTypesByMod, typedRecordLayouts }

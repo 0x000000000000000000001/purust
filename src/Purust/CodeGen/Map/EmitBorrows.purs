@@ -22,6 +22,7 @@ import Purust.CodeGen.TypeRepr (closedRecordStruct, codegenExprTypeWithValueEnum
 import Purust.CodeGen.Types (ReuseContext)
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 type MapBorrowEnv =
   { renames :: Map.Map String String
@@ -262,7 +263,7 @@ emitBorrowedStrWith { renames, valueEnums, currentMod, reuseContext, aritiesMap,
               fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "(&**__f)"
                       else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                       else ""
-          in if fExpr /= "" && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed || isBorrowedRc) then
+          in if fExpr /= "" && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed || isBorrowedRc) && lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx == EnumFieldDefault then
                let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
                    baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
                in Tuple "" ("{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }")

@@ -27,6 +27,7 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, match
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbs)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitStringIntrinsicCall
   :: EmitExprFn -> Map.Map String String
@@ -477,7 +478,8 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                     Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
                     Nothing -> Any
                   fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
-                  lenExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "f.cu_len()"
+                  lenExpr = if lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx /= EnumFieldDefault then ""
+                            else if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "f.cu_len()"
                             else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "f.str_cu_length()"
                             else ""
                   baseRef = case localVarName base of

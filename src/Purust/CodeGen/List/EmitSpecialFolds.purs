@@ -25,6 +25,7 @@ import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEn
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars, substLocalVar)
 import Purust.Opt.ArenaRegion.Analysis (exprAllocatesInArena)
 import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 tryEmitEndoListFold
   :: EmitExprFn -> Map.Map String String
@@ -129,7 +130,7 @@ tryEmitEndoListFold emitExpr renames valueEnums currentMod allZeroArity reuseCon
                             fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false declFTy
                             bCtor = sanitizeIdent (unwrap cId)
                             matchPats = String.joinWith ", " (map (\j -> if j == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                        in if bMod == "Data_Map_Internal" && sanitizeIdent tyStr == "Map" then
+                        in if (bMod == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") || lookupEnumFieldKindCtx curReuse renames valueEnums aritiesMap globalClassFields bMod tyStr (unwrap cId) fIdx /= EnumFieldDefault then
                              let raw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound curAlive false argExpr
                                  act = inferTypeExpr currentMod aritiesMap globalClassFields curBound argExpr
                              in "(" <> boxUnbox renames valueEnums globalClassFields currentMod expTy act raw <> ").as_ref()"

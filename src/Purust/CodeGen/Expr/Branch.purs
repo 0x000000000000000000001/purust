@@ -34,6 +34,7 @@ import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isArenaRcInVar
 import Purust.Opt.UnboxedRecState (clearMovableRecStateVars)
 import Purust.DataLayout (isValueEnum)
 import Purust.Opt.MapCowHelpers (InlinedMapSizeMatch(..), hasStandardMapIn, isStandardMapAdtIn, matchInlinedMapSizeOrEmptyExpr)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitBranchArm :: ExprCtx -> NonEmptyArray.NonEmptyArray (Pair NeutralExpr) -> NeutralExpr -> String
 emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } branches def =
@@ -473,6 +474,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                                 , ADT tyNameStr _ _ <- unwrapType (extractFinalRetType ctorTy)
                                 , not (isValueEnum valueEnums modStr tyNameStr)
                                 , not (isStandardMapAdtIn aritiesMap modStr tyNameStr)
+                                , lookupEnumFieldKindCtx armReuse0b renames valueEnums aritiesMap globalClassFields modStr tyNameStr cNm 0 == EnumFieldDefault
                                 , (case armReuse0b.activeArena of
                                     Just ar -> not (modStr == currentMod && sanitizeIdent tyNameStr == ar.adt.rustEnumName)
                                     Nothing -> true)

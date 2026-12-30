@@ -29,6 +29,7 @@ import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
 import Purust.CodeGen.Map.EmitAlterOps (emitMapAlterAndBulkCall)
 import Purust.CodeGen.Map.EmitStreams (mkMapEmitHelpers)
+import Purust.CodeGen.EnumFields (ctorHasUnboxedFields)
 
 emitMapIntrinsicCall
   :: EmitExprFn -> Map.Map String String
@@ -613,6 +614,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                                       Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                                       Nothing -> currentMod
                                   , not (isValueEnum valueEnums ctorModStr tyNameStr)
+                                  , not (ctorHasUnboxedFields reuseContext renames valueEnums aritiesMap globalClassFields ctorModStr tyNameStr ctorName)
                                   , ctorFqn <- ctorModStr <> "_" <> sanitizeIdent ctorName
                                   , Just ctorTy <- Map.lookup ctorFqn aritiesMap ->
                                       let ctorArgTys = extractAllArgTypes ctorTy

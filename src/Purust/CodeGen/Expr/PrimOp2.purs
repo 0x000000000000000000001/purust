@@ -29,6 +29,7 @@ import Purust.CodeGen.Expr.ArrayBorrow (emitCtorFieldArrayBorrow)
 import Purust.CodeGen.Expr.BitPatternOpt (tryEmitBceAll8GeCmp, tryEmitBceU32LeLoad, tryEmitSplit16MulAdd)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, canBorrowLocalExpr, intSliceGetExpr, intSliceGetUncheckedExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.Opt.STArrayOpt (shiftFromPowerOfTwoMask)
 
@@ -152,6 +153,9 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 uv.strRef
           NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
             | not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal")))
+            , lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields (case mbMod of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                Nothing -> currentMod) tyNameStr ctorName fieldIdx == EnumFieldDefault
             , Just baseRefExpr <- (case localVarName base of
                 Just nm | canBorrow || Set.member nm alive || not (Set.member nm (freeVariables b)) ->
                   let modName = case mbMod of

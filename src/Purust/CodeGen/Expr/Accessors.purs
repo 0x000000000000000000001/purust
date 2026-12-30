@@ -33,6 +33,7 @@ import Purust.CodeGen.Expr.LetBorrow (matchArrayIndexRead)
 import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr, isDirectValueLocal)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), enumFieldIsCopy, enumFieldMoveMaybePayload, enumFieldMoveToAbi, enumFieldMoveToUnboxedMaybe, enumFieldReadMaybePayloadRef, enumFieldReadToAbi, enumFieldReadToUnboxedMaybe, lookupEnumFieldKindCtx)
 
 
 emitAccessorPropArm :: ExprCtx -> NeutralExpr -> String -> String
@@ -242,12 +243,20 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                         Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) innerIdx)
                                         Nothing -> Any
                                       innerFieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false innerFieldTy
+                                      innerKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields innerMod innerTyStr innerCtor innerIdx
                                       rfVar = if depth == 0 then "__rf" else "__rf_" <> show depth
-                                  in if innerFieldRepr == "crate::UnknownType" || innerFieldRepr == "purust_core::Value" then
-                                       let innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref " <> rfVar else "_") (Array.range 0 innerIdx)) <> (if innerIdx >= 0 then ", .." else "")
-                                       in Just (emitBorrowedAdt innerBase innerMod innerTyStr matchInnerEnum alive (\innerRef ->
-                                            "{ match " <> innerRef <> " { " <> matchInnerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }"))
-                                     else Nothing
+                                      innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref " <> rfVar else "_") (Array.range 0 innerIdx)) <> (if innerIdx >= 0 then ", .." else "")
+                                  in case depth == 0, innerKind, mbClosedBaseRec of
+                                    true, EnumFieldBoxedRecord sn, Just baseRec | baseRec.structName == sn && Set.member k baseRec.fieldSet ->
+                                      Just (emitBorrowedAdt innerBase innerMod innerTyStr matchInnerEnum alive (\innerRef ->
+                                        "{ match " <> innerRef <> " { " <> matchInnerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> readStructField sn rfVar <> ", _ => unreachable!() } }"))
+                                    true, EnumFieldInlineRecord sn, Just baseRec | baseRec.structName == sn && Set.member k baseRec.fieldSet ->
+                                      Just (emitBorrowedAdt innerBase innerMod innerTyStr matchInnerEnum alive (\innerRef ->
+                                        "{ match " <> innerRef <> " { " <> matchInnerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> readStructField sn rfVar <> ", _ => unreachable!() } }"))
+                                    _, EnumFieldDefault, _ | innerFieldRepr == "crate::UnknownType" || innerFieldRepr == "purust_core::Value" ->
+                                      Just (emitBorrowedAdt innerBase innerMod innerTyStr matchInnerEnum alive (\innerRef ->
+                                        "{ match " <> innerRef <> " { " <> matchInnerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }"))
+                                    _, _, _ -> Nothing
                                 else Nothing
                       NeutralExpr (Accessor innerBase (GetProp innerK))
                         | isNothing (inlineLocalRecordHelperProp currentMod reuseContext.localRecordHelpers innerBase innerK)
@@ -514,10 +523,73 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                 rawCode = if slotKind == WlString then "purust_core::PursString::from_str_slice(" <> slotVar <> ".as_str())" else slotVar
             in Just (wrapAcc (boxUnbox renames valueEnums globalClassFields currentMod resTy (worklistSlotExprType slotKind) rawCode))
           else Nothing
-    in case directWlTuple, directUnboxedRightTuple of
-      Just w, _ -> w
-      Nothing, Just uRightCode -> uRightCode
-      Nothing, Nothing -> wrapAcc $ case matchStackListHeadAccess currentMod reuseContext.stackListParams expr, matchUnboxedVarField renames valueEnums currentMod globalClassFields reuseContext.unboxedVars alive expr, directUnboxedTupleProj of
+        directEnumFieldOpt =
+          let modName = case mbMod of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                Nothing -> currentMod
+              cName = sanitizeIdent ctorName
+              isBaseVirtual b = case localVarName b of
+                Just nm -> Map.member nm reuseContext.borrowedTupleVars || Map.member nm reuseContext.unboxedVars || Map.member nm reuseContext.stackListParams
+                Nothing -> false
+              deadRcOf b oMod oTy oEnum isCopyF = case localVarName b of
+                Just bNm
+                  | not isCopyF
+                  , not (isStandardMapAdtIn aritiesMap oMod oTy)
+                  , not (Set.member bNm alive)
+                  , not (Set.member bNm reuseContext.borrowedAdtVars)
+                  , not (Set.member bNm reuseContext.borrowedRcAdtVars)
+                  , not (Map.member bNm reuseContext.unboxedVars)
+                  , not (Map.member bNm reuseContext.downcastAdtVars)
+                  , Just bTy <- Map.lookup bNm bound
+                  , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == ("std::rc::Rc<" <> oEnum <> ">") -> Just bNm
+                _ -> Nothing
+          in case modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 && not (isBaseVirtual base), stripCodegenWrappers base of
+            true, NeutralExpr (Accessor outerBase (GetCtorField (Qualified oMbMod _) _ (ProperName oTy) (Ident oCn) _ oIdx))
+              | not (isBaseVirtual outerBase)
+              , oMod <- case oMbMod of
+                  Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                  Nothing -> currentMod
+              , EnumFieldMaybe inner <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields oMod oTy oCn oIdx ->
+                  let oEnum = if oMod == currentMod then "crate::" <> sanitizeIdent oTy else "Purs_" <> oMod <> "::" <> sanitizeIdent oTy
+                      oCtor = sanitizeIdent oCn
+                      oRefArgs = String.joinWith ", " (map (\i -> if i == oIdx then "ref __ef" else "_") (Array.range 0 oIdx)) <> ", .."
+                      oMoveArgs = String.joinWith ", " (map (\i -> if i == oIdx then "__ef" else "_") (Array.range 0 oIdx)) <> ", .."
+                      refRead = enumFieldReadMaybePayloadRef renames valueEnums globalClassFields currentMod inner "__ef"
+                      moveRead = enumFieldMoveMaybePayload renames valueEnums globalClassFields currentMod inner "__ef"
+                      rawCode = case deadRcOf outerBase oMod oTy oEnum (enumFieldIsCopy valueEnums currentMod (EnumFieldMaybe inner)) of
+                        Just bNm -> "{ match std::rc::Rc::try_unwrap(" <> bNm <> ") { std::result::Result::Ok(" <> oEnum <> "::" <> oCtor <> "(" <> oMoveArgs <> ")) => " <> moveRead <> ", std::result::Result::Err(__rc) => match __rc.as_ref() { " <> oEnum <> "::" <> oCtor <> "(" <> oRefArgs <> ") => " <> refRead <> ", _ => unreachable!() }, _ => unreachable!() } }"
+                        Nothing -> emitBorrowedAdt outerBase oMod oTy oEnum alive (\refExpr ->
+                          "{ match " <> refExpr <> " { " <> oEnum <> "::" <> oCtor <> "(" <> oRefArgs <> ") => " <> refRead <> ", _ => unreachable!() } }")
+                  in Just (wrapAcc rawCode)
+            _, _ ->
+              if isBaseVirtual base then Nothing
+              else
+                let fieldKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx
+                    enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                    matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref f" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                    moveArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "__mf" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                in case reuseContext.targetUnboxedRet, fieldKind of
+                  Just (UnboxedMaybe dstTy), EnumFieldMaybe inner ->
+                    let refRead = enumFieldReadToUnboxedMaybe renames valueEnums globalClassFields currentMod inner dstTy "f"
+                        moveRead = enumFieldMoveToUnboxedMaybe renames valueEnums globalClassFields currentMod inner dstTy "__mf"
+                    in Just $ case deadRcOf base modName tyNameStr enumName (enumFieldIsCopy valueEnums currentMod fieldKind) of
+                      Just bNm -> "{ match std::rc::Rc::try_unwrap(" <> bNm <> ") { std::result::Result::Ok(" <> enumName <> "::" <> cName <> "(" <> moveArgs <> ")) => " <> moveRead <> ", std::result::Result::Err(__rc) => match __rc.as_ref() { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> refRead <> ", _ => unreachable!() }, _ => unreachable!() } }"
+                      Nothing -> emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->
+                        "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> refRead <> ", _ => unreachable!() } }")
+                  Just (UnboxedClosedRecord dstSn), EnumFieldInlineRecord sn | sn == dstSn ->
+                    Just (emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->
+                      "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => *f, _ => unreachable!() } }"))
+                  Just (UnboxedClosedRecord dstSn), EnumFieldBoxedRecord sn | sn == dstSn ->
+                    Just $ case deadRcOf base modName tyNameStr enumName false of
+                      Just bNm -> "{ match std::rc::Rc::try_unwrap(" <> bNm <> ") { std::result::Result::Ok(" <> enumName <> "::" <> cName <> "(" <> moveArgs <> ")) => perceus_ptr::PerceusPtr::unwrap_or_clone(__mf), std::result::Result::Err(__rc) => match __rc.as_ref() { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => (**f).clone(), _ => unreachable!() }, _ => unreachable!() } }"
+                      Nothing -> emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->
+                        "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => (**f).clone(), _ => unreachable!() } }")
+                  _, _ -> Nothing
+    in case directWlTuple, directUnboxedRightTuple, directEnumFieldOpt of
+      Just w, _, _ -> w
+      Nothing, Just uRightCode, _ -> uRightCode
+      Nothing, Nothing, Just efCode -> efCode
+      Nothing, Nothing, Nothing -> wrapAcc $ case matchStackListHeadAccess currentMod reuseContext.stackListParams expr, matchUnboxedVarField renames valueEnums currentMod globalClassFields reuseContext.unboxedVars alive expr, directUnboxedTupleProj of
         Just sh, _, _ ->
           if sh.isInt then "crate::mk_int(" <> sh.sl.intValVar <> ")"
           else if not sh.sl.spec.payloadIsValue then
@@ -573,6 +645,9 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                     declFieldTy = case Map.lookup ctorFqn aritiesMap of
                       Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
                       Nothing -> Any
+                    fieldKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx
+                    refExtractExpr = enumFieldReadToAbi renames valueEnums globalClassFields currentMod fieldKind "f"
+                    moveExtractExpr = enumFieldMoveToAbi renames valueEnums globalClassFields currentMod fieldKind "__mf"
                     deadRcMoveMb = case localVarName base of
                       Just bNm
                         | not (isStandardMapAdtIn aritiesMap modName tyNameStr)
@@ -582,10 +657,11 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                         , not (Map.member bNm reuseContext.unboxedVars)
                         , not (Map.member bNm reuseContext.downcastAdtVars)
                         , not (copyScalarType valueEnums currentMod declFieldTy)
+                        , not (enumFieldIsCopy valueEnums currentMod fieldKind)
                         , Just bTy <- Map.lookup bNm bound
                         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == ("std::rc::Rc<" <> enumName <> ">") ->
                             let moveArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "__mf" else "_") (Array.range 0 fieldIdx)) <> (if fieldIdx >= 0 then ", .." else "")
-                            in Just ("{ match std::rc::Rc::try_unwrap(" <> bNm <> ") { std::result::Result::Ok(" <> enumName <> "::" <> cName <> "(" <> moveArgs <> ")) => __mf, std::result::Result::Err(__rc) => match __rc.as_ref() { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => f.clone(), _ => unreachable!() }, _ => unreachable!() } }")
+                            in Just ("{ match std::rc::Rc::try_unwrap(" <> bNm <> ") { std::result::Result::Ok(" <> enumName <> "::" <> cName <> "(" <> moveArgs <> ")) => " <> moveExtractExpr <> ", std::result::Result::Err(__rc) => match __rc.as_ref() { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> refExtractExpr <> ", _ => unreachable!() }, _ => unreachable!() } }")
                       _ -> Nothing
                 in case arenaCtorFieldMb, deadRcMoveMb of
                   Just arenaCode, _ -> arenaCode
@@ -600,4 +676,4 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                       -- Borrow `&Enum` directly via `unwrap_class` when `base` is boxed `Value`
                       -- (or a nested `GetCtorField` chain) to avoid transient `Rc::clone`s.
                       emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->
-                        "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => f.clone(), _ => unreachable!() } }")
+                        "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> refExtractExpr <> ", _ => unreachable!() } }")

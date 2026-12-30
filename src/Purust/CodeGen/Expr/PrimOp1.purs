@@ -30,6 +30,7 @@ import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, canBorrowLocalExpr,
 import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitPrimOp1Arm :: ExprCtx -> BackendOperator1 -> NeutralExpr -> String
 emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } op a =
@@ -263,16 +264,18 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     , ctorFqn <- modName <> "_" <> cName
                     , Just cTy <- Map.lookup ctorFqn aritiesMap
                     , Just fTy <- Array.index (extractAllArgTypes cTy) fieldIdx
+                    , fieldKind <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx
                     , fRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false fTy
-                    , fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" ->
+                    , fieldKind == EnumFieldBoxedArray || (fieldKind == EnumFieldDefault && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value")) ->
                         let enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
                             matchEnumName = case reuseContext.activeArena of
                               Just ar | modName == currentMod && sanitizeIdent tyNameStr == ar.adt.rustEnumName && isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound base ->
                                 "crate::" <> ar.adt.arenaEnumName
                               _ -> enumName
                             matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref __al_f" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                            lenArm = if fieldKind == EnumFieldBoxedArray then "__al_f.as_deref().map_or(0usize, |v| v.len())" else "__al_f.array_len()"
                         in "(" <> emitBorrowedAdt base modName tyNameStr matchEnumName alive (\refExpr ->
-                             "{ match " <> refExpr <> " { " <> matchEnumName <> "::" <> cName <> "(" <> matchArgs <> ") => __al_f.array_len(), _ => unreachable!() } }") <> " as i64)"
+                             "{ match " <> refExpr <> " { " <> matchEnumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> lenArm <> ", _ => unreachable!() } }") <> " as i64)"
                   _ -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.worklistTupleParams of
                     Just wl -> "(" <> wl.curVar <> ".len() as i64)"
                     Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
@@ -382,7 +385,23 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                          let mapPfx = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
                          in emitBorrowedAdtRaw a modName actualClassName matchEnumName alive (\refExpr ->
                               (if cName == "Node" then "!" else "") <> mapPfx <> "__purust_map_is_empty(" <> refExpr <> ")")
-                       else
-                         emitBorrowedAdt a modName actualClassName matchEnumName alive (\refExpr ->
-                           "matches!(" <> refExpr <> ", " <> matchEnumName <> "::" <> cName <> suffix <> ")")
+                       else case modName == "Data_Maybe" && actualClassName == "Maybe" && (cName == "Just" || cName == "Nothing"), stripCodegenWrappers a of
+                         true, NeutralExpr (Accessor outerBase (GetCtorField (Qualified oMbMod _) _ (ProperName oTy) (Ident oCn) _ oIdx))
+                           | oMod <- case oMbMod of
+                               Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                               Nothing -> currentMod
+                           , isNothing (matchStackListHeadAccess currentMod reuseContext.stackListParams a)
+                           , isNothing (matchUnboxedVarAccess currentMod reuseContext.unboxedVars a)
+                           , isNothing (localVarName outerBase >>= \nm -> Map.lookup nm reuseContext.borrowedTupleVars)
+                           , isNothing (localVarName outerBase >>= \nm -> Map.lookup nm reuseContext.unboxedVars)
+                           , EnumFieldMaybe _ <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields oMod oTy oCn oIdx ->
+                               let oEnum = if oMod == currentMod then "crate::" <> sanitizeIdent oTy else "Purs_" <> oMod <> "::" <> sanitizeIdent oTy
+                                   oCtor = sanitizeIdent oCn
+                                   oMatchArgs = String.joinWith ", " (map (\i -> if i == oIdx then "ref __ef_m" else "_") (Array.range 0 oIdx)) <> ", .."
+                                   chk = if cName == "Just" then "__ef_m.is_some()" else "__ef_m.is_none()"
+                               in emitBorrowedAdt outerBase oMod oTy oEnum alive (\refExpr ->
+                                    "{ match " <> refExpr <> " { " <> oEnum <> "::" <> oCtor <> "(" <> oMatchArgs <> ") => " <> chk <> ", _ => unreachable!() } }")
+                         _, _ ->
+                           emitBorrowedAdt a modName actualClassName matchEnumName alive (\refExpr ->
+                             "matches!(" <> refExpr <> ", " <> matchEnumName <> "::" <> cName <> suffix <> ")")
             _ -> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any aTy (mkAStrRaw unit) <> ".__purust_ctor_tag() == \"" <> ctorName <> "\")"

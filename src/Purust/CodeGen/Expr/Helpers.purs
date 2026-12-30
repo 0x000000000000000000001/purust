@@ -32,6 +32,7 @@ import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, emitUnboxedVarAs, matchU
 import Purust.CodeGen.ReuseContextOps (canBorrowLocalExpr, isSpecialLocalVar)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 import Purust.Opt.ArenaRegion.Emit (emitArenaRcInRef)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 type ExprHelpers =
   { borrowedRecordScalar :: ExprType -> NeutralExpr -> Maybe String
@@ -65,23 +66,27 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
         , ctorFqn <- modName <> "_" <> cName
         , Just cTy <- Map.lookup ctorFqn aritiesMap
         , Just fTy <- Array.index (extractAllArgTypes cTy) fieldIdx
+        , fieldKind <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx
         , codegenExprTypeWithValueEnums valueEnums currentMod false fTy == "crate::UnknownType"
         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes fTy
-        , Set.member field rec.fieldSet ->
+        , Set.member field rec.fieldSet
+        , fieldKind == EnumFieldDefault || fieldKind == EnumFieldBoxedRecord rec.structName || fieldKind == EnumFieldInlineRecord rec.structName ->
             let enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
                 matchEnumName = case reuseContext.activeArena of
                   Just ar | modName == currentMod && sanitizeIdent tyNameStr == ar.adt.rustEnumName && isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound ctorBase ->
                     "crate::" <> ar.adt.arenaEnumName
                   _ -> enumName
                 matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref __rf" else "_") (Array.range 0 fieldIdx)) <> (if fieldIdx >= 0 then ", .." else "")
-                directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName field of
+                directValOn ptr = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName field of
                   Just fk ->
-                    if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames field)
-                    else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames field) <> "." <> method <> "()"
+                    if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk (ptr <> "." <> recordFieldIdent renames field)
+                    else fieldKindBoxExpr fk (ptr <> "." <> recordFieldIdent renames field) <> "." <> method <> "()"
                   Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName field of
-                    Just rk -> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames field) <> "." <> method <> "()"
-                    Nothing -> "__rr." <> recordFieldIdent renames field <> ".as_ref().unwrap()." <> method <> "()"
-                innerMatch = "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rf) { " <> directVal <> " } else { (__rf.__purust_borrow_" <> fieldBase renames field <> "_slow())." <> method <> "() }"
+                    Just rk -> refFieldBoxExpr rk (ptr <> "." <> recordFieldIdent renames field) <> "." <> method <> "()"
+                    Nothing -> ptr <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap()." <> method <> "()"
+                innerMatch =
+                  if fieldKind == EnumFieldBoxedRecord rec.structName || fieldKind == EnumFieldInlineRecord rec.structName then directValOn "__rf"
+                  else "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rf) { " <> directValOn "__rr" <> " } else { (__rf.__purust_borrow_" <> fieldBase renames field <> "_slow())." <> method <> "() }"
             in Just (emitBorrowedAdt ctorBase modName tyNameStr matchEnumName alive (\refExpr ->
                  "/* purust record: ctor direct scalar */{ match " <> refExpr <> " { " <> matchEnumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> innerMatch <> ", _ => unreachable!() } }"))
       NeutralExpr (Accessor recBase (GetProp k))
@@ -500,20 +505,25 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                   Nothing -> Any
               , innerFieldRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false innerFieldTy
               , innerFieldRepr == "crate::UnknownType" || innerFieldRepr == "purust_core::Value"
+              , innerKind <- lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields innerMod innerTyStr innerCtor innerIdx
               , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
               , operandType recBase == "crate::UnknownType"
               , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
               , Set.member propK rec.fieldSet
+              , innerKind == EnumFieldDefault || innerKind == EnumFieldBoxedRecord rec.structName || innerKind == EnumFieldInlineRecord rec.structName
               , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName propK) ->
                   let innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref __rf" else "_") (Array.range 0 innerIdx)) <> (if innerIdx >= 0 then ", .." else "")
                       fIdent = recordFieldIdent renames propK
+                      isDirectRecField = innerKind == EnumFieldBoxedRecord rec.structName || innerKind == EnumFieldInlineRecord rec.structName
+                      wrapMatch arm = Just (emitBorrowedAdt innerBase innerMod innerTyStr innerEnum targetAlive (\innerRef ->
+                        "{ match " <> innerRef <> " { " <> innerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> arm <> ", _ => unreachable!() } }"))
                   in case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName propK of
-                    Just FieldPerceus ->
-                      Just (emitBorrowedAdt innerBase innerMod innerTyStr innerEnum targetAlive (\innerRef ->
-                        "{ match " <> innerRef <> " { " <> innerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => { let __purust_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __purust_adt_ref: &" <> enumName <> " = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rf) { __rr." <> fIdent <> ".as_ref().unwrap().downcast_ref::<" <> enumName <> ">().unwrap() } else { __purust_fb_cow = __rf.__purust_dyn_borrow_slow(" <> show propK <> "); __purust_fb_cow.unwrap_class::<" <> enumName <> ">() }; " <> onRef "__purust_adt_ref" <> " }, _ => unreachable!() } }"))
-                    Nothing ->
-                      Just (emitBorrowedAdt innerBase innerMod innerTyStr innerEnum targetAlive (\innerRef ->
-                        "{ match " <> innerRef <> " { " <> innerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => { let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rf) { std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()) } else { __rf.__purust_dyn_borrow_slow(" <> show propK <> ") }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }, _ => unreachable!() } }"))
+                    Just FieldPerceus -> wrapMatch $
+                      if isDirectRecField then onRef ("__rf." <> fIdent <> ".as_ref().unwrap().downcast_ref::<" <> enumName <> ">().unwrap()")
+                      else "{ let __purust_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __purust_adt_ref: &" <> enumName <> " = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rf) { __rr." <> fIdent <> ".as_ref().unwrap().downcast_ref::<" <> enumName <> ">().unwrap() } else { __purust_fb_cow = __rf.__purust_dyn_borrow_slow(" <> show propK <> "); __purust_fb_cow.unwrap_class::<" <> enumName <> ">() }; " <> onRef "__purust_adt_ref" <> " }"
+                    Nothing -> wrapMatch $
+                      if isDirectRecField then onRef ("__rf." <> fIdent <> ".as_ref().unwrap().unwrap_class::<" <> enumName <> ">()")
+                      else "{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rf) { std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()) } else { __rf.__purust_dyn_borrow_slow(" <> show propK <> ") }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }"
                     _ -> Nothing
             NeutralExpr (Accessor _ (GetProp _))
               | not reuseContext.devMode
@@ -633,7 +643,8 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                    Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) innerIdx)
                    Nothing -> Any
                , innerFieldRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false innerFieldTy
-               , innerFieldRepr == "crate::UnknownType" || innerFieldRepr == "purust_core::Value" ->
+               , innerFieldRepr == "crate::UnknownType" || innerFieldRepr == "purust_core::Value"
+               , lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields innerMod innerTyStr innerCtor innerIdx == EnumFieldDefault ->
                    let innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref __bf" else "_") (Array.range 0 innerIdx)) <> (if innerIdx >= 0 then ", .." else "")
                    in emitBorrowedAdt innerBase innerMod innerTyStr innerEnum targetAlive (\innerRef ->
                         "{ match " <> innerRef <> " { " <> innerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> onRef ("(__bf).unwrap_class::<" <> enumName <> ">()") <> ", _ => unreachable!() } }")
@@ -658,7 +669,8 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                    Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) innerIdx)
                    Nothing -> Any
                , innerFieldRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false innerFieldTy
-               , innerFieldRepr == expectedRepr ->
+               , innerFieldRepr == expectedRepr
+               , lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields innerMod innerTyStr innerCtor innerIdx == EnumFieldDefault ->
                    let innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref __bf" else "_") (Array.range 0 innerIdx)) <> (if innerIdx >= 0 then ", .." else "")
                    in emitBorrowedAdt innerBase innerMod innerTyStr innerEnum targetAlive (\innerRef ->
                         "{ match " <> innerRef <> " { " <> innerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> onRef "(__bf).as_ref()" <> ", _ => unreachable!() } }")
@@ -762,7 +774,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 Just tv | modName == "Data_Tuple" && cName == "Tuple" && ((fieldIdx == 0 && not tv.kIsStr) || fieldIdx == 1) ->
                   map (\method -> "(" <> (if fieldIdx == 0 then tv.kVar else tv.vVar) <> ")." <> method) mbMethod
                 _ ->
-                  if not (isValueEnum valueEnums modName tyNameStr) && (fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value") then
+                  if not (isValueEnum valueEnums modName tyNameStr) && (fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value") && lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx == EnumFieldDefault then
                     map (\method -> emitBorrowedAdt base modName tyNameStr enumName (Set.union opAlive (freeVariables base)) (\refExpr ->
                       "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => f." <> method <> ", _ => unreachable!() } }")) mbMethod
                   else Nothing

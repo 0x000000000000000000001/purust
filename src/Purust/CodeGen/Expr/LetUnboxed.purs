@@ -37,6 +37,7 @@ import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ExprCtx, FusedOptCall(..), LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.Opt.ArenaRegion.Analysis (codegenTypeInArena, unboxedRetRustTypeInArena)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 tryEmitCuSliceOrStackStrLet
   :: ExprCtx -> String -> Maybe LoopContext -> Boolean -> (Unit -> Set.Set String) -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newMbLoop usedInBody aliveForValOf val body =
@@ -487,8 +488,26 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
               NeutralExpr (UncurriedApp fn args) -> matchFlatRecFn args fn
               _ -> false
             isRv = maybe false (\m -> isNothing m.deltaFields && m.structName == Just rec.structName) mbRecValCall || isFlatRecCall
-        guard (countDirectPropReads name body >= (if isRv then 1 else 2))
-        pure { rec, isRv }
+            mbDirectEnumRec = case stripCodegenWrappers val of
+              NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
+                | Just bNm <- localVarName base
+                , bNm /= name && not (exprBindsName bNm body)
+                , Set.member bNm reuseContext.borrowedAdtVars || Set.member bNm reuseContext.borrowedRcAdtVars
+                , not (Map.member bNm reuseContext.unboxedVars) ->
+                  let bMod = maybe currentMod (\(ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn) mbMod
+                      bCtor = sanitizeIdent bCn
+                      bEnum = if bMod == currentMod then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
+                      fKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx
+                      bRef = if Set.member bNm reuseContext.borrowedAdtVars then bNm else "(" <> bNm <> ").as_ref()"
+                      matchPats = String.joinWith ", " (map (\idx -> if idx == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
+                  in if fKind == EnumFieldBoxedRecord rec.structName then
+                       Just ("match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() }")
+                     else if fKind == EnumFieldInlineRecord rec.structName then
+                       Just ("match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() }")
+                     else Nothing
+              _ -> Nothing
+        guard (countDirectPropReads name body >= (if isRv || isJust mbDirectEnumRec then 1 else 2))
+        pure { rec, isRv, mbDirectEnumRec }
   in case mbRecDeltaLet of
     Just { dfs, recArg } ->
       let deltaSpecs = Array.mapWithIndex (\i (Tuple prop ty) -> { prop, ty, varName: "__purust_rf_" <> name <> "_" <> fieldBase renames prop, lvl: Level (-790 - i) }) dfs
@@ -522,52 +541,57 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
               bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody
           in "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refExpr <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some((" <> refExpr <> ").clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
         Nothing -> "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity deltaReuse0 newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody <> "\n}"
-    Nothing -> map (\{ rec, isRv } ->
+    Nothing -> map (\{ rec, isRv, mbDirectEnumRec } ->
       let ptrVar = "__purust_dr_" <> name
           valVar = "__purust_dr_val_" <> name
           slowVar = "__purust_dr_slow_" <> name
           drReuse = bodyReuse { directRecPtrVars = Map.insert name { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } bodyReuse.directRecPtrVars }
-      in if isRv then
-        let valExpr = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rec.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
-        in "{\n    let " <> valVar <> ": " <> rec.structName <> " = " <> valExpr <> ";\n    let " <> ptrVar <> ": &" <> rec.structName <> " = &" <> valVar <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
-      else
-        let mbBorrowedValRef = case stripCodegenWrappers val of
-              NeutralExpr (Local _ _)
-                | Just vNm <- localVarName val
-                , vNm /= name && not (exprBindsName vNm body)
-                , Set.member vNm reuseContext.borrowedRefValVars || not (Set.member vNm (freeVariables body))
-                , not (Map.member vNm reuseContext.unboxedVars)
-                , not (Map.member vNm reuseContext.directRecPtrVars)
-                , not (Map.member vNm reuseContext.ownedDirectRecVars) ->
-                  Just (if Set.member vNm reuseContext.borrowedRefValVars then vNm else "&(" <> vNm <> ")")
-              NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod _) _ (ProperName "Maybe") (Ident "Just") _ 0))
-                | (mbMod == Just (ModuleName "Data.Maybe") || (isNothing mbMod && currentMod == "Data_Maybe"))
-                , Just mbNm <- localVarName mbBase
-                , mbNm /= name && not (exprBindsName mbNm body)
-                , Map.lookup mbNm reuseContext.unboxedVars == Just UnboxedMaybeRef ->
-                  Just ("match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() }")
-              NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
-                | Just bNm <- localVarName base
-                , bNm /= name && not (exprBindsName bNm body)
-                , Set.member bNm reuseContext.borrowedAdtVars || Set.member bNm reuseContext.borrowedRcAdtVars
-                , not (Map.member bNm reuseContext.unboxedVars) ->
-                  let bMod = maybe currentMod (\(ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn) mbMod
-                      bCtor = sanitizeIdent bCn
-                      bEnum = if bMod == currentMod then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
-                      fRepr = case Map.lookup (bMod <> "_" <> bCtor) aritiesMap >>= \cTy -> Array.index (extractAllArgTypes cTy) fIdx of
-                        Just fTy -> codegenExprTypeWithValueEnums valueEnums currentMod false fTy
-                        Nothing -> ""
-                  in if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") then
-                       let bRef = if Set.member bNm reuseContext.borrowedAdtVars then bNm else "(" <> bNm <> ").as_ref()"
-                           matchPats = String.joinWith ", " (map (\idx -> if idx == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                       in Just ("match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() }")
-                     else Nothing
-              _ -> Nothing
-            bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
-        in case mbBorrowedValRef of
-          Just bValExpr ->
-            "{\n    let " <> valVar <> ": &crate::UnknownType = " <> bValExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> valVar <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some((*(" <> valVar <> ")).clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
-          Nothing ->
-            let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
-            in "{\n    let " <> valVar <> " = " <> valExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some(" <> valVar <> ".clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
+      in case mbDirectEnumRec of
+        Just directPtrExpr ->
+          "{\n    let " <> ptrVar <> ": &purust_core::" <> rec.structName <> " = " <> directPtrExpr <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+        Nothing ->
+          if isRv then
+            let valExpr = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rec.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
+            in "{\n    let " <> valVar <> ": " <> rec.structName <> " = " <> valExpr <> ";\n    let " <> ptrVar <> ": &" <> rec.structName <> " = &" <> valVar <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+          else
+            let mbBorrowedValRef = case stripCodegenWrappers val of
+                  NeutralExpr (Local _ _)
+                    | Just vNm <- localVarName val
+                    , vNm /= name && not (exprBindsName vNm body)
+                    , Set.member vNm reuseContext.borrowedRefValVars || not (Set.member vNm (freeVariables body))
+                    , not (Map.member vNm reuseContext.unboxedVars)
+                    , not (Map.member vNm reuseContext.directRecPtrVars)
+                    , not (Map.member vNm reuseContext.ownedDirectRecVars) ->
+                      Just (if Set.member vNm reuseContext.borrowedRefValVars then vNm else "&(" <> vNm <> ")")
+                  NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod _) _ (ProperName "Maybe") (Ident "Just") _ 0))
+                    | (mbMod == Just (ModuleName "Data.Maybe") || (isNothing mbMod && currentMod == "Data_Maybe"))
+                    , Just mbNm <- localVarName mbBase
+                    , mbNm /= name && not (exprBindsName mbNm body)
+                    , Map.lookup mbNm reuseContext.unboxedVars == Just UnboxedMaybeRef ->
+                      Just ("match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() }")
+                  NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
+                    | Just bNm <- localVarName base
+                    , bNm /= name && not (exprBindsName bNm body)
+                    , Set.member bNm reuseContext.borrowedAdtVars || Set.member bNm reuseContext.borrowedRcAdtVars
+                    , not (Map.member bNm reuseContext.unboxedVars) ->
+                      let bMod = maybe currentMod (\(ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn) mbMod
+                          bCtor = sanitizeIdent bCn
+                          bEnum = if bMod == currentMod then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
+                          fKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx
+                          fRepr = case Map.lookup (bMod <> "_" <> bCtor) aritiesMap >>= \cTy -> Array.index (extractAllArgTypes cTy) fIdx of
+                            Just fTy -> codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+                            Nothing -> ""
+                      in if fKind == EnumFieldDefault && not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") then
+                           let bRef = if Set.member bNm reuseContext.borrowedAdtVars then bNm else "(" <> bNm <> ").as_ref()"
+                               matchPats = String.joinWith ", " (map (\idx -> if idx == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
+                           in Just ("match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() }")
+                         else Nothing
+                  _ -> Nothing
+                bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
+            in case mbBorrowedValRef of
+              Just bValExpr ->
+                "{\n    let " <> valVar <> ": &crate::UnknownType = " <> bValExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> valVar <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some((*(" <> valVar <> ")).clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
+              Nothing ->
+                let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
+                in "{\n    let " <> valVar <> " = " <> valExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some(" <> valVar <> ".clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
     ) mbDirectRecLet

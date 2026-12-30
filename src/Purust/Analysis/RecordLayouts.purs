@@ -32,12 +32,15 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Expr(..), ExprType(..), Guard(..), Ident, Literal(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Expr(..), ExprType(..), Guard(..), Ident, Import(..), Literal(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
 import Purust.Analysis.RecordLayoutKinds
   ( RecordFieldKind(..)
   , RecordRefFieldKind(..)
   , TypedRecordLayouts(..)
   , copyLayoutsOf
+  , blockedEnumsOf
+  , boxableRecordStructsOf
+  , wideMaybeFieldsOf
   , emptyTypedRecordLayouts
   , fieldKindBoxExpr
   , fieldKindCoreBoxExpr
@@ -258,11 +261,30 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
     isForeignDataAdt fqn =
       if Array.length fqn >= 2 then
         let key = String.joinWith "." fqn
-            isPrimBuiltin =
+            isTransparentOpaque =
               String.take 5 key == "Prim."
-                || key == "Effect.Effect" || key == "Control.Monad.ST.Internal.ST"
-                || key == "Control.Monad.ST.Internal.STRef" || key == "Data.Array.ST.STArray"
-        in not isPrimBuiltin && not (Set.member key definedAdtKeys)
+                || String.take 26 key == "Data.Function.Uncurried.Fn"
+                || String.take 25 key == "Effect.Uncurried.EffectFn"
+                || String.take 31 key == "Control.Monad.ST.Uncurried.STFn"
+                || Array.elem key
+                  [ "Effect.Effect"
+                  , "Effect.Ref.Ref"
+                  , "Effect.Aff.Aff"
+                  , "Effect.Aff.ParAff"
+                  , "Effect.Aff.AVar.AVar"
+                  , "Control.Monad.ST.Internal.ST"
+                  , "Control.Monad.ST.Internal.STRef"
+                  , "Data.Array.ST.STArray"
+                  , "Data.Array.NonEmpty.Internal.NonEmptyArray"
+                  , "Data.Lazy.Lazy"
+                  , "Data.Nullable.Nullable"
+                  , "Data.Exists.Exists"
+                  , "Data.Void.Void"
+                  , "Data.NaturalTransformation.NaturalTransformation"
+                  , "Data.Map.Internal.Map"
+                  , "Data.Map.Internal.Comparator"
+                  ]
+        in not isTransparentOpaque && not (Set.member key definedAdtKeys)
       else false
 
     walkModWith :: TypeVisitSet -> CollectState -> Module Ann -> CollectState
@@ -597,5 +619,153 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
             ) obsMap
           in if Map.isEmpty keptRef then Nothing else Just keptRef
       ) finalState.closedFields
+
+    importerFfisByMod :: Map String (Array String)
+    importerFfisByMod = Array.foldl (\acc (Module m) ->
+      let dotted = unwrap m.name
+      in case Map.lookup dotted ffiByMod of
+        Just ffi | not (String.null ffi) ->
+          Array.foldl (\a (Import _ (ModuleName dep)) ->
+            Map.alter (\cur -> Just (Array.snoc (fromMaybe [] cur) ffi)) dep a
+          ) acc m.imports
+        _ -> acc
+    ) Map.empty modules
+
+    blockedEnums = Array.foldl (\acc (Module m) ->
+      let dotted = unwrap m.name
+          mn = String.replaceAll (Pattern ".") (Replacement "_") dotted
+          ownFfi = fromMaybe "" (Map.lookup dotted ffiByMod)
+          importerFfis = fromMaybe [] (Map.lookup dotted importerFfisByMod)
+      in Array.foldl (\a d ->
+        let en = sanitizeIdentPure d.name
+            mentionedQualified = String.contains (Pattern ("Purs_" <> mn <> "::" <> en)) allFfiContent
+            mentionedOwn = not (String.null ownFfi) && String.contains (Pattern en) ownFfi
+            mentionedImporter = Array.any (String.contains (Pattern en)) importerFfis
+            mentionedCtorPath = Array.any (\c -> String.contains (Pattern (en <> "::" <> sanitizeIdentPure c.name)) allFfiContent) d.constructors
+        in if mentionedQualified || mentionedOwn || mentionedImporter || mentionedCtorPath then Set.insert (mn <> "::" <> en) a else a
+      ) acc m.dataDecls
+    ) Set.empty modules
+
+    boxableRecordStructs = Set.filter canBoxRecordTarget knownStructNames
+
+    -- Size-monotonicity budget for wide `Option<T>` (> 8 B) inside `pub enum`:
+    -- allow `Option<PursString>` (16B via NonZeroU8 niche), `Option<i64/f64>` (16B),
+    -- `Option<InlineRecord>`, and `Option<Value>` (32B) only when the constructor
+    -- payload stays <= the enum's baseline max variant payload (or on 1-ctor enums
+    -- for non-Value `Option`), guaranteeing zero enum size regressions.
+    baseFieldSize :: ExprType -> { bytes :: Int, align :: Int }
+    baseFieldSize ty = case peelFieldType ty of
+      Int -> { bytes: 8, align: 8 }
+      Number -> { bytes: 8, align: 8 }
+      Boolean -> { bytes: 1, align: 1 }
+      Char -> { bytes: 4, align: 4 }
+      Unit -> { bytes: 0, align: 1 }
+      String -> { bytes: 16, align: 8 }
+      ADT className fqn _ ->
+        let amn = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
+            acn = fromMaybe className (Array.last fqn)
+            dotKey = String.joinWith "." fqn
+        in if amn == "Data_Float32" && acn == "Float32" then { bytes: 4, align: 4 }
+           else if Set.member (Tuple amn acn) eligibleValueEnums then { bytes: 1, align: 1 }
+           else if Set.member dotKey definedAdtKeys || dotKey == "Data.Lazy.Lazy" then { bytes: 8, align: 8 }
+           else { bytes: 24, align: 8 }
+      _ -> { bytes: 24, align: 8 }
+
+    closedRecInfo :: ExprType -> Maybe { isInline :: Boolean, bytes :: Int, align :: Int }
+    closedRecInfo ty = case peelFieldType ty of
+      Record (Row childFs Nothing) ->
+        let labels = Array.nub (map (\(Tuple k _) -> k) childFs)
+            baseSn = structNameOf labels
+        in if Array.null labels || baseSn == "Record_a" || Array.length labels /= Array.length childFs then Nothing
+           else
+             let sorted = Array.sortWith (\(Tuple k _) -> k) childFs
+                 sn = case traverse (\(Tuple k t) -> map (Tuple k) (scalarRecordFieldKind t)) sorted of
+                   Just sks ->
+                     let spec = specializedRecordStructName baseSn (map (\(Tuple _ fk) -> fk) sks)
+                     in if Map.member spec copyLayouts then spec else baseSn
+                   Nothing -> baseSn
+             in case copyStructMetrics copyLayouts sn of
+               Just m | m.bytes <= maxInlineValueRecordBytes -> Just { isInline: true, bytes: m.bytes, align: m.align }
+               _ -> if Set.member sn boxableRecordStructs then Just { isInline: false, bytes: 8, align: 8 } else Nothing
+      _ -> Nothing
+
+    variantPayloadBytes :: Array { bytes :: Int, align :: Int } -> Int
+    variantPayloadBytes fs =
+      let sorted = Array.sortBy (\a b -> compare b.align a.align) fs
+          maxA = Array.foldl (\m f -> max m f.align) 1 sorted
+          raw = Array.foldl (\off f ->
+            let aligned = if f.align <= 1 then off else ((off + f.align - 1) / f.align) * f.align
+            in aligned + f.bytes
+          ) 0 sorted
+      in if maxA <= 1 then raw else ((raw + maxA - 1) / maxA) * maxA
+
+    wideMaybeFields :: Set String
+    wideMaybeFields = Array.foldl (\acc (Module m) ->
+      let mn = String.replaceAll (Pattern ".") (Replacement "_") (unwrap m.name)
+      in if isSpecialEnumMod mn then acc
+         else Array.foldl (\a d ->
+           let en = sanitizeIdentPure d.name
+               enumKey = mn <> "::" <> en
+               isReserved = Array.elem enumKey
+                 [ "Data_Maybe::Maybe", "Data_Either::Either", "Data_Tuple::Tuple"
+                 , "Data_List_Types::List", "Data_Map_Internal::Map", "Data_NonEmpty::NonEmpty"
+                 , "Control_Monad_Rec_Class::Step", "Data_Ordering::Ordering"
+                 ]
+           in if Array.null d.constructors || d.name == "Void" || isReserved
+                 || (isNullaryEnum d && Array.length d.constructors <= 255)
+                 || Set.member enumKey blockedEnums then a
+              else
+                let maxBase = Array.foldl (\mx c -> max mx (variantPayloadBytes (map baseFieldSize c.fields))) 0 d.constructors
+                    isSingleCtor = Array.length d.constructors == 1
+                    classifyCtorField idx fTy = case peelFieldType fTy of
+                      Record (Row _ Nothing) -> case closedRecInfo fTy of
+                        Just rm -> { idx, narrow: { bytes: rm.bytes, align: rm.align }, wide: { bytes: rm.bytes, align: rm.align }, tier: 0 }
+                        Nothing -> { idx, narrow: baseFieldSize fTy, wide: baseFieldSize fTy, tier: 0 }
+                      Array _ | obsKindOf fTy == ObsBoxedArray ->
+                        { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 8, align: 8 }, tier: 0 }
+                      ADT cn fqn args ->
+                        let amn = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
+                            acn = fromMaybe cn (Array.last fqn)
+                        in if amn == "Data_Maybe" && acn == "Maybe" then
+                             let innerTy = case args of
+                                   [ t ] -> t
+                                   _ -> Any
+                             in case closedRecInfo innerTy of
+                               Just { isInline: false } -> { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 8, align: 8 }, tier: 0 }
+                               Just { isInline: true, bytes, align } -> { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: bytes + align, align }, tier: 1 }
+                               Nothing -> case peelFieldType innerTy of
+                                 Boolean -> { idx, narrow: { bytes: 1, align: 1 }, wide: { bytes: 1, align: 1 }, tier: 0 }
+                                 Unit -> { idx, narrow: { bytes: 1, align: 1 }, wide: { bytes: 1, align: 1 }, tier: 0 }
+                                 Char -> { idx, narrow: { bytes: 4, align: 4 }, wide: { bytes: 4, align: 4 }, tier: 0 }
+                                 String -> { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 16, align: 8 }, tier: 1 }
+                                 Int -> { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 16, align: 8 }, tier: 1 }
+                                 Number -> { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 16, align: 8 }, tier: 1 }
+                                 ADT icn ifqn _ ->
+                                   let imn = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 ifqn))
+                                       icn' = fromMaybe icn (Array.last ifqn)
+                                       idot = String.joinWith "." ifqn
+                                   in if imn == "Data_Float32" && icn' == "Float32" then { idx, narrow: { bytes: 8, align: 4 }, wide: { bytes: 8, align: 4 }, tier: 0 }
+                                      else if Set.member (Tuple imn icn') eligibleValueEnums then { idx, narrow: { bytes: 1, align: 1 }, wide: { bytes: 1, align: 1 }, tier: 0 }
+                                      else if Set.member idot definedAdtKeys || idot == "Data.Lazy.Lazy" then { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 8, align: 8 }, tier: 0 }
+                                      else { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 32, align: 8 }, tier: 2 }
+                                 _ -> { idx, narrow: { bytes: 8, align: 8 }, wide: { bytes: 32, align: 8 }, tier: 2 }
+                           else { idx, narrow: baseFieldSize fTy, wide: baseFieldSize fTy, tier: 0 }
+                      _ -> { idx, narrow: baseFieldSize fTy, wide: baseFieldSize fTy, tier: 0 }
+                in Array.foldl (\s c ->
+                  let infos = Array.mapWithIndex classifyCtorField c.fields
+                      cKey = mn <> "::" <> sanitizeIdentPure c.name <> "::"
+                      tryTier targetTier allowSingle st = Array.foldl (\st1 fi ->
+                        if fi.tier /= targetTier then st1
+                        else
+                          let trial = fromMaybe st1.sizes (Array.updateAt fi.idx fi.wide st1.sizes)
+                          in if (allowSingle && isSingleCtor) || variantPayloadBytes trial <= maxBase then
+                               { sizes: trial, out: Set.insert (cKey <> show fi.idx) st1.out }
+                             else st1
+                      ) st infos
+                      st0 = { sizes: map _.narrow infos, out: s }
+                  in (tryTier 2 false (tryTier 1 true st0)).out
+                ) a d.constructors
+         ) acc m.dataDecls
+    ) Set.empty modules
   in
-    TypedRecordLayouts { copy: copyLayouts, ref: refLayouts }
+    TypedRecordLayouts { copy: copyLayouts, ref: refLayouts, blockedEnums, boxableRecordStructs, wideMaybeFields }

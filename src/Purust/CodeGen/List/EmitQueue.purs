@@ -25,6 +25,7 @@ import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directC
 import Purust.CodeGen.Ir.Core (inferTypeExpr, stackUpdateFreeVars)
 import Purust.CodeGen.Ir.Analysis (matchUnboxedAdtCtorExpr, uniqueRecordShapeForField)
 import Purust.CodeGen.List.Analysis (matchStackListUpdate, queueAliasesFor, matchTwoListQueueUpdate)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitStackListUpdate
   :: EmitExprFn -> Map String String
@@ -174,7 +175,7 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
                                           Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fIdx)
                                           Nothing -> Any
                                         iFRepr = codegenExprTypeWithValueEnums valueEnums currentMod false iFTy
-                                    in if d.innerAdt == iEnum && (iFRepr == "crate::UnknownType" || iFRepr == "purust_core::Value") then
+                                    in if d.innerAdt == iEnum && (iFRepr == "crate::UnknownType" || iFRepr == "purust_core::Value") && lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields iMod tNm cNm fIdx == EnumFieldDefault then
                                          let mPats = String.joinWith ", " (map (\i -> if i == fIdx then "ref __rf" else "_") (Array.range 0 fIdx)) <> ", .."
                                          in Just { baseNm: bNm, expr: "{ match " <> d.refVar <> " { " <> iEnum <> "::" <> sanitizeIdent cNm <> "(" <> mPats <> ") => " <> emitBorrowedRecProp "__rf" arrProp <> ", _ => unreachable!() } }" }
                                        else Nothing

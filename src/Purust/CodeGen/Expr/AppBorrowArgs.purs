@@ -33,6 +33,7 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, match
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, UnboxedRetKind(..), WorklistSlotKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
@@ -171,7 +172,7 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
               mbLeaf = if fRepr == "purust_core::PursString" || fRepr == "String" then Just "(&**__bf)"
                        else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just "__bf.unwrap_string_ref()"
                        else Nothing
-          in if bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map" then
+          in if (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") || lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx /= EnumFieldDefault then
                let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg
                    ty = inferTypeExpr modNameStr aritiesMap globalClassFields bound arg
                in "(" <> boxUnbox renames valueEnums globalClassFields modNameStr String ty raw <> ").as_str()"
@@ -410,14 +411,16 @@ emitBorrowedAdtArgWith env@{ emitExpr, renames, valueEnums, modNameStr, allZeroA
                   Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) s.fIdx)
                   Nothing -> Any
                 fRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false declaredFieldTy
-            in { bMod, bCtor, bEnum, fIdx: s.fIdx, fRepr }
+                fKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod s.bTy s.bCn s.fIdx
+            in { bMod, bCtor, bEnum, fIdx: s.fIdx, fRepr, fKind }
           emitChain steps k curRef = case Array.index steps k of
             Nothing -> Nothing
             Just s ->
               let si = stepInfo s
                   bf = "__bf" <> show k
                   matchPats = String.joinWith ", " (map (\idx -> if idx == si.fIdx then "ref " <> bf else "_") (Array.range 0 si.fIdx)) <> ", .."
-              in case Array.index steps (k + 1) of
+              in if si.fKind /= EnumFieldDefault then Nothing
+              else case Array.index steps (k + 1) of
                 Nothing ->
                   if si.fRepr == ab.adtRepr then
                     let leaf = if ab.rcBorrow then bf else bf <> ".as_ref()"

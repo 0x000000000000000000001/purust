@@ -27,6 +27,7 @@ import Purust.CodeGen.Expr.StringIntoCall (tryEmitStringIntoCall)
 import Purust.CodeGen.Array.EmitSort (emitArraySort)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, unboxedVarStrRefExpr)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitStringAppendChain ::
   EmitExprFn ->
@@ -128,7 +129,8 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                                 fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "(&**__f)"
                                         else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                                         else ""
-                            in if fExpr /= "" && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed) then
+                                isDefKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx == EnumFieldDefault
+                            in if isDefKind && fExpr /= "" && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed) then
                                  let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
                                      baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
                                  in Just { baseVar: bNm, borrowExpr: "{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }" }

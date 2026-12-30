@@ -330,7 +330,10 @@ hoistBranchCtorFields valueEnums currentMod reuseContext aritiesMap _ bound inEf
                let fTy = fromMaybe Any (Array.index info.fieldTys u.fieldIdx)
                    fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
                    isNativeScalar = isJust (asScalarTy fTy)
-                   isBoxedVal = fRepr == "crate::UnknownType" || fRepr == "purust_core::Value"
+                   isBoxedVal = case unwrapType fTy of
+                     Record _ -> false
+                     Array _ -> false
+                     _ -> fRepr == "crate::UnknownType" || fRepr == "purust_core::Value"
                    mbHoist =
                      if isNativeScalar then
                        map (\s -> { scalarTy: s, extractExpr: "*__hf" }) (asScalarTy fTy)

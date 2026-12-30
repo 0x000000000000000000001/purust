@@ -21,6 +21,7 @@ import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, extract
 import Purust.CodeGen.Types (StringIntoSpec)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 import Purust.Utf16 (rustStrLiteral)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 operandTypeOf :: BorrowArgEnv -> NeutralExpr -> String
 operandTypeOf { valueEnums, modNameStr, aritiesMap, globalClassFields, bound } operand =
@@ -111,7 +112,7 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                                                else if fRepr == "String" then Just "((&**__bf), __bf.is_ascii())"
                                                else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just "(__bf.unwrap_string_ref(), __bf.str_is_ascii_fast())"
                                                else Nothing
-                                         in if bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map" then Nothing
+                                         in if (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") || lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields bMod bTy bCn fIdx /= EnumFieldDefault then Nothing
                                             else case mbBRef, mbPair of
                                               Just bRef, Just pairE ->
                                                 let bVar = "__si_s_" <> show i

@@ -27,6 +27,7 @@ import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, close
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, matchUnboxedVarAccess, unboxedVarStrRefExpr)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 emitInlineOrdImplCall
   :: EmitExprFn -> Map.Map String String
@@ -85,7 +86,10 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
           | isNothing (matchUnboxedVarAccess currentMod reuseContext.unboxedVars clean)
           , isNothing (localVarName base >>= flip Map.lookup reuseContext.stackListParams)
           , isNothing (localVarName base >>= flip Map.lookup reuseContext.unboxedVars)
-          , not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal"))) ->
+          , not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal")))
+          , lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields (case mbMod of
+              Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+              Nothing -> currentMod) tyNameStr ctorName fieldIdx == EnumFieldDefault ->
           let modName = case mbMod of
                 Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                 Nothing -> currentMod
@@ -201,7 +205,8 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
                 isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
                 isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
                 isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
-            in if (fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value") && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed || isBorrowedRc) then
+                isDefKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx == EnumFieldDefault
+            in if isDefKind && (fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value") && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed || isBorrowedRc) then
                  let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
                      baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
                  in Tuple "" ("({ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => __f, _ => unreachable!() } })")

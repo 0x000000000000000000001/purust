@@ -24,7 +24,9 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, boxUnbox, directCallName, extractAllArgTypes, extractFinalRetType, getTyPrefix, stripCodegenWrappers, localVarName, freeVariables, recordFieldIdent, sanitizeIdent)
+import Purust.Analysis.RecordLayouts (matchesTargetRecordStruct)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), EnumMaybeInner(..), enumFieldMaybeInnerBoxedStore, enumFieldMaybeInnerUnboxedTy, enumFieldStoreFromAbi, lookupEnumFieldKindCtx, ownedFieldsHasUnboxed)
+import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, boxUnbox, directCallName, extractAllArgTypes, extractFinalRetType, getTyPrefix, recordStructName, stripCodegenWrappers, localVarName, freeVariables, recordFieldIdent, sanitizeIdent)
 import Purust.CodeGen.Ir.Core (nullaryValue, inferTypeExpr, boxedTyForUnboxed, unboxRet)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, ownedFieldsPattern, copyScalarType, disjointTupleMoveVars)
 import Purust.CodeGen.Loop.Analysis (consumedConstructorSource, ownedFieldSources, rewriteOwnedFields, emitUnboxedVarAs)
@@ -303,7 +305,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                        Just s -> Just s
                        Nothing -> deadCellFallback
                    values = map (\(Tuple _ val) -> val) fields
-                   candidates = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ]) (Array.concatMap projectionChain values)
+                   candidates = Array.filter (not <<< ownedFieldsHasUnboxed reuseContext renames valueEnums aritiesMap globalClassFields currentMod) (ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ]) (Array.concatMap projectionChain values))
                    transfer = do
                      name <- source
                      owned <- Array.find (\candidate -> candidate.source == name && candidate.constructor == enumPrefix <> enumName <> "::" <> ctorClean) candidates
@@ -314,6 +316,116 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                    aliveForFields = case source of
                      Just name -> Set.insert name alive
                      Nothing -> alive
+
+                   emitInlineRecVal fieldBoxCtx fieldBound aliveForV sn val = case stripCodegenWrappers val of
+                     NeutralExpr (Lit (LitRecord props))
+                       | matchesTargetRecordStruct (recordStructName renames) reuseContext.typedRecordLayouts sn (map (\(Prop k _) -> k) props) ->
+                           emitExpr renames valueEnums currentMod allZeroArity (fieldBoxCtx { targetUnboxedRet = Just (UnboxedClosedRecord sn) }) (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound aliveForV false (stripCodegenWrappers val)
+                     _ -> case localVarName val of
+                       Just vNm | Map.lookup vNm fieldBoxCtx.unboxedVars == Just (UnboxedClosedRecord sn) -> vNm
+                       Just vNm | Just dr <- Map.lookup vNm fieldBoxCtx.directRecPtrVars, dr.structName == sn -> "*" <> dr.ptrVar
+                       _ ->
+                         let valCode = emitExpr renames valueEnums currentMod allZeroArity fieldBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound aliveForV false val
+                             valTy = inferTypeExpr currentMod aritiesMap globalClassFields fieldBound val
+                         in enumFieldStoreFromAbi renames valueEnums globalClassFields currentMod (EnumFieldInlineRecord sn) (boxUnbox renames valueEnums globalClassFields currentMod Any valTy valCode)
+
+                   emitBoxedRecVal fieldBoxCtx fieldBound aliveForV sn val = case stripCodegenWrappers val of
+                     NeutralExpr (Lit (LitRecord props))
+                       | matchesTargetRecordStruct (recordStructName renames) reuseContext.typedRecordLayouts sn (map (\(Prop k _) -> k) props) ->
+                           "purust_core::" <> sn <> "::new_perceus(" <> emitExpr renames valueEnums currentMod allZeroArity (fieldBoxCtx { targetUnboxedRet = Just (UnboxedClosedRecord sn) }) (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound aliveForV false (stripCodegenWrappers val) <> ")"
+                     _ -> case localVarName val of
+                       Just vNm | Map.lookup vNm fieldBoxCtx.unboxedVars == Just (UnboxedClosedRecord sn) ->
+                         "purust_core::" <> sn <> "::new_perceus(" <> (if Set.member vNm aliveForV then vNm <> ".clone()" else vNm) <> ")"
+                       _ ->
+                         let valCode = emitExpr renames valueEnums currentMod allZeroArity fieldBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound aliveForV false val
+                             valTy = inferTypeExpr currentMod aritiesMap globalClassFields fieldBound val
+                         in enumFieldStoreFromAbi renames valueEnums globalClassFields currentMod (EnumFieldBoxedRecord sn) (boxUnbox renames valueEnums globalClassFields currentMod Any valTy valCode)
+
+                   emitDefaultVal fieldBoxCtx fieldBound aliveForV expectedFieldTy val =
+                     case tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity fieldBoxCtx aritiesMap globalClassFields fieldBound aliveForV expectedFieldTy val of
+                       Just adapted -> adapted
+                       Nothing -> case emitUnboxedVarAs renames valueEnums currentMod globalClassFields fieldBoxCtx.unboxedVars aliveForV expectedFieldTy val of
+                         Just uVal -> uVal
+                         Nothing ->
+                           let valCode = emitExpr renames valueEnums currentMod allZeroArity fieldBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound aliveForV false val
+                               valTy = inferTypeExpr currentMod aritiesMap globalClassFields fieldBound val
+                           in boxUnbox renames valueEnums globalClassFields currentMod expectedFieldTy valTy valCode
+
+                   emitEnumFieldVal fieldBoxCtx fieldBound aliveForV fieldKind expectedFieldTy val =
+                     let isMaybeMod mbM = mbM == Just (ModuleName "Data.Maybe") || (mbM == Nothing && currentMod == "Data_Maybe")
+                         callReturnsUnboxedMaybe fn argsLen =
+                           if isJust fieldBoxCtx.activeArena then false
+                           else case directCallName currentMod fn >>= flip Map.lookup fieldBoxCtx.unboxedRetFns of
+                             Just (UnboxedMaybe _) -> case directCallName currentMod fn >>= flip Map.lookup aritiesMap of
+                               Just fnTy -> Array.length (extractAllArgTypes fnTy) == argsLen
+                               Nothing -> false
+                             _ -> case localVarName fn >>= flip Map.lookup fieldBoxCtx.unboxedLocalRecs of
+                               Just (UnboxedMaybe _) -> true
+                               _ -> case localVarName fn >>= flip Map.lookup fieldBoxCtx.localDirectFns of
+                                 Just lf -> not lf.isEffect && Array.length lf.paramTypes == argsLen && case lf.unboxedRet of
+                                   Just (UnboxedMaybe _) -> true
+                                   _ -> false
+                                 _ -> false
+                         isUnboxedMaybeCall e = case stripCodegenWrappers e of
+                           NeutralExpr (App fn as) -> callReturnsUnboxedMaybe fn (NonEmptyArray.length as)
+                           NeutralExpr (UncurriedApp fn as) -> callReturnsUnboxedMaybe fn (Array.length as)
+                           _ -> false
+                     in case fieldKind of
+                       EnumFieldDefault -> emitDefaultVal fieldBoxCtx fieldBound aliveForV expectedFieldTy val
+                       EnumFieldInlineRecord sn -> emitInlineRecVal fieldBoxCtx fieldBound aliveForV sn val
+                       EnumFieldBoxedRecord sn -> emitBoxedRecVal fieldBoxCtx fieldBound aliveForV sn val
+                       EnumFieldBoxedArray -> case stripCodegenWrappers val of
+                         NeutralExpr (Lit (LitArray [])) -> "std::option::Option::None"
+                         NeutralExpr (Lit (LitArray elems)) ->
+                           let elCodes = Array.mapWithIndex (\ei el ->
+                                 let restFvs = Array.foldl Set.union Set.empty (map freeVariables (Array.drop (ei + 1) elems))
+                                     alEl = Set.union aliveForV restFvs
+                                     ec = emitExpr renames valueEnums currentMod allZeroArity fieldBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound alEl false el
+                                     et = inferTypeExpr currentMod aritiesMap globalClassFields fieldBound el
+                                 in boxUnbox renames valueEnums globalClassFields currentMod Any et ec
+                               ) elems
+                           in "std::option::Option::Some(perceus_ptr::PerceusPtr::new(vec![" <> String.joinWith ", " elCodes <> "]))"
+                         _ -> enumFieldStoreFromAbi renames valueEnums globalClassFields currentMod EnumFieldBoxedArray (emitDefaultVal fieldBoxCtx fieldBound aliveForV Any val)
+                       EnumFieldMaybe inner -> case stripCodegenWrappers val of
+                         NeutralExpr (CtorSaturated (Qualified mbM _) _ _ (Ident cn) [])
+                           | isMaybeMod mbM && sanitizeIdent cn == "Nothing" -> "std::option::Option::None"
+                         NeutralExpr (CtorSaturated (Qualified mbM _) _ _ (Ident cn) [ Tuple _ innerVal ])
+                           | isMaybeMod mbM && sanitizeIdent cn == "Just" ->
+                               let innerCode = case inner of
+                                     MaybeInnerNative innerTy -> emitDefaultVal fieldBoxCtx fieldBound aliveForV innerTy innerVal
+                                     MaybeInnerInlineRecord sn -> emitInlineRecVal fieldBoxCtx fieldBound aliveForV sn innerVal
+                                     MaybeInnerBoxedRecord sn -> emitBoxedRecVal fieldBoxCtx fieldBound aliveForV sn innerVal
+                                     MaybeInnerValue -> emitDefaultVal fieldBoxCtx fieldBound aliveForV Any innerVal
+                               in "std::option::Option::Some(" <> innerCode <> ")"
+                         _ ->
+                           let mapOptToInner optExpr = case inner of
+                                 MaybeInnerNative _ -> optExpr
+                                 MaybeInnerValue -> optExpr
+                                 _ -> "(" <> optExpr <> ").map(|__ef_mv| " <> enumFieldMaybeInnerBoxedStore renames valueEnums globalClassFields currentMod inner "__ef_mv" <> ")"
+                               targetInnerTy = enumFieldMaybeInnerUnboxedTy inner
+                           in case localVarName val >>= \vNm -> map (Tuple vNm) (Map.lookup vNm fieldBoxCtx.unboxedVars) of
+                             Just (Tuple vNm (UnboxedMaybe srcTy)) ->
+                               let srcRepr = codegenExprTypeWithValueEnums valueEnums currentMod true srcTy
+                                   dstRepr = codegenExprTypeWithValueEnums valueEnums currentMod true targetInnerTy
+                                   isAl = Set.member vNm aliveForV
+                                   isCopySrc = copyScalarType valueEnums currentMod srcTy
+                                   optCode =
+                                     if srcRepr == dstRepr then
+                                       if isCopySrc || not isAl then vNm else vNm <> ".clone()"
+                                     else if not isAl then
+                                       "(" <> vNm <> ").map(|__ef_u| " <> boxUnbox renames valueEnums globalClassFields currentMod targetInnerTy srcTy "__ef_u" <> ")"
+                                     else
+                                       let vRef = if isCopySrc then "*__ef_u" else "__ef_u.clone()"
+                                       in "(" <> vNm <> ").as_ref().map(|__ef_u| " <> boxUnbox renames valueEnums globalClassFields currentMod targetInnerTy srcTy vRef <> ")"
+                               in mapOptToInner optCode
+                             Just (Tuple vNm UnboxedMaybeRef) ->
+                               mapOptToInner ("(" <> vNm <> ").map(|__ef_u| " <> boxUnbox renames valueEnums globalClassFields currentMod targetInnerTy Any "(*__ef_u).clone()" <> ")")
+                             Just (Tuple vNm UnboxedMaybeStrRef) ->
+                               mapOptToInner ("(" <> vNm <> ").map(|__ef_u| " <> boxUnbox renames valueEnums globalClassFields currentMod targetInnerTy String "purust_core::PursString::from_str_slice(__ef_u)" <> ")")
+                             _ | isUnboxedMaybeCall val ->
+                                 let optCode = emitExpr renames valueEnums currentMod allZeroArity (fieldBoxCtx { targetUnboxedRet = Just (UnboxedMaybe targetInnerTy) }) (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound aliveForV false val
+                                 in mapOptToInner optCode
+                             _ -> enumFieldStoreFromAbi renames valueEnums globalClassFields currentMod (EnumFieldMaybe inner) (emitDefaultVal fieldBoxCtx fieldBound aliveForV expectedFieldTy val)
 
                    renderFields fieldBound fieldAlive fieldValues = if Array.null fieldValues then "" else
                        "(" <> String.joinWith ", " (Array.mapWithIndex (\i val ->
@@ -326,14 +438,8 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                              expectedFieldTy = case Map.lookup ctorFqn aritiesMap of
                                Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) i)
                                Nothing -> Any
-                         in case tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields fieldBound aliveForV expectedFieldTy val of
-                              Just adapted -> adapted
-                              Nothing -> case emitUnboxedVarAs renames valueEnums currentMod globalClassFields reuseContext.unboxedVars aliveForV expectedFieldTy val of
-                                Just uVal -> uVal
-                                Nothing ->
-                                  let valCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields fieldBound aliveForV false val
-                                      valTy = inferTypeExpr currentMod aritiesMap globalClassFields fieldBound val
-                                  in boxUnbox renames valueEnums globalClassFields currentMod expectedFieldTy valTy valCode
+                             fieldKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields ctorModStr tyNameStr ctorName i
+                         in emitEnumFieldVal boxCtx fieldBound aliveForV fieldKind expectedFieldTy val
                        ) fieldValues) <> ")"
                    ctorModule = case mbMod of
                      Just (ModuleName mn) -> mn
@@ -394,9 +500,8 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                            expectedFieldTy = case Map.lookup ctorFqn aritiesMap of
                              Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) i)
                              Nothing -> Any
-                           valCode = emitExpr renames valueEnums currentMod allZeroArity cleanConstBoxCtx Nothing aritiesMap globalClassFields Map.empty Set.empty false val
-                           valTy = inferTypeExpr currentMod aritiesMap globalClassFields Map.empty val
-                       in boxUnbox renames valueEnums globalClassFields currentMod expectedFieldTy valTy valCode
+                           fieldKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields ctorModStr tyNameStr ctorName i
+                       in emitEnumFieldVal cleanConstBoxCtx Map.empty Set.empty fieldKind expectedFieldTy val
                      ) values) <> ")"
                    mkFallback _ = case source of
                      Nothing ->
@@ -408,7 +513,8 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                        let hasValField = not (Array.null values) && Array.any (\i ->
                              let eTy = fromMaybe Any (Array.index ctorArgTysBase i)
                                  eRepr = codegenExprTypeWithValueEnums valueEnums currentMod false eTy
-                             in eRepr == "crate::UnknownType" || eRepr == "purust_core::Value"
+                                 fKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields ctorModStr tyNameStr ctorName i
+                             in fKind == EnumFieldDefault && (eRepr == "crate::UnknownType" || eRepr == "purust_core::Value")
                            ) (Array.range 0 (Array.length values - 1))
                        in if hasValField then
                             let staged = Array.mapWithIndex (\i val ->
@@ -417,19 +523,17 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                       aliveForV = Set.difference (Set.union aliveForFields (Array.foldl Set.union Set.empty (map freeVariables subsequent))) disjointTup
                                       eTy = fromMaybe Any (Array.index ctorArgTysBase i)
                                       eRepr = codegenExprTypeWithValueEnums valueEnums currentMod false eTy
-                                      isValF = eRepr == "crate::UnknownType" || eRepr == "purust_core::Value"
+                                      fKind = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields ctorModStr tyNameStr ctorName i
+                                      isValF = fKind == EnumFieldDefault && (eRepr == "crate::UnknownType" || eRepr == "purust_core::Value")
                                       valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
                                       sTag = if isValF then scalarValTag valTy else Nothing
                                       stageTy = case sTag of
                                         Just st -> st.ty
                                         Nothing -> eTy
-                                      fCode = case tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound aliveForV stageTy val of
-                                        Just adapted -> adapted
-                                        Nothing -> case emitUnboxedVarAs renames valueEnums currentMod globalClassFields reuseContext.unboxedVars aliveForV stageTy val of
-                                          Just uVal -> uVal
-                                          Nothing ->
-                                            let vc = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForV false val
-                                            in boxUnbox renames valueEnums globalClassFields currentMod stageTy valTy vc
+                                      fCode =
+                                        if fKind /= EnumFieldDefault then
+                                          emitEnumFieldVal boxCtx bound aliveForV fKind eTy val
+                                        else emitDefaultVal boxCtx bound aliveForV stageTy val
                                       tmp = "__ct_v_" <> show i
                                       slotVar = "__ct_sf_" <> show i
                                       ctorArg = case sTag of
@@ -587,7 +691,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                "std::option::Option::None => " <> mkFallback unit <> ", _ => unreachable!() } }"
 
 emitCtorDefArm :: ExprCtx -> String -> String -> Array String -> String
-emitCtorDefArm { valueEnums, currentMod, aritiesMap } tyNameStr ctorName fields =
+emitCtorDefArm { renames, valueEnums, currentMod, reuseContext, aritiesMap, globalClassFields } tyNameStr ctorName fields =
       let rustCtor = "crate::" <> sanitizeIdent tyNameStr <> "::" <> sanitizeIdent ctorName
           len = Array.length fields
           ctorTy = fromMaybe Any (Map.lookup (currentMod <> "_" <> sanitizeIdent ctorName) aritiesMap)
@@ -596,9 +700,13 @@ emitCtorDefArm { valueEnums, currentMod, aritiesMap } tyNameStr ctorName fields 
           retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true retTy
           argNames = Array.mapWithIndex (\i _ -> "a" <> show i) fields
           argsCode = String.joinWith ", " (Array.mapWithIndex (\i a -> "mut " <> a <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Array.index argTys i))) argNames)
+          storedArgs = Array.mapWithIndex (\i a ->
+            let fk = lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields currentMod tyNameStr ctorName i
+            in enumFieldStoreFromAbi renames valueEnums globalClassFields currentMod fk a
+          ) argNames
           innerCall = if isValueEnum valueEnums currentMod tyNameStr
-            then rustCtor <> "(" <> String.joinWith ", " argNames <> ")"
-            else "std::rc::Rc::new(" <> rustCtor <> "(" <> String.joinWith ", " argNames <> "))"
+            then rustCtor <> "(" <> String.joinWith ", " storedArgs <> ")"
+            else "std::rc::Rc::new(" <> rustCtor <> "(" <> String.joinWith ", " storedArgs <> "))"
       in if len == 0 then
            if isValueEnum valueEnums currentMod tyNameStr then rustCtor
            else "crate::" <> sanitizeIdent tyNameStr <> "::__purust_ctor_" <> sanitizeIdent ctorName <> "()"

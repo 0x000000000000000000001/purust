@@ -732,9 +732,9 @@ fn main() {
         Value::box_shared(${rc}::new(Node::NList(mk_array(vec![
             Value::box_shared(${rc}::new(Node::NNum(f64::NAN))),
             Value::box_shared(${rc}::new(Node::NInt(-2147483648))),
-            Value::box_shared(${rc}::new(Node::NList(Value::EmptyArray))),
-        ])))),
-    ])));
+            Value::box_shared(${rc}::new(Node::NList(Value::EmptyArray.into_boxed_array_opt()))),
+        ]).into_boxed_array_opt()))),
+    ]).into_boxed_array_opt()));
     let expected_tree = PursString::from_utf8_slice("[42,-12.25,\\"café😀\\",[NaN,-2147483648,[]]]");
     assert_eq!(${M}_renderNode(tree).as_str(), expected_tree.as_str());
 

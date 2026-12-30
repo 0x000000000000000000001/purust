@@ -58,6 +58,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Cache.Bin`<br>`src/Purust/Cache/Bin.purs` | Host | Binary wire primitives, ExprType DAG interning, sectioned cache I/O, and thread-safe runtime cache state. |
 | `Purust.Cache.Driver`<br>`src/Purust/Cache/Driver.purs` | Driver | Observation-driven incremental native build driver coordinating lazy `mu`, early-cutoff PBO, and incremental workspace emission. |
 | `Purust.Cache.ModuleSummary`<br>`src/Purust/Cache/ModuleSummary.purs` | Prepare | Per-module metadata extraction and Release global-invariance fingerprints for incremental cache hits. |
+| `Purust.Cache.PostPbo`<br>`src/Purust/Cache/PostPbo.purs` | Driver | Whole-program post-PBO `Purlog.Demand` stage and incremental wake-up coordinator for cached Release builds. |
 | `Purust.Cache.Store`<br>`src/Purust/Cache/Store.purs` | Host | Persistent native module cache preloading, prefix promotion, candidate validation, and parallel module storage. |
 | `Purust.Cache.Wire`<br>`src/Purust/Cache/Wire.purs` | Host | Sectioned binary wire codecs for cached module metadata, Rust payloads, PBO implementations, and global state. |
 | `Purust.Cache.Wire.Analysis`<br>`src/Purust/Cache/Wire/Analysis.purs` | Host | Binary wire codecs for PBO `BackendAnalysis`, `Usage`, `DataTypeMeta`, and `ExternImpl`. |
@@ -152,6 +153,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | --- | --- | --- |
 | `Purust.CodeGen`<br>`src/Purust/CodeGen.purs` | Emit | Thin top-level orchestrator emitting module headers, ADT/class definitions, bindings, and worker exports. |
 | `Purust.CodeGen.CompanionPruning`<br>`src/Purust/CodeGen/CompanionPruning.purs` | Emit | ASCII string-op relevance fixpoint and transitive dead private companion pruning for module emission. |
+| `Purust.CodeGen.EnumFields`<br>`src/Purust/CodeGen/EnumFields.purs` | Emit | Classification and Rust codegen helpers for unboxed `pub enum` constructor fields (`Option<T>`, inline/boxed `Record_*`, boxed arrays). |
 | `Purust.CodeGen.Types`<br>`src/Purust/CodeGen/Types.purs` | Emit | Shared codegen options, module/expression contexts (`ExprCtx`), and the `EmitExprFn` callback type. |
 | `Purust.CodeGen.TypeRepr`<br>`src/Purust/CodeGen/TypeRepr.purs` | Emit | Public facade and host-accelerated naming FFI re-exporting `TypeRepr.*` modules. |
 | `Purust.CodeGen.TypeRepr.Names`<br>`src/Purust/CodeGen/TypeRepr/Names.purs` | Emit | Identifier sanitization, Rust keyword escaping, crate/module path resolution, and record struct naming. |

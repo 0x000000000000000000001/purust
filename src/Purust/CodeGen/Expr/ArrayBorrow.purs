@@ -19,12 +19,13 @@ import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, extractAllArgType
 import Purust.CodeGen.Types (ExprCtx)
 import Purust.DataLayout (isValueEnum)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
+import Purust.CodeGen.EnumFields (EnumFieldKind(..), lookupEnumFieldKindCtx)
 
 -- | When `arrExpr` projects an `UnknownType` (`Value`) array field out of an
 -- | ADT constructor, borrow `ref __ab_f` directly inside `match` instead of
 -- | cloning the `Value::Array` container before indexing.
 emitCtorFieldArrayBorrow :: ExprCtx -> NeutralExpr -> (String -> String) -> Maybe String
-emitCtorFieldArrayBorrow ctx@{ valueEnums, currentMod, reuseContext, aritiesMap, globalClassFields, bound, alive } arrExpr useArr =
+emitCtorFieldArrayBorrow ctx@{ renames, valueEnums, currentMod, reuseContext, aritiesMap, globalClassFields, bound, alive } arrExpr useArr =
   case unboxedVarRefValExpr valueEnums currentMod reuseContext.unboxedVars arrExpr of
     Just uv -> Just (useArr uv.refExpr)
     Nothing -> case stripCodegenWrappers arrExpr of
@@ -42,6 +43,7 @@ emitCtorFieldArrayBorrow ctx@{ valueEnums, currentMod, reuseContext, aritiesMap,
         , ctorFqn <- modName <> "_" <> cName
         , Just cTy <- Map.lookup ctorFqn aritiesMap
         , Just fTy <- Array.index (extractAllArgTypes cTy) fieldIdx
+        , lookupEnumFieldKindCtx reuseContext renames valueEnums aritiesMap globalClassFields modName tyNameStr ctorName fieldIdx == EnumFieldDefault
         , fRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false fTy
         , fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" ->
             let { emitBorrowedAdt } = mkExprHelpers ctx

@@ -53,7 +53,7 @@ import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns)
 import Purust.Cache.Store (ModuleCacheInput)
 import Purust.Cargo.Deps (checkLegacyCargoSidecar)
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, copyLayoutsOf, refLayoutsOf)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, blockedEnumsOf, boxableRecordStructsOf, copyLayoutsOf, refLayoutsOf, wideMaybeFieldsOf)
 import Purust.Cache.Bin as Bin
 import Purust.Cache.Wire.ExprType (writeExprType)
 import Purust.Cache.Wire.Primitives (writeArray, writeMap)
@@ -287,8 +287,11 @@ hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayo
     refLayoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f rk) -> f <> "=" <> refKindTag rk) (Map.toUnfoldable fm :: Array _))
     ) (Map.toUnfoldable (refLayoutsOf typedRecordLayouts) :: Array _)
+    blockedEnumsStr = String.joinWith ";" (Set.toUnfoldable (blockedEnumsOf typedRecordLayouts) :: Array _)
+    boxableRecsStr = String.joinWith ";" (Set.toUnfoldable (boxableRecordStructsOf typedRecordLayouts) :: Array _)
+    wideMaybeStr = String.joinWith ";" (Set.toUnfoldable (wideMaybeFieldsOf typedRecordLayouts) :: Array _)
   in
-    Bin.sha256Utf8 (String.joinWith "\x00" [ show threaded, renStr, shapesStr, layoutsStr, refLayoutsStr ])
+    Bin.sha256Utf8 (String.joinWith "\x00" [ "layout-v3", show threaded, renStr, shapesStr, layoutsStr, refLayoutsStr, blockedEnumsStr, boxableRecsStr, wideMaybeStr ])
 
 emptyStubModule :: String -> Array String -> Module Ann
 emptyStubModule name imports =

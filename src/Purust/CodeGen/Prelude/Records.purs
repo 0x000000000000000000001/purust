@@ -111,6 +111,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       Just u ->
         let neededMat = closeEmbeddedDeps (Set.union u.materializeMethods referencedBoxedTargets)
         in Array.filter (\entry -> Set.member entry.structName neededMat) allEntries
+    matEntrySet = Set.fromFoldable (map _.structName matEntries)
 
     fieldKindOfStruct structName f = lookupRecordFieldKind typedLayouts structName f
     refKindOfStruct structName f = lookupRecordRefFieldKind typedLayouts structName f
@@ -346,11 +347,16 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    merge_into: " <> structName <> "::__purust_v_merge_into,\n" <>
               "};\n"
           setOrWidenFnPrefix = if inlineRec then "    fn " else "    unsafe fn "
+          boxedPerceusBase =
+            "    #[inline]\n" <>
+            "    pub fn new_perceus(self) -> perceus_ptr::PerceusPtr<Self> { " <> recordAllocFn <> "(self) }\n" <>
+            "    #[inline]\n" <>
+            "    pub fn from_perceus_into_value(p: perceus_ptr::PerceusPtr<Self>) -> Value { Value::Record(PurustRecord::from_perceus(p, &" <> vtableName <> ")) }\n"
+          needsIntoPerceus = Set.member structName matEntrySet
           boxedPerceusHelpers =
-            if not (Set.member structName referencedBoxedTargets) then ""
+            boxedPerceusBase <>
+            if not needsIntoPerceus then ""
             else
-              "    #[inline]\n" <>
-              "    pub fn from_perceus_into_value(p: perceus_ptr::PerceusPtr<Self>) -> Value { Value::Record(PurustRecord::from_perceus(p, &" <> vtableName <> ")) }\n" <>
               "    #[inline]\n" <>
               "    pub fn into_perceus_from_value(v: Value) -> perceus_ptr::PerceusPtr<Self> {\n" <>
               "        let this = std::mem::ManuallyDrop::new(v);\n" <>
