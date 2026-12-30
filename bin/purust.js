@@ -21927,9 +21927,9 @@ pub struct __PurustSTRefFallback(crate::UnknownType);
 #[inline] pub fn Data_Array_ST_push_ref_now(v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_now(v, a.clone()) }
 #[inline] pub fn Data_Array_ST_sort_ints_asc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| l.unwrap_int().cmp(&r.unwrap_int()), a) }
 #[inline] pub fn Data_Array_ST_sort_ints_desc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| r.unwrap_int().cmp(&l.unwrap_int()), a) }
-`})()+((function(){var m=gt("Data_Array_ST_length_ref_now")(r);return m?"":`
+`})()+((function(){var m=gt("Data_Array_ST_length_ref_now")(r);if(m)return"";var b=gt("Data_Array_ST_length_now")(r);return b?`
 #[inline] pub fn Data_Array_ST_length_ref_now(a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_length_now(a.clone()) }
-`})()+((function(){var m=gt("Data_Array_ST_push_int_ref_now")(r);return m?"":`
+`:""})()+((function(){var m=gt("Data_Array_ST_push_int_ref_now")(r);return m?"":`
 #[inline] pub fn Data_Array_ST_push_int_ref_now(n: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_ref_now(crate::mk_int(n), a) }
 `})()+((function(){var m=gt("Data_Array_ST_sort_by_inline")(r);if(m)return"";var b=gt("fn purust_st_array")(r);return b?`
 #[inline] pub fn Data_Array_ST_sort_by_inline<F: FnMut(&crate::UnknownType, &crate::UnknownType) -> std::cmp::Ordering>(mut cmp: F, a: crate::UnknownType) -> crate::UnknownType { let cell = purust_st_array(&a); { let mut values = cell.lock(); std::rc::Rc::make_mut(&mut values).sort_by(|l, r| cmp(l, r)); } a }
