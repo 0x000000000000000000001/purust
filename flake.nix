@@ -26,7 +26,7 @@
 
     # Source pins mirrored from bootstrap-sources.json and asserted below.
     pbo = {
-      url = "github:0x000000000000000000001/purescript-backend-optimizer/726978082a10df216de4966a805f8be2cb321edf";
+      url = "github:0x000000000000000000001/purescript-backend-optimizer/768aad6ea2a9c4301f7b233a9e53ee7c6e1de57c";
       flake = false;
     };
     mu = {

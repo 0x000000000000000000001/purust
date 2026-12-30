@@ -1,6 +1,6 @@
 {
   "name": "purust",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Autonomous PureScript-to-Rust compiler",
   "license": "MIT",
   "type": "module",

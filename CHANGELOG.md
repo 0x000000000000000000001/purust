@@ -6,6 +6,56 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-30
+
+### Added
+
+- **Whole-program `Purlog.Demand` reachability and post-PBO pruning (`Purust.Analysis.PurlogDemand`, `Purust.Cache.PostPbo`)**:
+  - Added whole-program release declaration reachability and export demand solving
+    powered by `purlog` (`Purlog.Demand.solveDemand`) and the shared PBO
+    `PostPboDemand` pass, with FFI-precise pruning and wake-up regression coverage
+    (`tests/codegen/purlog-post-pbo-demand.mjs`).
+- **Unboxed `pub enum` fields (`Purust.CodeGen.EnumFields`) and `PursString` `NonZeroU8` niche**:
+  - Unboxed `Maybe T` (`Option<T>` with null-pointer niche for ADTs and boxed
+    `Record_*`, scalar/`ValueEnum` options, and size-monotonic wide `Option<T>`
+    budget), inline `Copy` `Record_*`, `PerceusPtr<Record_*>`, and boxed `Array`
+    fields (`Option<PerceusPtr<Vec<Value>>>`) inside eligible `pub enum`
+    definitions, with FFI-referenced enum guards and multi-type Release/dev/threaded
+    regression coverage (`tests/codegen/enum-unboxed-fields.mjs`).
+  - Added a `NonZeroU8` tag niche to `PursString` so `size_of::<Option<PursString>>() == 16`
+    while preserving 16-byte size, 8-byte alignment, and pointer provenance.
+  - Recognized parametrically polymorphic stdlib opaque types (`Fn*`, `EffectFn*`,
+    `STFn*`, `NonEmptyArray`, `Lazy`, `Ref`, `Nullable`, `Aff`) in `RecordLayouts`
+    so records flowing through them are not falsely blocked as foreign.
+- **Interactive browser Playground links**:
+  - Added live browser Playground links to `README.md` for inspecting generated
+    Rust directly in a Web Worker with zero installation.
+
+### Fixed
+
+- **TCO `Fail` branch lattice (`Purust.CodeGen.Ir.Analysis`)**:
+  - Handled `Fail` branches properly in the `continuesLoop` 3-state lattice so
+    tail-call optimization preserves reachability across partial-match fallbacks.
+- **Unboxed enum field borrowing in `Eq` and `__aborrow` chains**:
+  - Handled `EnumFieldMaybe` (`Option<T>`) directly in local `Eq` `borrowChain`
+    and `__aborrow` TCO chains and guarded `GetCtorField` borrowing across
+    `AppPreludeEmit`, `AppBorrowArgs`, `EmitStateTraverse`, `ForkJoinRec`, and
+    `EmitStringChain` (`tests/codegen/enum-unboxed-fields.mjs`).
+- **Unboxed tuple borrowing, `UnboxedRightTupleUnpacked`, and fold batch-set ordering**:
+  - Targeted the live unpacked tuple binding (`__purust_ut_*`) for
+    `UnboxedRightTupleUnpacked` across reboxing, conversion, captures, and
+    direct zero-clone array/string field borrows (`tests/codegen/unboxed-either-tuple-branch.mjs`).
+  - Ordered fold batch-set inserts before scalar assignments and borrowed
+    unboxed tuple/ADT properties safely (`tests/codegen/fold-rec-batch-set-insert-order.mjs`,
+    `tests/codegen/unboxed-tuple-prop-vborrow.mjs`).
+
+### Dependencies
+
+- Pinned `purescript-backend-optimizer` (`768aad6ea2a9`, including shared
+  `PostPboDemand`, `Purlog.Iteration` 0-CFA constant-argument specialization, and
+  algebraic/branch-fusion passes) and `purlog` (`ab8023cc7a83`) in
+  `bootstrap-sources.json`, `flake.nix`, and `flake.lock`.
+
 ## [1.5.0] - 2026-12-29
 
 ### Added
