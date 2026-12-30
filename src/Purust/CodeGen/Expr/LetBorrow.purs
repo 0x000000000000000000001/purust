@@ -82,45 +82,49 @@ onlyBorrowedAdtUse :: String -> ReuseContext -> Map.Map String ExprType -> Maybe
 onlyBorrowedAdtUse currentMod reuseContext aritiesMap newMbLoop inEffectBlock fRepr name =
   go inEffectBlock (not inEffectBlock && isJust reuseContext.targetStrOut)
   where
-  isSelfTco fnExpr argsArr = case newMbLoop of
-    Just lp -> lp.tco && Array.length argsArr == Array.length lp.params && (localVarName fnExpr == Just lp.name || directCallName currentMod fnExpr == Just lp.name)
-    Nothing -> false
+  selfTcoLoop fnExpr argsArr = case newMbLoop of
+    Just lp | lp.tco && Array.length argsArr == Array.length lp.params && (localVarName fnExpr == Just lp.name || directCallName currentMod fnExpr == Just lp.name) -> Just lp
+    _ -> Nothing
   isCrossModFn fnExpr = case stripCodegenWrappers fnExpr of
     NeutralExpr (Var (Qualified (Just (ModuleName mn)) _)) -> String.replaceAll (Pattern ".") (Replacement "_") mn /= currentMod
     _ -> false
-  borrowIdxFor inEff inStrOut fnExpr argsArr =
+  argAcceptedByCall inEff inStrOut fnExpr argsArr idx =
     let arity = Array.length argsArr
-    in if isSelfTco fnExpr argsArr then Nothing
-       else (case localVarName fnExpr of
-          Just ln -> Just ln
-          Nothing -> directCallName currentMod fnExpr) >>= \cn ->
-          let effMatch =
-                if not inEff then Nothing
-                else if isActiveSbWorkerCall reuseContext cn argsArr then
-                  Map.lookup cn reuseContext.strBuilderWorkers >>= \sp ->
-                    sp.borrowedAdtParam >>= \ab -> if ab.adtRepr == fRepr then Just ab.paramIdx else Nothing
-                else case Map.lookup cn reuseContext.stWorkerSpecs of
-                  Just sp | isActiveSTWorkerCall reuseContext sp argsArr && (Map.member cn reuseContext.directEffFns || Map.member cn reuseContext.localDirectFns) ->
-                    sp.borrowedAdtParam >>= \ab -> if ab.adtRepr == fRepr then Just ab.paramIdx else Nothing
-                  _ -> Nothing
-          in case effMatch of
-            Just idx -> Just idx
-            Nothing -> case Map.lookup cn reuseContext.localAdtBorrowLoops of
-              Just ab | ab.adtRepr == fRepr -> Just ab.paramIdx
-              _ -> case Map.lookup cn reuseContext.adtBorrowFns of
-                Just ab
-                  | not ab.rcBorrow
-                  , ab.adtRepr == fRepr
-                  , not (isCrossModFn fnExpr)
-                  , not (Map.member cn reuseContext.strBorrowFns)
-                  , maybe false (\fnTy -> Array.length (extractAllArgTypes fnTy) == arity) (Map.lookup cn aritiesMap) ->
-                    Just ab.paramIdx
-                _ ->
-                  if inStrOut && isNothing reuseContext.activeArena then
-                    case Map.lookup cn reuseContext.stringIntoFns of
-                      Just sp | sp.arity == arity, Just ab <- sp.adtBorrow, ab.adtRepr == fRepr -> Just ab.paramIdx
+    in case selfTcoLoop fnExpr argsArr of
+      Just lp ->
+        maybe false (\p -> Set.member (sanitizeIdent p) reuseContext.borrowedAdtVars) (Array.index lp.params idx)
+      Nothing ->
+        let mbIdx = (case localVarName fnExpr of
+              Just ln -> Just ln
+              Nothing -> directCallName currentMod fnExpr) >>= \cn ->
+              let effMatch =
+                    if not inEff then Nothing
+                    else if isActiveSbWorkerCall reuseContext cn argsArr then
+                      Map.lookup cn reuseContext.strBuilderWorkers >>= \sp ->
+                        sp.borrowedAdtParam >>= \ab -> if ab.adtRepr == fRepr then Just ab.paramIdx else Nothing
+                    else case Map.lookup cn reuseContext.stWorkerSpecs of
+                      Just sp | isActiveSTWorkerCall reuseContext sp argsArr && (Map.member cn reuseContext.directEffFns || Map.member cn reuseContext.localDirectFns) ->
+                        sp.borrowedAdtParam >>= \ab -> if ab.adtRepr == fRepr then Just ab.paramIdx else Nothing
                       _ -> Nothing
-                  else Nothing
+              in case effMatch of
+                Just i -> Just i
+                Nothing -> case Map.lookup cn reuseContext.localAdtBorrowLoops of
+                  Just ab | ab.adtRepr == fRepr -> Just ab.paramIdx
+                  _ -> case Map.lookup cn reuseContext.adtBorrowFns of
+                    Just ab
+                      | not ab.rcBorrow
+                      , ab.adtRepr == fRepr
+                      , not (isCrossModFn fnExpr)
+                      , not (Map.member cn reuseContext.strBorrowFns)
+                      , maybe false (\fnTy -> Array.length (extractAllArgTypes fnTy) == arity) (Map.lookup cn aritiesMap) ->
+                        Just ab.paramIdx
+                    _ ->
+                      if inStrOut && isNothing reuseContext.activeArena then
+                        case Map.lookup cn reuseContext.stringIntoFns of
+                          Just sp | sp.arity == arity, Just ab <- sp.adtBorrow, ab.adtRepr == fRepr -> Just ab.paramIdx
+                          _ -> Nothing
+                      else Nothing
+        in mbIdx == Just idx
   checkInlineLoop inEff fnE argsArr =
     if not inEff then Nothing
     else case inlineEffectLoopCall currentMod fnE argsArr of
@@ -157,13 +161,11 @@ onlyBorrowedAdtUse currentMod reuseContext aritiesMap newMbLoop inEffectBlock fR
         in case checkInlineLoop inEff fnE aArr of
           Just ok -> ok
           Nothing ->
-            let mbIdx = borrowIdxFor inEff inStrOut fnE aArr
-            in not (Set.member name (freeVariables fnE))
-              && Array.all (\(Tuple idx a) -> (mbIdx == Just idx && localVarName a == Just name) || go false false a) (Array.mapWithIndex Tuple aArr)
+            not (Set.member name (freeVariables fnE))
+              && Array.all (\(Tuple idx a) -> (argAcceptedByCall inEff inStrOut fnE aArr idx && localVarName a == Just name) || go false false a) (Array.mapWithIndex Tuple aArr)
       UncurriedApp fnE as ->
-        let mbIdx = borrowIdxFor inEff inStrOut fnE as
-        in not (Set.member name (freeVariables fnE))
-          && Array.all (\(Tuple idx a) -> (mbIdx == Just idx && localVarName a == Just name) || go false false a) (Array.mapWithIndex Tuple as)
+        not (Set.member name (freeVariables fnE))
+          && Array.all (\(Tuple idx a) -> (argAcceptedByCall inEff inStrOut fnE as idx && localVarName a == Just name) || go false false a) (Array.mapWithIndex Tuple as)
       Branch pairs def ->
         Array.all (\(Pair c a) -> go false false c && go (effSub a) (inStrOut && not (effSub a)) a) (NonEmptyArray.toArray pairs) && go (effSub def) (inStrOut && not (effSub def)) def
       Local _ _ -> localVarName e /= Just name

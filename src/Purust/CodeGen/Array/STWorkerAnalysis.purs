@@ -27,7 +27,7 @@ import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, effectResultType, extr
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Array.ExnEffectAnalysis (inlineEffectLet)
-import Purust.CodeGen.Array.STByteSafe (isSTWorkerByteSafe)
+import Purust.CodeGen.Array.STByteSafe (resolveGroupByteWorkers)
 import Purust.CodeGen.Array.STWorkerHelpers (inferSTWorkerBorrowedAdtParam, inferSTWorkerBorrowedRefParams)
 
 analyzeSTWorkerGroup
@@ -746,21 +746,22 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                         ) rm baseChecked
                     in if next == rm then rm else verifyRetMap (depth - 1) next
                 finalRetMap = verifyRetMap (Array.length baseChecked + 2) candRetMap
-            in Map.fromFoldable $ map (\b ->
-                 let mbAdt = inferSTWorkerBorrowedAdtParam valueEnums currentMod aritiesMap b
-                     selfGrp = Set.fromFoldable (map _.ch.name baseChecked)
-                 in Tuple b.ch.name
-                   { workerName: b.it.workerName
-                   , arity: Array.length b.it.params
-                   , captures: b.it.captures
-                   , borrowedRefCaps: Set.empty
-                   , borrowedRefParams: inferSTWorkerBorrowedRefParams valueEnums currentMod directEffFns existingSpecs (map _.paramIdx mbAdt) b
-                   , stParams: b.stParams
-                   , borrowedAdtParam: mbAdt
-                   , retKind: fromMaybe STRetBoxed (Map.lookup b.ch.name finalRetMap)
-                   , hasByteWorker: Array.null b.it.captures && isSTWorkerByteSafe currentMod existingSpecs selfGrp b.it.params b.stParams b.it.body
-                   }
-               ) baseChecked
+                prelimSpecs = Array.foldl (\acc b ->
+                  let mbAdt = inferSTWorkerBorrowedAdtParam valueEnums currentMod aritiesMap b
+                  in Map.insert b.ch.name
+                    { workerName: b.it.workerName
+                    , arity: Array.length b.it.params
+                    , captures: b.it.captures
+                    , borrowedRefCaps: Set.empty
+                    , borrowedRefParams: inferSTWorkerBorrowedRefParams valueEnums currentMod directEffFns existingSpecs (map _.paramIdx mbAdt) b
+                    , stParams: b.stParams
+                    , borrowedAdtParam: mbAdt
+                    , retKind: fromMaybe STRetBoxed (Map.lookup b.ch.name finalRetMap)
+                    , hasByteWorker: Array.null b.it.captures
+                    } acc
+                ) Map.empty baseChecked
+                byteItems = map (\b -> { name: b.ch.name, captures: b.it.captures, params: b.it.params, stParams: b.stParams, body: b.it.body }) baseChecked
+            in resolveGroupByteWorkers currentMod existingSpecs byteItems prelimSpecs
 
 computeModuleSTWorkers :: ValueEnums -> String -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String DirectEffFnInfo -> Array (BackendBindingGroup Ident NeutralExpr) -> Map.Map String STWorkerSpec
 computeModuleSTWorkers valueEnums modNameStr globalAritiesMap globalClassFields directEffFns namedGroups =

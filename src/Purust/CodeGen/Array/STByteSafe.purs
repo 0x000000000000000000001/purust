@@ -4,12 +4,14 @@ module Purust.CodeGen.Array.STByteSafe
   ( isExprByteSafe
   , areWritesByteSafe
   , isSTWorkerByteSafe
+  , resolveGroupByteWorkers
   , closedCellUsesSTWorkerOn
   ) where
 
 import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.FunctorWithIndex (mapWithIndex)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
@@ -213,13 +215,13 @@ areWritesByteSafe currentMod stWorkers selfGroup initByteArrs root =
               Array.all (\a -> not (mentionsAny bArrs a) || isJustLocalByte bArrs a) argsArr
             Just cNm | Just spec <- Map.lookup cNm stWorkers, Array.length argsArr == spec.arity ->
               let stMap = Map.fromFoldable (map (\sp -> Tuple sp.paramIdx sp) spec.stParams)
-              in Array.all identity $ Array.mapWithIndex (\i a ->
-                if not (mentionsAny bArrs a) then true
-                else case Map.lookup i stMap of
-                  Just sp ->
-                    isJustLocalByte bArrs a && sp.elemKind == STArrInt && spec.hasByteWorker
-                  Nothing -> false
-              ) argsArr
+                  anyByteArg = Array.any (mentionsAny bArrs) argsArr
+              in not anyByteArg || (spec.hasByteWorker &&
+                Array.all identity (Array.mapWithIndex (\i a ->
+                  case Map.lookup i stMap of
+                    Just sp | sp.elemKind == STArrInt -> isJustLocalByte bArrs a
+                    _ -> not (mentionsAny bArrs a)
+                ) argsArr))
             _ -> not (mentionsAny bArrs fn) && not (Array.any (mentionsAny bArrs) argsArr)
     where
     isJustLocalByte ba a = case localVarName a of
@@ -306,10 +308,38 @@ isSTWorkerByteSafe currentMod existingSpecs selfGroup params stParams body =
         STArrAdt _ _ _ -> true
         _ -> false) stParams
       intArrNames = Set.fromFoldable $ Array.mapMaybe (\sp -> Array.index params sp.paramIdx) intParams
-      hasWritableInt = Array.any (\sp -> not sp.readOnly) intParams
   in Array.length intParams == 1
        && not hasAdt
-       && (not hasWritableInt || areWritesByteSafe currentMod existingSpecs selfGroup intArrNames body)
+       && areWritesByteSafe currentMod existingSpecs selfGroup intArrNames body
+
+-- | Greatest fixpoint over a worker group so a byte-worker (`__stb`) is only
+-- | emitted when every intra-group callee it passes its byte array to also has
+-- | a byte-worker companion.
+resolveGroupByteWorkers
+  :: forall r
+   . String
+  -> Map String STWorkerSpec
+  -> Array { name :: String, captures :: Array String, params :: Array String, stParams :: Array STWorkerParam, body :: NeutralExpr | r }
+  -> Map String STWorkerSpec
+  -> Map String STWorkerSpec
+resolveGroupByteWorkers currentMod existingSpecs items prelimSpecs =
+  let
+    initByteSafe = Set.fromFoldable $ Array.mapMaybe (\b ->
+      if Array.null b.captures then Just b.name else Nothing
+    ) items
+    fixByteSafe depth bs =
+      if depth <= 0 || Set.isEmpty bs then bs
+      else
+        let specsWithBs = Map.union (mapWithIndex (\k sp -> sp { hasByteWorker = Set.member k bs }) prelimSpecs) existingSpecs
+            next = Array.foldl (\acc b ->
+              if not (Set.member b.name acc) then acc
+              else if isSTWorkerByteSafe currentMod specsWithBs Set.empty b.params b.stParams b.body
+                then acc
+                else Set.delete b.name acc
+            ) bs items
+        in if Set.size next == Set.size bs then bs else fixByteSafe (depth - 1) next
+    finalByteSafe = fixByteSafe (Array.length items + 2) initByteSafe
+  in mapWithIndex (\k sp -> sp { hasByteWorker = Set.member k finalByteSafe }) prelimSpecs
 
 -- | True iff any expression in `roots` calls an `STWorker` passing `arrNm` as
 -- | an ST parameter (used by `ClosedCell` before enabling `STArrByteGuard`).

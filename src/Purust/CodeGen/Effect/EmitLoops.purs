@@ -329,7 +329,10 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                                            , boundedRoVars: Set.empty
                                            , boundedRoIdxAliases: Map.empty
                                            }
-                                         fastCtx = r { countedLoopBounds = Just clb }
+                                         provenIntSTArrs = Array.foldl (\acc p ->
+                                           Map.insert p.arrNm (p.stI { vecVar = p.sliceVar }) acc
+                                         ) r.intSTArrVars provenList
+                                         fastCtx = r { countedLoopBounds = Just clb, intSTArrVars = provenIntSTArrs }
                                          fastStep = "            (" <> execEff fastCtx loopBound loopAlive innerReal <> ").drop_fast();\n"
                                          fastLoop =
                                            "if " <> guardExpr <> " {\n"

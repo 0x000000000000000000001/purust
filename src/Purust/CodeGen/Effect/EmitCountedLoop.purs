@@ -674,8 +674,16 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
           narrowI32Decls = foldMap (\v -> "        let mut " <> v <> ": i32 = " <> v <> " as i32;\n") plan.narrowI32Vars
           widenI32Decls = foldMap (\v -> "        let mut " <> v <> ": i64 = " <> v <> " as i64;\n") plan.narrowI32Vars
           earlyLabel = "'__purust_rng_early_" <> show r.labelDepth
+          provenIntSTArrs = Array.foldl (\acc (Tuple arrNm x) ->
+            case x.base of
+              Nothing -> case Map.lookup arrNm acc of
+                Just stI -> Map.insert arrNm (stI { vecVar = x.sliceVar }) acc
+                Nothing -> acc
+              Just _ -> acc
+          ) r.intSTArrVars plan.provenSTEntries
           baseContReuse = r
             { countedLoopBounds = Just plan.clb
+            , intSTArrVars = provenIntSTArrs
             , localInt32Vars = Set.union r.localInt32Vars (Set.fromFoldable plan.narrowI32Vars)
             , labelDepth = if plan.hasEarlyExit then r.labelDepth + 1 else r.labelDepth
             }
