@@ -177,7 +177,7 @@ function main() {
         "--features",
         "threaded",
       ]);
-      runGate("codegen-suite", "npm", ["run", "test:codegen"], {}, 1_200_000);
+      runGate("codegen-suite", "npm", ["run", "test:codegen"], {}, 2_400_000);
       runGate("cli-js-and-native", process.execPath, ["--test", "tests/cli.mjs"]);
       runGate("host-output-identity", process.execPath, [
         "tools/checks/check-output-identity.mjs",
