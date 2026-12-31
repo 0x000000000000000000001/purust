@@ -1016,26 +1016,51 @@ export const analyzeFfiSummary = modPrefix => ffiContent => {
   return { canSplit: true, wholeThreaded, wholeCrates, exports: exportsList };
 };
 
-export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModKeys => {
+export const pruneFfiForSingleThreadedKeeping = modPrefix => ffiContent => threadedModKeys => keepExports => {
   if (!ffiContent || !ffiContent.trim()) return { pruned: false, code: ffiContent, omittedExports: [] };
   const baseItems = parseFfiItems(ffiContent);
   if (baseItems === null) return { pruned: false, code: ffiContent, omittedExports: [] };
 
   const threadedKeySet = new Set(threadedModKeys);
+  const keepSet = new Set(keepExports || []);
   const itemTouchesThreadedCrate = it => it.pursRefs.some(pr => threadedKeySet.has(pr.modKey));
+  const isProtectedExport = it => {
+    if (it.kind !== "fn" || !it.isPub || !it.fnName || keepSet.size === 0) return false;
+    const shortName = it.fnName.startsWith(modPrefix) ? it.fnName.slice(modPrefix.length) : it.fnName;
+    return keepSet.has(shortName) || keepSet.has(it.fnName);
+  };
   const needsPruning = baseItems.some(it =>
     it.requiresThreaded || it.nonSyncStatic || itemTouchesThreadedCrate(it)
   );
   if (!needsPruning) return { pruned: false, code: ffiContent, omittedExports: [] };
 
-  const items = elideDeadSingletonEmitterEmits(baseItems);
+  // Skip dead-singleton emitter elision when an explicitly kept export reaches a non-Sync static.
+  let protectedTouchesNonSync = false;
+  if (keepSet.size > 0) {
+    for (let idx = 0; idx < baseItems.length; idx++) {
+      if (!isProtectedExport(baseItems[idx])) continue;
+      const cl = computeClosure(baseItems, [idx]);
+      for (const j of cl) {
+        if (baseItems[j].nonSyncStatic) {
+          protectedTouchesNonSync = true;
+          break;
+        }
+      }
+      if (protectedTouchesNonSync) break;
+    }
+  }
+  const items = protectedTouchesNonSync ? baseItems : elideDeadSingletonEmitterEmits(baseItems);
 
   // Keep every item whose transitive closure is purely single-threaded-safe
-  // (making the pruned crate 100% invariant for incremental build caching).
+  // (making the pruned crate 100% invariant for incremental build caching),
+  // plus any explicitly protected reachable export (so `--single-threaded`
+  // never replaces a called function's body with `unimplemented!()`).
   const seeds = [];
   for (let idx = 0; idx < items.length; idx++) {
     const it = items[idx];
     if (it.kind === "innerAttr") {
+      seeds.push(idx);
+    } else if (isProtectedExport(it)) {
       seeds.push(idx);
     } else if (it.kind === "fn" && it.isPub && it.fnName && !it.isAsync) {
       const cl = computeClosure(items, [idx]);
@@ -1063,9 +1088,15 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
   }
 
   const kept = computeClosure(items, seeds);
+  if (kept.size === items.length) {
+    return { pruned: false, code: ffiContent, omittedExports: [] };
+  }
 
-  // Identify single-threaded-safe `use` items that can still be retained if a
-  // stubbed function signature references their imported identifiers.
+  // Identify single-threaded-safe `use` items. In Rust, trait imports (such as
+  // `use std::fmt::Write;`, `use std::io::Read;`, `use sha2::Digest;`, or
+  // `use foo::Bar as _;`) resolve method calls without their trait name ever
+  // appearing in function bodies or signatures, so every safe `use` item must
+  // be retained whenever any code remains in the file.
   const localDefIdxs = new Map();
   for (let idx = 0; idx < items.length; idx++) {
     if (items[idx].kind === "use") continue;
@@ -1082,7 +1113,7 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
       retainableUseIdxs.add(idx);
       continue;
     }
-    if (it.requiresThreaded || itemTouchesThreadedCrate(it)) continue;
+    if (it.requiresThreaded || itemTouchesThreadedCrate(it) || /\buse\s+(?:tokio|rayon)\b/.test(it.code)) continue;
     let refsPrunedLocal = false;
     if (/\b(?:self|crate)::[A-Za-z_]/.test(it.code)) {
       for (const r of it.refs) {
@@ -1091,6 +1122,13 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
           refsPrunedLocal = true;
           break;
         }
+      }
+    }
+    if (!refsPrunedLocal) {
+      const leadM = /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([A-Za-z_][A-Za-z0-9_]*)\s*::/.exec(it.code);
+      if (leadM) {
+        const defs = localDefIdxs.get(leadM[1]);
+        if (defs && defs.some(dIdx => !kept.has(dIdx))) refsPrunedLocal = true;
       }
     }
     if (!refsPrunedLocal) retainableUseIdxs.add(idx);
@@ -1137,7 +1175,6 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
 
   const stubbedIdxs = new Set();
   const omittedExports = [];
-  const sigRefIdents = new Set();
   for (let idx = 0; idx < items.length; idx++) {
     if (kept.has(idx)) continue;
     const it = items[idx];
@@ -1170,7 +1207,6 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
         }
         if (canStub) {
           stubbedIdxs.add(idx);
-          for (const m of sigCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) sigRefIdents.add(m[1]);
         }
       }
       if (!canStub) {
@@ -1179,9 +1215,8 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
       }
     }
   }
-  for (const idx of retainableUseIdxs) {
-    const it = items[idx];
-    if (it.isWildcardUse || it.definedNames.some(d => sigRefIdents.has(d))) {
+  if (kept.size > 0 || stubbedIdxs.size > 0) {
+    for (const idx of retainableUseIdxs) {
       kept.add(idx);
     }
   }

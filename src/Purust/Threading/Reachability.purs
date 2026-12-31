@@ -7,6 +7,8 @@ module Purust.Threading.Reachability
   , emptyFfiSummary
   , extractModuleReachabilitySummary
   , computeValueReachability
+  , computeSingleThreadedKeepByMod
+  , serializeSingleThreadedKeep
   ) where
 
 import Prelude
@@ -40,7 +42,7 @@ import PureScript.Backend.Optimizer.CoreFn
   , Qualified(..)
   )
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
-import Purust.Threading (FfiThreadingSummary, analyzeFfiSummary, threadedRuntimeModules)
+import Purust.Threading (FfiThreadingSummary, analyzeFfiSummary, threadedRuntimeModKeys, threadedRuntimeModules)
 
 type ValueRef =
   { mod :: String
@@ -313,3 +315,27 @@ computeValueReachability mainModule summaries =
     , threadedReason
     }
 
+-- | For explicit `--single-threaded` builds, identify reachable foreign exports
+-- | and FFI helper symbols inside modules touching threaded runtime markers or
+-- | crates so `pruneFfiForSingleThreadedKeeping` preserves actually called
+-- | functions instead of replacing them with `unimplemented!()`.
+computeSingleThreadedKeepByMod :: String -> Array ModuleReachabilitySummary -> Map String (Array String)
+computeSingleThreadedKeepByMod mainMod summaries =
+  let
+    reach = computeValueReachability mainMod summaries
+    threadedModKeySet = Set.fromFoldable threadedRuntimeModKeys
+  in
+    Map.fromFoldable $ Array.mapMaybe (\s ->
+      let touchesThreaded = s.ffiSummary.wholeThreaded || Array.any (\mk -> Set.member mk threadedModKeySet) s.ffiSummary.wholeCrates
+      in if not touchesThreaded then Nothing
+         else
+           let visBindings = fromMaybe Set.empty (Map.lookup s.name reach.reachableBindings)
+               visHelpers = fromMaybe Set.empty (Map.lookup s.name reach.reachableFfiHelpers)
+               reachedForeigns = Array.filter (\fn -> Set.member fn visBindings) s.foreignNames
+               keptNames = Array.nub $ Array.concatMap (\fn -> [ fn, sanitizeIdentPure fn ]) reachedForeigns <> Array.fromFoldable visHelpers
+           in if Array.null keptNames then Nothing else Just (Tuple s.name keptNames)
+    ) summaries
+
+serializeSingleThreadedKeep :: Map String (Array String) -> String
+serializeSingleThreadedKeep keepByMod =
+  String.joinWith ";" (map (\(Tuple m ks) -> m <> "=" <> String.joinWith "," (Array.sort ks)) (Map.toUnfoldable keepByMod :: Array _))

@@ -14,6 +14,7 @@ import {
   analyzeFfiSummary,
   detectThreadedReason,
   pruneFfiForSingleThreaded,
+  pruneFfiForSingleThreadedKeeping,
   threadedRuntimeModKeys,
 } from '../../output/Purust.Threading/index.js';
 import { computeValueReachability, emptyFfiSummary } from '../../output/Purust.Threading.Reachability/index.js';
@@ -471,4 +472,104 @@ test('computeValueReachability scales linearly on large cyclic binding graphs wi
 
   assert.deepEqual(res.threadedReason, new Just('Effect.AVar'));
   assert.ok(elapsedMs < 1000, `expected linear-time reachability (<1000ms for 6000 bindings in JS), got ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('pruneFfiForSingleThreaded retains trait use imports (E0599) while dropping threaded/pruned-local uses', () => {
+  const traitUseFfi = `
+use std::fmt::Write;
+use std::io::Read as _;
+use std::io::{BufRead, Write as IoWrite};
+use std::sync::OnceLock;
+use std::rc::Rc;
+use tokio;
+enum DeadThreadedTag { A }
+use DeadThreadedTag::*;
+
+static DEAD: OnceLock<Rc<i64>> = OnceLock::new();
+fn dead_helper() -> DeadThreadedTag {
+    let _ = DEAD.get();
+    A
+}
+pub fn Mod_dead() -> i64 {
+    let _ = dead_helper();
+    std::thread::spawn(|| 1i64).join().unwrap()
+}
+pub fn Mod_formatHex(x: i64) -> String {
+    let mut out = String::new();
+    let _ = write!(&mut out, "{:x}", x);
+    let mut buf = Vec::new();
+    let _ = (&b"hi"[..]).read_to_end(&mut buf);
+    let mut sink = Vec::new();
+    let _ = sink.write_all(&buf);
+    let mut line = String::new();
+    let _ = std::io::Cursor::new(b"a\\n").read_line(&mut line);
+    out
+}
+`;
+  const pruned = pruneFfiForSingleThreaded('Mod_')(traitUseFfi)(threadedRuntimeModKeys);
+  assert.equal(pruned.pruned, true);
+  assert.match(pruned.code, /use std::fmt::Write;/);
+  assert.match(pruned.code, /use std::io::Read as _;/);
+  assert.match(pruned.code, /use std::io::\{BufRead, Write as IoWrite\};/);
+  assert.doesNotMatch(pruned.code, /use tokio;/);
+  assert.doesNotMatch(pruned.code, /use DeadThreadedTag::\*;/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'purust-prune-trait-use-'));
+  try {
+    writeFileSync(join(dir, 'lib.rs'), pruned.code, 'utf8');
+    const comp = spawnSync('rustc', ['--crate-type=lib', '--edition=2021', '-A', 'warnings', join(dir, 'lib.rs'), '-o', join(dir, 'lib.rlib')], {
+      encoding: 'utf8',
+    });
+    assert.equal(comp.status, 0, `rustc failed on pruned trait-use FFI:\n${comp.stderr}\n${pruned.code}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pruneFfiForSingleThreadedKeeping preserves reachable threaded exports and their helpers instead of stubbing with unimplemented!()', () => {
+  const mixedThreadedFfi = `
+use std::fmt::Write;
+use std::sync::OnceLock;
+use std::rc::Rc;
+
+static DEAD_STREAM: OnceLock<Rc<i64>> = OnceLock::new();
+fn spawn_helper(n: i64) -> i64 {
+    std::thread::spawn(move || n * 2).join().unwrap()
+}
+pub fn Probe_doubled(n: i64) -> i64 {
+    spawn_helper(n)
+}
+pub fn Probe_deadStream() -> i64 {
+    *DEAD_STREAM.get_or_init(|| Rc::new(1))
+}
+pub fn Probe_pure(n: i64) -> String {
+    let mut s = String::new();
+    let _ = write!(&mut s, "{}", n);
+    s
+}
+`;
+  // Without keepExports: doubled is stubbed with unimplemented!().
+  const prunedUnkept = pruneFfiForSingleThreaded('Probe_')(mixedThreadedFfi)(threadedRuntimeModKeys);
+  assert.equal(prunedUnkept.pruned, true);
+  assert.match(prunedUnkept.code, /pub fn Probe_doubled\(n: i64\) -> i64 \{ unimplemented!\(\) \}/);
+
+  // With keepExports = ['doubled']: doubled + spawn_helper are preserved intact, while deadStream is still pruned.
+  const prunedKept = pruneFfiForSingleThreadedKeeping('Probe_')(mixedThreadedFfi)(threadedRuntimeModKeys)(['doubled']);
+  assert.equal(prunedKept.pruned, true);
+  assert.match(prunedKept.code, /fn spawn_helper\(n: i64\) -> i64/);
+  assert.match(prunedKept.code, /std::thread::spawn\(move \|\| n \* 2\)/);
+  assert.doesNotMatch(prunedKept.code, /Probe_doubled[^{]*\{ unimplemented!\(\) \}/);
+  assert.doesNotMatch(prunedKept.code, /OnceLock<Rc</);
+  assert.match(prunedKept.code, /pub fn Probe_pure/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'purust-prune-keep-'));
+  try {
+    writeFileSync(join(dir, 'lib.rs'), prunedKept.code, 'utf8');
+    const comp = spawnSync('rustc', ['--crate-type=lib', '--edition=2021', '-A', 'warnings', join(dir, 'lib.rs'), '-o', join(dir, 'lib.rlib')], {
+      encoding: 'utf8',
+    });
+    assert.equal(comp.status, 0, `rustc failed on kept threaded FFI:\n${comp.stderr}\n${prunedKept.code}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

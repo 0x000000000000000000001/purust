@@ -1912,10 +1912,11 @@ pub fn Purust_Threading_analyzeFfiSummary(mod_prefix: String, ffi_content: Strin
     ])
 }
 
-pub fn Purust_Threading_pruneFfiForSingleThreaded(
+pub fn Purust_Threading_pruneFfiForSingleThreadedKeeping(
     mod_prefix: String,
     ffi_content: String,
     threaded_mod_keys_val: Value,
+    keep_exports_val: Value,
 ) -> Value {
     let mk_unpruned = |code: String| Value::record_raw([
         ("code", Value::String(code)),
@@ -1930,18 +1931,46 @@ pub fn Purust_Threading_pruneFfiForSingleThreaded(
         .iter()
         .map(|v| v.unwrap_string_ref().to_owned())
         .collect();
+    let keep_set: std::collections::HashSet<String> = keep_exports_val
+        .unwrap_array()
+        .iter()
+        .map(|v| v.unwrap_string_ref().to_owned())
+        .collect();
     let item_touches_threaded = |it: &PurustParsedFfiItem| {
         it.purs_refs.iter().any(|(mk, _)| threaded_key_set.contains(mk))
+    };
+    let is_protected_export = |it: &PurustParsedFfiItem| {
+        if it.kind != PurustFfiKind::Fn || !it.is_pub || keep_set.is_empty() {
+            return false;
+        }
+        let Some(ref fn_name) = it.fn_name else { return false; };
+        let short_name = fn_name.strip_prefix(&mod_prefix).unwrap_or(fn_name);
+        keep_set.contains(short_name) || keep_set.contains(fn_name.as_str())
     };
     let needs_pruning = base_items.iter().any(|it| {
         it.requires_threaded || it.non_sync_static || item_touches_threaded(it)
     });
     if !needs_pruning { return mk_unpruned(ffi_content); }
 
-    let items = purust_elide_dead_singleton_emitter_emits(base_items);
+    let mut protected_touches_non_sync = false;
+    if !keep_set.is_empty() {
+        for (idx, it) in base_items.iter().enumerate() {
+            if !is_protected_export(it) { continue; }
+            let cl = purust_compute_ffi_closure(&base_items, &[idx]);
+            if cl.iter().any(|&j| base_items[j].non_sync_static) {
+                protected_touches_non_sync = true;
+                break;
+            }
+        }
+    }
+    let items = if protected_touches_non_sync {
+        base_items
+    } else {
+        purust_elide_dead_singleton_emitter_emits(base_items)
+    };
     let mut seeds = Vec::new();
     for (idx, it) in items.iter().enumerate() {
-        if it.kind == PurustFfiKind::InnerAttr {
+        if it.kind == PurustFfiKind::InnerAttr || is_protected_export(it) {
             seeds.push(idx);
         } else if (it.kind == PurustFfiKind::Fn && it.is_pub && it.fn_name.is_some() && !it.is_async)
             || (matches!(it.kind, PurustFfiKind::Type | PurustFfiKind::Struct | PurustFfiKind::Enum | PurustFfiKind::Trait) && it.is_pub)
@@ -1957,17 +1986,67 @@ pub fn Purust_Threading_pruneFfiForSingleThreaded(
     }
 
     let mut kept = purust_compute_ffi_closure(&items, &seeds);
+    if kept.len() == items.len() {
+        return mk_unpruned(ffi_content);
+    }
 
     let mut local_def_idxs: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
     for (idx, it) in items.iter().enumerate() {
         if it.kind == PurustFfiKind::Use { continue; }
         for d in &it.defined_names { local_def_idxs.entry(d.clone()).or_default().push(idx); }
     }
+    let use_leading_seg = |code: &str| -> Option<String> {
+        let mut s = code.trim_start();
+        if let Some(rest) = s.strip_prefix("pub") {
+            let r = rest.trim_start();
+            if let Some(after_paren) = r.strip_prefix('(') {
+                if let Some(close) = after_paren.find(')') {
+                    s = after_paren[close + 1..].trim_start();
+                }
+            } else if rest.as_bytes().first().is_some_and(|b| b.is_ascii_whitespace()) {
+                s = r;
+            }
+        }
+        let after_use = s.strip_prefix("use")?;
+        if !after_use.as_bytes().first().is_some_and(|b| b.is_ascii_whitespace()) {
+            return None;
+        }
+        let path = after_use.trim_start();
+        let (ident, end) = purust_read_ident(path, 0)?;
+        if path[end..].trim_start().starts_with("::") {
+            Some(ident.to_owned())
+        } else {
+            None
+        }
+    };
+    let use_imports_threaded_crate = |code: &str| -> bool {
+        let mut s = code.trim_start();
+        if let Some(rest) = s.strip_prefix("pub") {
+            let r = rest.trim_start();
+            if let Some(after_paren) = r.strip_prefix('(') {
+                if let Some(close) = after_paren.find(')') {
+                    s = after_paren[close + 1..].trim_start();
+                }
+            } else if rest.as_bytes().first().is_some_and(|b| b.is_ascii_whitespace()) {
+                s = r;
+            }
+        }
+        if let Some(after_use) = s.strip_prefix("use") {
+            if after_use.as_bytes().first().is_some_and(|b| b.is_ascii_whitespace()) {
+                if let Some((ident, _)) = purust_read_ident(after_use.trim_start(), 0) {
+                    if ident == "tokio" || ident == "rayon" {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
     let mut retainable_use_idxs = std::collections::HashSet::new();
     for (idx, it) in items.iter().enumerate() {
         if it.kind != PurustFfiKind::Use { continue; }
         if kept.contains(&idx) { retainable_use_idxs.insert(idx); continue; }
-        if it.requires_threaded || item_touches_threaded(it) { continue; }
+        if it.requires_threaded || item_touches_threaded(it) || use_imports_threaded_crate(&it.code) { continue; }
         let has_local_path = purust_has_word(&it.code, "self") && it.code.contains("self::")
             || purust_has_word(&it.code, "crate") && it.code.contains("crate::");
         let mut refs_pruned_local = false;
@@ -1977,6 +2056,15 @@ pub fn Purust_Threading_pruneFfiForSingleThreaded(
                     if defs.iter().any(|d_idx| !kept.contains(d_idx)) {
                         refs_pruned_local = true;
                         break;
+                    }
+                }
+            }
+        }
+        if !refs_pruned_local {
+            if let Some(lead) = use_leading_seg(&it.code) {
+                if let Some(defs) = local_def_idxs.get(&lead) {
+                    if defs.iter().any(|d_idx| !kept.contains(d_idx)) {
+                        refs_pruned_local = true;
                     }
                 }
             }
@@ -2023,7 +2111,6 @@ pub fn Purust_Threading_pruneFfiForSingleThreaded(
 
     let mut stubbed_idxs = std::collections::HashSet::new();
     let mut omitted_exports = Vec::new();
-    let mut sig_ref_idents = std::collections::HashSet::new();
     for (idx, it) in items.iter().enumerate() {
         if kept.contains(&idx) { continue; }
         if it.kind == PurustFfiKind::Fn && it.is_pub {
@@ -2059,7 +2146,6 @@ pub fn Purust_Threading_pruneFfiForSingleThreaded(
                 }
                 if can_stub {
                     stubbed_idxs.insert(idx);
-                    for id in sig_ids { sig_ref_idents.insert(id); }
                 }
             }
             if !can_stub {
@@ -2068,9 +2154,8 @@ pub fn Purust_Threading_pruneFfiForSingleThreaded(
             }
         }
     }
-    for &idx in &retainable_use_idxs {
-        let it = &items[idx];
-        if it.is_wildcard_use || it.defined_names.iter().any(|d| sig_ref_idents.contains(d)) {
+    if !kept.is_empty() || !stubbed_idxs.is_empty() {
+        for &idx in &retainable_use_idxs {
             kept.insert(idx);
         }
     }
