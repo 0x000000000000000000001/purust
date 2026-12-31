@@ -418,18 +418,62 @@ const STICKY_SENTINEL: u32 = 0xC000_0000;
 const REF_MASK: u32 = 0x000F_FFFF;
 const OVERFLOW_GUARD_BIT: u32 = 0x0008_0000;
 const TID_MASK: u32 = 0x01F0_0000;
+#[cfg(not(loom))]
 const HITS_SHIFT: u32 = 25;
+#[cfg(not(loom))]
 const HITS_MASK: u32 = 0x3E00_0000;
-const CROSS_STICKY_HITS: u32 = 1;
+/// Number of cross-thread owner switches accumulated before the next handoff
+/// qualifies for process-sticky immortal promotion (`CROSS_STICKY_HITS + 1`
+/// distinct cross-thread handoffs). High enough to keep transient multi-stage
+/// pipeline objects reclaimable while still freezing genuinely contended
+/// read-shared globals within a few hundred nanoseconds.
+#[cfg(not(loom))]
+const CROSS_STICKY_HITS: u32 = 8;
+/// Default global cap on dynamic process-sticky promotions per `enter_process()`
+/// epoch, preventing multi-threaded batch binaries from pinning unbounded heap
+/// subgraphs when transient data crosses many worker threads.
+#[cfg(not(loom))]
+const CROSS_STICKY_DEFAULT_MAX_PROMOTIONS: usize = 8_192;
+#[cfg(not(loom))]
+const CROSS_STICKY_HARD_CEILING_PROMOTIONS: usize = 1_048_576;
 
 #[cfg(not(loom))]
 static PROCESS_STICKY: AtomicBool = AtomicBool::new(false);
+#[cfg(not(loom))]
+static STICKY_PROMOTIONS: AtomicUsize = AtomicUsize::new(0);
 
-/// Returns `true` while a process-lifetime `PhaseArena::enter_process()` scope is active
-/// (batch CLI execution, disabled in daemon mode and when `PURUST_PHASE_ARENA=0`).
+#[cfg(not(loom))]
+#[inline]
+fn parse_sticky_max_promotions(val: Option<&str>) -> usize {
+    val.and_then(|v| v.parse::<usize>().ok())
+        .map(|n| n.min(CROSS_STICKY_HARD_CEILING_PROMOTIONS))
+        .unwrap_or(CROSS_STICKY_DEFAULT_MAX_PROMOTIONS)
+}
+
+#[cfg(not(loom))]
+#[inline]
+fn sticky_max_promotions() -> usize {
+    static MAX_PROMOTIONS: OnceLock<usize> = OnceLock::new();
+    *MAX_PROMOTIONS.get_or_init(|| {
+        let raw = std::env::var("PURUST_STICKY_MAX_PROMOTIONS").ok();
+        parse_sticky_max_promotions(raw.as_deref())
+    })
+}
+
+/// Returns `true` while process-sticky cross-thread promotion is active inside a
+/// `PhaseArena::enter_process()` scope (batch CLI execution, disabled in daemon mode,
+/// when `PURUST_PHASE_ARENA=0`, when `PURUST_STICKY_MAX_PROMOTIONS=0`, or once the
+/// global promotion cap has been reached).
 #[inline(always)]
 pub fn is_process_sticky() -> bool {
-    PROCESS_STICKY.load(Ordering::Relaxed)
+    #[cfg(not(loom))]
+    {
+        PROCESS_STICKY.load(Ordering::Relaxed)
+    }
+    #[cfg(loom)]
+    {
+        false
+    }
 }
 
 #[inline(always)]
@@ -816,7 +860,8 @@ impl PhaseArena {
         let state = (epoch << 1) | u64::from(no_drop);
         set_global_arena_state(state);
         if no_drop {
-            PROCESS_STICKY.store(true, Ordering::Relaxed);
+            STICKY_PROMOTIONS.store(0, Ordering::Relaxed);
+            PROCESS_STICKY.store(sticky_max_promotions() > 0, Ordering::Relaxed);
         }
         PhaseArenaGuard {
             epoch,
@@ -1364,11 +1409,33 @@ unsafe fn inc_first_clone_slow(count: &AtomicU32) {
     }
 }
 
+#[cfg(not(loom))]
+#[inline]
+fn try_claim_sticky_slot(max_promotions: usize) -> Option<usize> {
+    #[allow(deprecated)]
+    match STICKY_PROMOTIONS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        if n >= max_promotions {
+            None
+        } else {
+            Some(n + 1)
+        }
+    }) {
+        Ok(prev) => Some(prev + 1),
+        Err(_) => {
+            PROCESS_STICKY.store(false, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
 unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) {
     let cur = count.load(Ordering::Relaxed);
-    if cur < STICKY_THRESHOLD && (cur & OVERFLOW_GUARD_BIT) != 0 {
+    if cur >= STICKY_THRESHOLD {
+        return;
+    }
+    if (cur & OVERFLOW_GUARD_BIT) != 0 {
         count.swap(STICKY_SENTINEL, Ordering::AcqRel);
         return;
     }
@@ -1382,18 +1449,51 @@ unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) {
         if !PROCESS_STICKY.load(Ordering::Relaxed) {
             return;
         }
+        let max_promotions = sticky_max_promotions();
+        if max_promotions == 0 {
+            PROCESS_STICKY.store(false, Ordering::Relaxed);
+            return;
+        }
+        let mut claimed_total: Option<usize> = None;
+        let mut promoted = false;
         #[allow(deprecated)]
-        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |c| {
+        let res = count.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |c| {
             if c >= STICKY_THRESHOLD || (c & TID_MASK) == my_tid_bits {
                 return None;
             }
+            if (c & OVERFLOW_GUARD_BIT) != 0 {
+                promoted = false;
+                return Some(STICKY_SENTINEL);
+            }
             let hits = (c & HITS_MASK) >> HITS_SHIFT;
             if hits >= CROSS_STICKY_HITS {
+                if claimed_total.is_none() {
+                    match try_claim_sticky_slot(max_promotions) {
+                        Some(total) => claimed_total = Some(total),
+                        None => return None,
+                    }
+                }
+                promoted = true;
                 Some(STICKY_SENTINEL)
             } else {
+                promoted = false;
                 Some((c & !(HITS_MASK | TID_MASK)) | ((hits + 1) << HITS_SHIFT) | my_tid_bits)
             }
         });
+        if let Some(new_total) = claimed_total {
+            if res.is_ok() && promoted {
+                if new_total >= max_promotions {
+                    PROCESS_STICKY.store(false, Ordering::Relaxed);
+                }
+            } else {
+                // Lost the promotion race (e.g. another thread already promoted or hit
+                // OVERFLOW_GUARD_BIT): refund the claimed slot without underflow.
+                #[allow(deprecated)]
+                let _ = STICKY_PROMOTIONS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    n.checked_sub(1)
+                });
+            }
+        }
     }
 }
 
@@ -2191,6 +2291,7 @@ mod tests {
 
     #[test]
     fn test_immortal_and_concurrent_drop_unique_raw() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
         #[derive(Copy, Clone)]
         struct SendRaw(*mut u8);
         unsafe impl Send for SendRaw {}
@@ -2273,6 +2374,7 @@ mod tests {
 
     #[test]
     fn test_mark_immortal_concurrent_race() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
         let threads = if cfg!(miri) { 3 } else { 8 };
         let iters = if cfg!(miri) { 20 } else { 4000 };
         let trigger = if cfg!(miri) { 5 } else { 100 };
@@ -2561,20 +2663,26 @@ mod tests {
             let hot_raw = hot.as_raw_u8();
             let _first_clone = hot.clone();
             let barrier = Arc::new(std::sync::Barrier::new(4));
-            let hot_iters = if cfg!(miri) { 40_usize } else { 1000_usize };
+            let sync_rounds = (CROSS_STICKY_HITS as usize) + 6;
+            let hot_iters = if cfg!(miri) { sync_rounds } else { 1000_usize };
             let mut handles = Vec::new();
             for _ in 0..4 {
                 let p = hot.clone();
                 let b = barrier.clone();
                 handles.push(
                     thread::Builder::new()
-                        .stack_size(16 * 1024 * 1024)
+                        .stack_size(if cfg!(miri) { 2 * 1024 * 1024 } else { 16 * 1024 * 1024 })
                         .spawn(move || {
                             b.wait();
-                            for _ in 0..hot_iters {
+                            for round in 0..hot_iters {
                                 let c = p.clone();
                                 std::hint::black_box(&*c);
                                 drop(c);
+                                // Synchronize the opening rounds so cooperative schedulers
+                                // (Miri) deterministically interleave > CROSS_STICKY_HITS times.
+                                if round < sync_rounds {
+                                    b.wait();
+                                }
                             }
                             drop(p);
                         })
@@ -2601,7 +2709,7 @@ mod tests {
                 let p = normal.clone();
                 handles.push(
                     thread::Builder::new()
-                        .stack_size(16 * 1024 * 1024)
+                        .stack_size(if cfg!(miri) { 2 * 1024 * 1024 } else { 16 * 1024 * 1024 })
                         .spawn(move || {
                             for _ in 0..post_iters {
                                 let c = p.clone();
@@ -2620,6 +2728,288 @@ mod tests {
             drop(normal);
         }
         assert_eq!(post_drops.load(Ordering::SeqCst), 1);
+    }
+
+    struct DistinctTidWorker<T: Send + Sync + 'static> {
+        main_tid: u32,
+        cmd_tx: Option<std::sync::mpsc::Sender<PerceusPtr<T>>>,
+        ack_rx: std::sync::mpsc::Receiver<()>,
+        handle: Option<thread::JoinHandle<()>>,
+        rejected: Vec<(std::sync::mpsc::Sender<PerceusPtr<T>>, thread::JoinHandle<()>)>,
+    }
+
+    impl<T: Send + Sync + 'static> DistinctTidWorker<T> {
+        fn spawn() -> Self {
+            let main_tid = stack_tid_bits();
+            let mut rejected = Vec::new();
+            let stack_sz = if cfg!(miri) { 2 * 1024 * 1024 } else { 16 * 1024 * 1024 };
+            loop {
+                let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<PerceusPtr<T>>();
+                let (tid_tx, tid_rx) = std::sync::mpsc::channel::<u32>();
+                let (ack_tx, ack_rx) = std::sync::mpsc::channel::<()>();
+                let h = thread::Builder::new()
+                    .stack_size(stack_sz)
+                    .spawn(move || {
+                        let _ = tid_tx.send(stack_tid_bits());
+                        while let Ok(p) = cmd_rx.recv() {
+                            let c = p.clone();
+                            std::hint::black_box(&*c);
+                            drop(c);
+                            drop(p);
+                            let _ = ack_tx.send(());
+                        }
+                    })
+                    .unwrap();
+                let worker_tid = tid_rx.recv().unwrap();
+                if worker_tid != main_tid || rejected.len() >= 16 {
+                    assert_ne!(worker_tid, main_tid, "failed to obtain distinct worker stack_tid_bits");
+                    return Self {
+                        main_tid,
+                        cmd_tx: Some(cmd_tx),
+                        ack_rx,
+                        handle: Some(h),
+                        rejected,
+                    };
+                }
+                rejected.push((cmd_tx, h));
+            }
+        }
+
+        fn run_handoffs(&self, ptr: &PerceusPtr<T>, handoffs: usize) {
+            let mut next_is_worker = (ptr.raw_count() & TID_MASK) == self.main_tid;
+            let tx = self.cmd_tx.as_ref().unwrap();
+            for _ in 0..handoffs {
+                if next_is_worker {
+                    // `stored_tid == main_tid` here (or already immortal), so cloning
+                    // on main does not add a spurious cross-thread handoff.
+                    tx.send(ptr.clone()).unwrap();
+                    self.ack_rx.recv().unwrap();
+                } else {
+                    let c = ptr.clone();
+                    std::hint::black_box(&*c);
+                    drop(c);
+                }
+                next_is_worker = !next_is_worker;
+            }
+        }
+    }
+
+    impl<T: Send + Sync + 'static> Drop for DistinctTidWorker<T> {
+        fn drop(&mut self) {
+            self.cmd_tx.take();
+            if let Some(h) = self.handle.take() {
+                h.join().unwrap();
+            }
+            for (tx, h) in self.rejected.drain(..) {
+                drop(tx);
+                h.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn test_auto_sticky_parse_max_promotions() {
+        assert_eq!(parse_sticky_max_promotions(None), CROSS_STICKY_DEFAULT_MAX_PROMOTIONS);
+        assert_eq!(parse_sticky_max_promotions(Some("0")), 0);
+        assert_eq!(parse_sticky_max_promotions(Some("128")), 128);
+        assert_eq!(
+            parse_sticky_max_promotions(Some("999999999")),
+            CROSS_STICKY_HARD_CEILING_PROMOTIONS
+        );
+        assert_eq!(parse_sticky_max_promotions(Some("")), CROSS_STICKY_DEFAULT_MAX_PROMOTIONS);
+        assert_eq!(parse_sticky_max_promotions(Some("-5")), CROSS_STICKY_DEFAULT_MAX_PROMOTIONS);
+        assert_eq!(parse_sticky_max_promotions(Some("abc")), CROSS_STICKY_DEFAULT_MAX_PROMOTIONS);
+    }
+
+    #[test]
+    fn test_auto_sticky_threshold_preserves_transient_pipeline_reclaim() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let transient_drops = Arc::new(AtomicUsize::new(0));
+        let hot_drops = Arc::new(AtomicUsize::new(0));
+        {
+            let _proc = PhaseArena::enter_process();
+            assert!(is_process_sticky());
+            assert_eq!(STICKY_PROMOTIONS.load(Ordering::SeqCst), 0);
+
+            let worker = DistinctTidWorker::<(String, DropTracker)>::spawn();
+
+            // Transient pipeline objects handed off up to CROSS_STICKY_HITS times
+            // must stay reclaimable, consume zero sticky budget, and drop 100% cleanly.
+            for hops in [1_usize, 2, 4, CROSS_STICKY_HITS as usize] {
+                let p = PerceusPtr::new((format!("pipeline-{hops}"), DropTracker(transient_drops.clone())));
+                let keep = p.clone();
+                worker.run_handoffs(&p, hops);
+                assert!(
+                    !p.is_immortal(),
+                    "transient object with {hops} cross-thread handoffs must stay reclaimable"
+                );
+                assert_eq!(STICKY_PROMOTIONS.load(Ordering::SeqCst), 0);
+                drop(keep);
+                drop(p);
+            }
+            assert_eq!(transient_drops.load(Ordering::SeqCst), 4);
+
+            // Crossing CROSS_STICKY_HITS + 1 handoffs promotes exactly once and accounts 1 slot.
+            let hot = PerceusPtr::new((String::from("hot-global"), DropTracker(hot_drops.clone())));
+            let hot_raw = hot.as_raw_u8();
+            let keep = hot.clone();
+            worker.run_handoffs(&hot, CROSS_STICKY_HITS as usize);
+            assert!(!hot.is_immortal(), "must not promote before CROSS_STICKY_HITS + 1 handoffs");
+            worker.run_handoffs(&hot, 1);
+            assert!(hot.is_immortal(), "must promote on handoff CROSS_STICKY_HITS + 1");
+            assert_eq!(STICKY_PROMOTIONS.load(Ordering::SeqCst), 1);
+            drop(keep);
+            drop(hot);
+            assert_eq!(hot_drops.load(Ordering::SeqCst), 0);
+            unsafe { PerceusPtr::<(String, DropTracker)>::drop_unique_raw(hot_raw) };
+            assert_eq!(hot_drops.load(Ordering::SeqCst), 1);
+            PhaseArena::exit_process();
+        }
+    }
+
+    #[test]
+    fn test_auto_sticky_global_promotion_cap_bounds_promotions_and_reclaims_rest() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let max_cap = sticky_max_promotions();
+        assert!(max_cap >= 2, "test requires default sticky cap >= 2");
+
+        // 1. Sequential cap exhaustion: allow exactly 2 promotions, verify PROCESS_STICKY
+        //    automatically disables once reached and all subsequent objects reclaim 100%.
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut promoted_raws = Vec::new();
+        {
+            let _proc = PhaseArena::enter_process();
+            assert!(is_process_sticky());
+            STICKY_PROMOTIONS.store(max_cap - 2, Ordering::SeqCst);
+
+            let worker = DistinctTidWorker::<(Vec<f64>, DropTracker)>::spawn();
+            for i in 0..6_usize {
+                let p = PerceusPtr::new((vec![i as f64, -0.0, f64::NAN], DropTracker(drops.clone())));
+                let raw = p.as_raw_u8();
+                let keep = p.clone();
+                worker.run_handoffs(&p, (CROSS_STICKY_HITS as usize) + 2);
+                if i < 2 {
+                    assert!(p.is_immortal(), "object {i} within remaining budget must promote");
+                    promoted_raws.push(raw);
+                } else {
+                    assert!(!p.is_immortal(), "object {i} after cap exhaustion must remain reclaimable");
+                }
+                if i == 1 {
+                    assert!(!is_process_sticky(), "PROCESS_STICKY must auto-disable at cap");
+                    assert_eq!(STICKY_PROMOTIONS.load(Ordering::SeqCst), max_cap);
+                }
+                drop(keep);
+                drop(p);
+            }
+            // All 4 post-cap objects dropped immediately; only the 2 promoted objects stay pinned.
+            assert_eq!(drops.load(Ordering::SeqCst), 4);
+            assert_eq!(STICKY_PROMOTIONS.load(Ordering::SeqCst), max_cap);
+
+            // Overflow guard safety invariant MUST still promote even after sticky cap exhaustion.
+            let ov_drops = Arc::new(AtomicUsize::new(0));
+            let ov = PerceusPtr::new(DropTracker(ov_drops.clone()));
+            let ov_raw = ov.as_raw_u8();
+            let my_tid = stack_tid_bits();
+            unsafe {
+                ov.set_raw_count(SHARED_BIT | my_tid | OVERFLOW_GUARD_BIT);
+                let c = ov.clone();
+                assert!(ov.is_immortal(), "OVERFLOW_GUARD_BIT must remain unconditional after sticky cap");
+                drop(c);
+                drop(ov);
+                assert_eq!(ov_drops.load(Ordering::SeqCst), 0);
+                PerceusPtr::<DropTracker>::drop_unique_raw(ov_raw);
+            }
+            assert_eq!(ov_drops.load(Ordering::SeqCst), 1);
+            assert_eq!(STICKY_PROMOTIONS.load(Ordering::SeqCst), max_cap);
+
+            PhaseArena::exit_process();
+        }
+        for raw in promoted_raws {
+            unsafe { PerceusPtr::<(Vec<f64>, DropTracker)>::drop_unique_raw(raw) };
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 6);
+
+        // 2. Fresh enter_process() resets the promotion counter cleanly, and a concurrent
+        //    multi-thread race for the final single budget slot promotes at most 1 object.
+        let race_drops = Arc::new(AtomicUsize::new(0));
+        let mut race_promoted_raws = Vec::new();
+        {
+            let _proc = PhaseArena::enter_process();
+            assert!(is_process_sticky());
+            assert_eq!(STICKY_PROMOTIONS.load(Ordering::SeqCst), 0);
+            STICKY_PROMOTIONS.store(max_cap - 1, Ordering::SeqCst);
+
+            let worker = DistinctTidWorker::<(i64, DropTracker)>::spawn();
+            let mut objs = Vec::new();
+            let mut keeps = Vec::new();
+            for i in 0..4_i64 {
+                let p = PerceusPtr::new((i, DropTracker(race_drops.clone())));
+                let k = p.clone();
+                // Prime each object right to the threshold (`hits == CROSS_STICKY_HITS`)
+                // so the very next cross-thread clone races directly on the last budget slot.
+                worker.run_handoffs(&p, CROSS_STICKY_HITS as usize);
+                assert!(!p.is_immortal());
+                objs.push(p);
+                keeps.push(k);
+            }
+            drop(worker);
+
+            // Spawn 4 threads with a barrier so all 4 race simultaneously on distinct objects.
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let stack_sz = if cfg!(miri) { 2 * 1024 * 1024 } else { 16 * 1024 * 1024 };
+            let main_tid = stack_tid_bits();
+            let mut handles = Vec::new();
+            for p in &objs {
+                let c = p.clone();
+                let b = barrier.clone();
+                handles.push(
+                    thread::Builder::new()
+                        .stack_size(stack_sz)
+                        .spawn(move || {
+                            let distinct = stack_tid_bits() != main_tid;
+                            b.wait();
+                            let x = c.clone();
+                            std::hint::black_box(&*x);
+                            drop(x);
+                            drop(c);
+                            distinct
+                        })
+                        .unwrap(),
+                );
+            }
+            let mut distinct_racers = 0_usize;
+            for h in handles {
+                if h.join().unwrap() {
+                    distinct_racers += 1;
+                }
+            }
+            let mut promoted_count = 0_usize;
+            for (p, k) in objs.into_iter().zip(keeps.into_iter()) {
+                let raw = p.as_raw_u8();
+                let imm = p.is_immortal();
+                if imm {
+                    promoted_count += 1;
+                    race_promoted_raws.push(raw);
+                }
+                drop(k);
+                drop(p);
+            }
+            assert!(
+                promoted_count <= 1,
+                "concurrent race for 1 remaining budget slot promoted {promoted_count} objects"
+            );
+            if distinct_racers > 0 {
+                assert_eq!(promoted_count, 1, "at least one distinct racer must claim the last slot");
+                assert!(!is_process_sticky(), "PROCESS_STICKY must flip false after last slot");
+            }
+            assert!(STICKY_PROMOTIONS.load(Ordering::SeqCst) <= max_cap);
+            assert_eq!(race_drops.load(Ordering::SeqCst), 4 - promoted_count);
+            PhaseArena::exit_process();
+        }
+        for raw in race_promoted_raws {
+            unsafe { PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(raw) };
+        }
+        assert_eq!(race_drops.load(Ordering::SeqCst), 4);
     }
 
     #[test]
