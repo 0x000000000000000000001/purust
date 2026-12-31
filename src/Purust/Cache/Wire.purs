@@ -163,6 +163,8 @@ type GlobalCacheState =
   { contextKey :: String
   , monoSigByMod :: Map String String
   , recordTypesByMod :: Map String String
+  , monoSpecIndex :: Map String (Set String)
+  , crossMonoTagByMod :: Map String String
   , typedRecordLayouts :: TypedRecordLayouts
   }
 
@@ -636,6 +638,8 @@ encodeGlobalState st = do
   writeStr w st.contextKey
   writeMap w writeStr writeStr st.monoSigByMod
   writeMap w writeStr writeStr st.recordTypesByMod
+  writeMap w writeStr (\w' ks -> writeSet w' writeStr ks) st.monoSpecIndex
+  writeMap w writeStr writeStr st.crossMonoTagByMod
   writeMap w writeStr (\w' fm -> writeMap w' writeStr writeRecordFieldKind fm) (copyLayoutsOf st.typedRecordLayouts)
   writeMap w writeStr (\w' fm -> writeMap w' writeStr writeRecordRefFieldKind fm) (refLayoutsOf st.typedRecordLayouts)
   writeSet w writeStr (blockedEnumsOf st.typedRecordLayouts)
@@ -650,6 +654,8 @@ decodeGlobalState bytes = openWireReader bytes >>= case _ of
     contextKey <- readStr wr.r
     monoSigByMod <- readMap wr.r readStr readStr
     recordTypesByMod <- readMap wr.r readStr readStr
+    monoSpecIndex <- readMap wr.r readStr (\r' -> readSet r' readStr)
+    crossMonoTagByMod <- readMap wr.r readStr readStr
     copyLayouts <- readMap wr.r readStr (\r' -> readMap r' readStr readRecordFieldKind)
     refLayouts <- readMap wr.r readStr (\r' -> readMap r' readStr readRecordRefFieldKind)
     blockedEnums <- readSet wr.r readStr
@@ -658,7 +664,7 @@ decodeGlobalState bytes = openWireReader bytes >>= case _ of
     let typedRecordLayouts = TypedRecordLayouts { copy: copyLayouts, ref: refLayouts, blockedEnums, boxableRecordStructs, wideMaybeFields }
     done <- wireReaderAtEnd wr
     pure $ if not done then Nothing else Just
-      { contextKey, monoSigByMod, recordTypesByMod, typedRecordLayouts }
+      { contextKey, monoSigByMod, recordTypesByMod, monoSpecIndex, crossMonoTagByMod, typedRecordLayouts }
 
 hashImplementations :: BackendImplementations -> Effect (Array ImplHash)
 hashImplementations impls = do

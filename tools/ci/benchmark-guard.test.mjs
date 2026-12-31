@@ -7,6 +7,7 @@ import {
   canonicalLabel,
   computeMacro40RunnerScale,
   evaluateAbComparison,
+  evaluateBuildProfiles,
   evaluateCalibratedGuard,
   geoMean,
   parseBenchmarks,
@@ -189,4 +190,34 @@ test("evaluateCalibratedGuard enforces Layer-1 code size (+2% warn / +5% fail) a
   assert.equal(alerted.warnings.length, 1);
   assert.equal(alerted.runtimeNeedsAb, true);
   assert.equal(alerted.compileNeedsAb, true);
+});
+
+test("evaluateBuildProfiles catches prepare_ms explosions and fast_path regressions", () => {
+  const clean = evaluateBuildProfiles({
+    currentHost: "native",
+    relProf: { status: "completed", prepare_ms: 1200 },
+    warmProf: { status: "completed", fast_path: true, cache_misses: 0, prepare_ms: 150 },
+    incProf: { status: "completed", fast_path: true, cache_misses: 1, prepare_ms: 180 },
+  });
+  assert.deepEqual(clean, []);
+
+  const regressed = evaluateBuildProfiles({
+    currentHost: "native",
+    relProf: { status: "completed", prepare_ms: 18000 },
+    warmProf: { status: "completed", fast_path: false, cache_misses: 2, prepare_ms: 6500 },
+    incProf: { status: "completed", fast_path: false, cache_misses: 5, prepare_ms: 13000 },
+  });
+  assert.equal(regressed.length, 7);
+  assert.match(regressed.join("\n"), /cold Release prepare_ms/);
+  assert.match(regressed.join("\n"), /warm no-op expected fast_path === true/);
+  assert.match(regressed.join("\n"), /1-file incremental literal edit expected fast_path === true/);
+
+  // JS host has no native cache; still enforces cold Release prepare_ms ceiling and valid warm/inc JSON.
+  const jsClean = evaluateBuildProfiles({
+    currentHost: "js",
+    relProf: { status: "completed", prepare_ms: 2000 },
+    warmProf: { status: "completed", fast_path: false, cache_misses: 300, prepare_ms: 2000 },
+    incProf: { status: "completed", fast_path: false, cache_misses: 300, prepare_ms: 2000 },
+  });
+  assert.deepEqual(jsClean, []);
 });

@@ -75,6 +75,8 @@ const parseArgs = (argv) => {
     maxCompileReleaseMs: 60000,
     maxCompileWarmMs: 25000,
     maxCompileDevMs: 45000,
+    maxPrepareReleaseMs: 15000,
+    maxPrepareWarmMs: 5000,
     maxSingleModuleMs: 15000,
     maxCargoBuildMs: 360000,
     codeSizeWarnRatio: 1.02,
@@ -432,6 +434,48 @@ export const resolvePlatformBaseline = (baseline, currentPlatform) => {
   return null;
 };
 
+export const evaluateBuildProfiles = ({ currentHost, relProf, warmProf, incProf, opts = {} }) => {
+  const maxPrepareReleaseMs = opts.maxPrepareReleaseMs ?? 15000;
+  const maxPrepareWarmMs = opts.maxPrepareWarmMs ?? 5000;
+  const failures = [];
+
+  if (relProf && typeof relProf.prepare_ms === "number" && relProf.prepare_ms > maxPrepareReleaseMs) {
+    failures.push(`Layer 1: cold Release prepare_ms ${relProf.prepare_ms} ms > ${maxPrepareReleaseMs} ms`);
+  }
+
+  if (!warmProf || warmProf.status !== "completed") {
+    failures.push("Layer 1: missing or incomplete --profile-build JSON in warm no-op compile");
+  } else if (currentHost === "native") {
+    if (warmProf.fast_path !== true) {
+      failures.push(`Layer 1: warm no-op expected fast_path === true, got ${warmProf.fast_path}`);
+    }
+    if (typeof warmProf.cache_misses === "number" && warmProf.cache_misses !== 0) {
+      failures.push(`Layer 1: warm no-op expected cache_misses === 0, got ${warmProf.cache_misses}`);
+    }
+    if (typeof warmProf.prepare_ms === "number" && warmProf.prepare_ms > maxPrepareWarmMs) {
+      failures.push(`Layer 1: warm no-op prepare_ms ${warmProf.prepare_ms} ms > ${maxPrepareWarmMs} ms`);
+    }
+  }
+
+  if (incProf !== undefined) {
+    if (!incProf || incProf.status !== "completed") {
+      failures.push("Layer 1: missing or incomplete --profile-build JSON in 1-file incremental compile");
+    } else if (currentHost === "native") {
+      if (incProf.fast_path !== true) {
+        failures.push(`Layer 1: 1-file incremental literal edit expected fast_path === true, got ${incProf.fast_path}`);
+      }
+      if (typeof incProf.cache_misses === "number" && incProf.cache_misses !== 1) {
+        failures.push(`Layer 1: 1-file incremental literal edit expected cache_misses === 1, got ${incProf.cache_misses}`);
+      }
+      if (typeof incProf.prepare_ms === "number" && incProf.prepare_ms > maxPrepareWarmMs) {
+        failures.push(`Layer 1: 1-file incremental prepare_ms ${incProf.prepare_ms} ms > ${maxPrepareWarmMs} ms`);
+      }
+    }
+  }
+
+  return failures;
+};
+
 export const evaluateCalibratedGuard = ({
   evaluateMetric,
   thresholds,
@@ -692,13 +736,15 @@ async function main() {
       `[bench-guard] polypurs: ${polypursDir} (entry: ${entryModule}, ${expectedCount} cases, probe=${initProbe.kind} cpu=${Number(initProbe.cpu_ms).toFixed(1)}ms mem=${Number(initProbe.mem_ms).toFixed(1)}ms)`,
     );
 
-    // 1. Cold Release compile with --profile-build, interleaved with universal C11 probe
+    // 1. Cold Release compile with --profile-build, interleaved with universal C11 probe.
+    // `work` is a fresh temporary directory, so omitting `--force` keeps step 1 100% cold
+    // while populating `.purust-cache` + `global-state.bin` for the native warm/incremental checks.
     const relOut = path.join(work, "out-release");
     const relMeasured = measureInterleaved(
       () => {
         const res = invokePurust(
           opts.bin,
-          ["--spago", "--main", entryModule, "--out", relOut, "--force", "--profile-build"],
+          ["--spago", "--main", entryModule, "--out", relOut, "--profile-build"],
           work,
           180000,
         );
@@ -733,7 +779,7 @@ async function main() {
       );
     }
 
-    // 2. Warm incremental no-op run (mtime preservation + universal probe interleaved)
+    // 2. Warm incremental no-op run (mtime preservation + --profile-build + universal probe interleaved)
     const sampleFile = path.join(relOut, "src/main.rs");
     const mtimeBefore = fs.statSync(sampleFile).mtimeMs;
     const warmMeasured = measureInterleaved(
@@ -749,9 +795,11 @@ async function main() {
       { profile: "composite", rounds: 1, warmup: 0, cacheDir: probeCacheDir },
     );
     const warmRes = warmMeasured.payload;
+    let warmProf = null;
     if (warmRes.status !== 0) {
       failures.push(`Layer 1: warm incremental compile failed: ${warmRes.stderr}`);
     } else {
+      warmProf = parseCompileOutput(warmRes.stderr).profile;
       const mtimeAfter = fs.statSync(sampleFile).mtimeMs;
       if (mtimeAfter !== mtimeBefore) {
         failures.push("Layer 1: warm incremental no-op modified unchanged src/main.rs mtime");
@@ -870,6 +918,39 @@ async function main() {
       macro40GeomeanVsC = Number(geoMean(ratios).toFixed(4));
     }
 
+    // 6b. 1-file incremental Release literal edit on entry module (run after runtime
+    // validation so relOut/binPath stay untouched during oracle & ABBA checks).
+    const entrySrcPath = path.join(work, "src", `${entryModule}.purs`);
+    let incProf = null;
+    let incCompileMs = null;
+    if (fs.existsSync(entrySrcPath)) {
+      const origEntrySrc = fs.readFileSync(entrySrcPath, "utf8");
+      const editedEntrySrc = origEntrySrc.replace(/"([^"\n\\]{4,})"/, '"$1 [inc]"');
+      if (editedEntrySrc !== origEntrySrc) {
+        try {
+          fs.writeFileSync(entrySrcPath, editedEntrySrc, "utf8");
+          const incRes = invokePurust(
+            opts.bin,
+            ["--spago", "--main", entryModule, "--out", relOut, "--profile-build"],
+            work,
+            120000,
+          );
+          incCompileMs = Math.round(incRes.wallMs);
+          if (incRes.status !== 0) {
+            failures.push(`Layer 1: 1-file incremental literal compile failed: ${incRes.stderr}`);
+          } else {
+            incProf = parseCompileOutput(incRes.stderr).profile;
+            if (incCompileMs > opts.maxCompileWarmMs) {
+              failures.push(`Layer 2: 1-file incremental compile ${incCompileMs} ms > ${opts.maxCompileWarmMs} ms`);
+            }
+          }
+        } finally {
+          fs.writeFileSync(entrySrcPath, origEntrySrc, "utf8");
+        }
+      }
+    }
+    failures.push(...evaluateBuildProfiles({ currentHost, relProf, warmProf, incProf, opts }));
+
     const existingBaseline = fs.existsSync(BASELINE_PATH)
       ? JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8"))
       : null;
@@ -886,9 +967,15 @@ async function main() {
           composite_ms: Number(initProbe.composite_ms),
         },
         compile_release_ms: relCompileMs,
+        compile_release_prepare_ms: relProf?.prepare_ms ?? null,
         compile_release_norm: relMeasured.normMedianRatio,
         compile_warm_ms: warmCompileMs,
+        compile_warm_prepare_ms: warmProf?.prepare_ms ?? null,
+        compile_warm_fast_path: warmProf?.fast_path ?? null,
         compile_warm_norm: warmMeasured.normMedianRatio,
+        compile_inc_literal_ms: incCompileMs,
+        compile_inc_literal_prepare_ms: incProf?.prepare_ms ?? null,
+        compile_inc_literal_fast_path: incProf?.fast_path ?? null,
         compile_dev_ms: devCompileMs,
         compile_dev_norm: devMeasured ? devMeasured.normMedianRatio : null,
         cargo_build_release_ms: cargoBuildMs,
@@ -908,9 +995,15 @@ async function main() {
         code_size: codeSize,
         universal_probe: existingPlatforms[currentPlatform].universal_probe,
         compile_release_ms: relCompileMs,
+        compile_release_prepare_ms: relProf?.prepare_ms ?? null,
         compile_release_norm: relMeasured.normMedianRatio,
         compile_warm_ms: warmCompileMs,
+        compile_warm_prepare_ms: warmProf?.prepare_ms ?? null,
+        compile_warm_fast_path: warmProf?.fast_path ?? null,
         compile_warm_norm: warmMeasured.normMedianRatio,
+        compile_inc_literal_ms: incCompileMs,
+        compile_inc_literal_prepare_ms: incProf?.prepare_ms ?? null,
+        compile_inc_literal_fast_path: incProf?.fast_path ?? null,
         compile_dev_ms: devCompileMs,
         compile_dev_norm: devMeasured ? devMeasured.normMedianRatio : null,
         rust_cal_ms: rustCal.cal_ms,
@@ -1179,9 +1272,15 @@ async function main() {
         composite_ms: Number(initProbe.composite_ms),
       },
       compile_release_ms: relCompileMs,
+      compile_release_prepare_ms: relProf?.prepare_ms ?? null,
       compile_release_probe: formatProbeSummary(relMeasured),
       compile_warm_ms: warmCompileMs,
+      compile_warm_prepare_ms: warmProf?.prepare_ms ?? null,
+      compile_warm_fast_path: warmProf?.fast_path ?? null,
       compile_warm_probe: formatProbeSummary(warmMeasured),
+      compile_inc_literal_ms: incCompileMs,
+      compile_inc_literal_prepare_ms: incProf?.prepare_ms ?? null,
+      compile_inc_literal_fast_path: incProf?.fast_path ?? null,
       compile_dev_ms: devCompileMs,
       compile_dev_probe: formatProbeSummary(devMeasured),
       slowest_module: slowestMod,
@@ -1214,9 +1313,10 @@ async function main() {
       "| --- | ---: | ---: |",
       `| Universal probe (\`${initProbe.kind}\`, \`${currentPlatform}\`) | cpu ${Number(initProbe.cpu_ms).toFixed(1)} ms, mem ${Number(initProbe.mem_ms).toFixed(1)} ms | composite ${Number(initProbe.composite_ms).toFixed(1)} ms |`,
       `| Modules compiled (\`${entryModule}\`) | ${report.modules} | >= 200 |`,
-      `| Cold Release \`purust\` compile | ${report.compile_release_ms} ms (norm ${relMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileReleaseMs} ms${platformBaseline?.compile_release_norm ? ` (base norm ${platformBaseline.compile_release_norm.toFixed(2)}x, +15% fail)` : ""} |`,
+      `| Cold Release \`purust\` compile | ${report.compile_release_ms} ms (prepare ${relProf?.prepare_ms ?? "?"} ms, norm ${relMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileReleaseMs} ms (prepare <= ${opts.maxPrepareReleaseMs} ms)${platformBaseline?.compile_release_norm ? ` (base norm ${platformBaseline.compile_release_norm.toFixed(2)}x, +15% fail)` : ""} |`,
       `| Slowest single module (\`${slowestMod.name}\`) | ${slowestMod.ms} ms | <= ${opts.maxSingleModuleMs} ms |`,
-      `| Warm incremental no-op | ${report.compile_warm_ms} ms (norm ${warmMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileWarmMs} ms (mtime preserved) |`,
+      `| Warm incremental no-op | ${report.compile_warm_ms} ms (prepare ${warmProf?.prepare_ms ?? "?"} ms, fast_path=${warmProf?.fast_path ?? "?"}, norm ${warmMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileWarmMs} ms (mtime preserved, prepare <= ${opts.maxPrepareWarmMs} ms) |`,
+      ...(incCompileMs !== null ? [`| 1-file incremental literal edit | ${incCompileMs} ms (prepare ${incProf?.prepare_ms ?? "?"} ms, fast_path=${incProf?.fast_path ?? "?"}, misses=${incProf?.cache_misses ?? "?"}) | <= ${opts.maxCompileWarmMs} ms (fast_path=true, misses=1, prepare <= ${opts.maxPrepareWarmMs} ms) |`] : []),
       ...(devCompileMs !== null ? [`| Cold \`--dev\` compile | ${devCompileMs} ms (norm ${devMeasured.normMedianRatio.toFixed(2)}x) | <= ${opts.maxCompileDevMs} ms |`] : []),
       `| \`cargo build --release\` | ${report.cargo_build_release_ms} ms | <= ${opts.maxCargoBuildMs} ms |`,
       `| Emitted Rust size | ${(codeSize.totalBytes / 1024).toFixed(1)} KiB (${codeSize.fileCount} files) | ${baseline ? `base ${(baseline.code_size.totalBytes / 1024).toFixed(1)} KiB (+2% warn / +5% fail)` : "baseline written"} |`,

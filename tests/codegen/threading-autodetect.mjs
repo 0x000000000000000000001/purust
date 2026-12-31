@@ -440,3 +440,35 @@ pub fn Bar_makeWildcard() -> Rc<Stream> { purust_stream_new_stream(true, false) 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('computeValueReachability scales linearly on large cyclic binding graphs without O(N^2) queue copies', () => {
+  const modCount = 200;
+  const bindingsPerMod = 30;
+  const mods = [];
+  for (let m = 0; m < modCount; m++) {
+    const modName = m === 0 ? 'Main' : `Big.M${m}`;
+    const exports = [];
+    const declRefs = [];
+    for (let b = 0; b < bindingsPerMod; b++) {
+      const ident = (m === 0 && b === 0) ? 'main' : `fn${b}`;
+      exports.push(ident);
+      const refs = [];
+      if (b + 1 < bindingsPerMod) refs.push({ mod: modName, ident: `fn${b + 1}` });
+      if (m + 1 < modCount) refs.push({ mod: `Big.M${m + 1}`, ident: `fn${b}` });
+      if (m > 0 && b === 0) refs.push({ mod: 'Main', ident: 'main' }); // cycle back-edge
+      if (m === modCount - 1 && b === bindingsPerMod - 1) {
+        refs.push({ mod: 'Effect.AVar', ident: 'new' });
+      }
+      declRefs.push([ident, refs]);
+    }
+    mods.push(sumMod(modName, exports, [], declRefs));
+  }
+  mods.push(sumMod('Effect.AVar', ['new'], ['new'], []));
+
+  const t0 = performance.now();
+  const res = computeValueReachability('Main')(mods);
+  const elapsedMs = performance.now() - t0;
+
+  assert.deepEqual(res.threadedReason, new Just('Effect.AVar'));
+  assert.ok(elapsedMs < 1000, `expected linear-time reachability (<1000ms for 6000 bindings in JS), got ${elapsedMs.toFixed(1)}ms`);
+});

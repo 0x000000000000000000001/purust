@@ -53,6 +53,9 @@ module Purust.Analysis.RecordLayoutKinds
   , isAllCopyRecord
   , isFlatArrayRecord
   , isInlineCopyRecord
+  , FfiTokenIndex
+  , emptyFfiTokenIndex
+  , indexFfiTokens
   ) where
 
 import Prelude
@@ -65,6 +68,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
@@ -466,3 +470,92 @@ matchesTargetRecordStruct structNameOf (TypedRecordLayouts r) targetSn propKeys 
          Just fm -> Set.fromFoldable propKeys == Set.fromFoldable (Map.keys fm)
          Nothing -> false
      else false
+
+type FfiTokenIndex =
+  { structIdents :: Set String
+  , doubleColonPaths :: Set String
+  }
+
+emptyFfiTokenIndex :: FfiTokenIndex
+emptyFfiTokenIndex = { structIdents: Set.empty, doubleColonPaths: Set.empty }
+
+-- | Pre-index all FFI Rust source in linear O(|content|) time so record-layout
+-- | and enum-blocking queries run in O(log K) instead of rescanning the full
+-- | concatenated FFI blob per struct and per data constructor.
+indexFfiTokens :: String -> FfiTokenIndex
+indexFfiTokens content
+  | String.null content = emptyFfiTokenIndex
+  | otherwise =
+      { structIdents:
+          Set.unions
+            [ collectPrefixedIdents "Record_" content
+            , collectPrefixedIdents "Typed" content
+            , collectPrefixedIdents "ClosedRecord_" content
+            ]
+      , doubleColonPaths: collectDoubleColonPaths content
+      }
+  where
+  isRustIdentChar c =
+    (c >= 'a' && c <= 'z')
+      || (c >= 'A' && c <= 'Z')
+      || (c >= '0' && c <= '9')
+      || c == '_'
+
+  endsWithIdentChar s
+    | String.null s = false
+    | otherwise =
+        let len = SCU.length s
+            lastStr = if len > 1 then SCU.drop (len - 1) s else s
+        in case SCU.toCharArray lastStr of
+          [ c ] -> isRustIdentChar c
+          _ -> false
+
+  leadingIdent s = SCU.takeWhile isRustIdentChar s
+
+  trailingIdent s
+    | String.null s = ""
+    | otherwise =
+        let len = SCU.length s
+            tailStr = if len > 512 then SCU.drop (len - 512) s else s
+            chars = SCU.toCharArray tailStr
+            n = Array.length chars
+            go idx
+              | idx < 0 = 0
+              | otherwise = case Array.index chars idx of
+                  Just c | isRustIdentChar c -> go (idx - 1)
+                  _ -> idx + 1
+            start = go (n - 1)
+        in if start >= n then "" else SCU.fromCharArray (Array.slice start n chars)
+
+  collectPrefixedIdents prefix src =
+    let parts = String.split (Pattern prefix) src
+        n = Array.length parts
+        go idx acc
+          | idx >= n = acc
+          | otherwise =
+              let prev = fromMaybe "" (Array.index parts (idx - 1))
+                  cur = fromMaybe "" (Array.index parts idx)
+                  precededByIdent = if String.null prev then idx > 1 else endsWithIdentChar prev
+                  acc' =
+                    if precededByIdent then acc
+                    else
+                      let rest = leadingIdent cur
+                      in if String.null rest then acc else Set.insert (prefix <> rest) acc
+              in go (idx + 1) acc'
+    in if n <= 1 then Set.empty else go 1 Set.empty
+
+  collectDoubleColonPaths src =
+    let parts = String.split (Pattern "::") src
+        n = Array.length parts
+        go idx acc
+          | idx >= n = acc
+          | otherwise =
+              let prev = fromMaybe "" (Array.index parts (idx - 1))
+                  cur = fromMaybe "" (Array.index parts idx)
+                  lhs = trailingIdent prev
+                  rhs = leadingIdent cur
+                  acc' =
+                    if String.null lhs || String.null rhs then acc
+                    else Set.insert (lhs <> "::" <> rhs) acc
+              in go (idx + 1) acc'
+    in if n <= 1 then Set.empty else go 1 Set.empty

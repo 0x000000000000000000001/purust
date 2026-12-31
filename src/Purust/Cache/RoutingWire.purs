@@ -19,6 +19,8 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.List (List(..), (:))
+import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -236,15 +238,15 @@ insertMaybeGpuExport mb m = case mb of
 
 transitiveDepOwners :: Map String (Array String) -> Array String -> Array String
 transitiveDepOwners depsByMod seeds =
-  Array.fromFoldable (go (Set.fromFoldable seeds) seeds)
+  Array.fromFoldable (go (Set.fromFoldable seeds) (List.fromFoldable seeds))
   where
-  go seen queue = case Array.uncons queue of
-    Nothing -> seen
-    Just { head: cur, tail } ->
+  go seen = case _ of
+    Nil -> seen
+    Cons cur tail ->
       let
         nextDeps = fromMaybe [] (Map.lookup cur depsByMod)
         step acc d =
           if Set.member d acc.s then acc
-          else { s: Set.insert d acc.s, q: Array.snoc acc.q d }
+          else { s: Set.insert d acc.s, q: d : acc.q }
         res = foldl step { s: seen, q: tail } nextDeps
       in go res.s res.q

@@ -2,7 +2,10 @@
 -- | shared between cold builds and incremental native cache hits.
 module Purust.Cache.ModuleSummary
   ( ModuleSummary
+  , FastPathCheck
   , computeModuleSummary
+  , computePreMonoHashes
+  , classifyFastPathDirty
   , hashGlobalLayout
   , emptyStubModule
   , scanCacheInput
@@ -52,6 +55,7 @@ import Purust.Analysis.ASTCollector as ASTCollector
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns)
 import Purust.Cache.Store (ModuleCacheInput)
+import Purust.Cache.Wire (GlobalCacheState)
 import Purust.Cargo.Deps (checkLegacyCargoSidecar)
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, blockedEnumsOf, boxableRecordStructsOf, copyLayoutsOf, refLayoutsOf, wideMaybeFieldsOf)
 import Purust.Cache.Bin as Bin
@@ -131,6 +135,38 @@ computeModuleSummary devMode mod@(Module m) source ffiContent = do
     , recordTypesHash
     }
 
+computePreMonoHashes :: Module Ann -> Effect { monoSigHash :: String, recordTypesHash :: String }
+computePreMonoHashes mod = do
+  let arities = buildGlobalArities (List.singleton mod)
+  monoSigHash <- computeMonoSigHash mod arities
+  recordTypesHash <- computeRecordTypesHash mod
+  pure { monoSigHash, recordTypesHash }
+
+type FastPathCheck =
+  { layouts :: TypedRecordLayouts
+  , callerMods :: Set String
+  , specIndex :: Map String (Set String)
+  , crossTags :: Map String String
+  }
+
+classifyFastPathDirty :: Int -> GlobalCacheState -> Array (Tuple String ModuleSummary) -> Maybe FastPathCheck
+classifyFastPathDirty orderedCount gst dirtySumsArr
+  | Map.size gst.monoSigByMod /= orderedCount = Nothing
+  | otherwise = map (\callerMods ->
+      { layouts: gst.typedRecordLayouts
+      , callerMods
+      , specIndex: gst.monoSpecIndex
+      , crossTags: gst.crossMonoTagByMod
+      }) (Array.foldl step (Just Set.empty) dirtySumsArr)
+  where
+  step acc (Tuple nm sum) = do
+    cSet <- acc
+    if Map.lookup nm gst.recordTypesByMod /= Just sum.recordTypesHash then Nothing
+    else case Map.lookup nm gst.monoSigByMod of
+      Just h | h == sum.monoSigHash -> Just cSet
+      Just h | h == ("CALLER:" <> sum.monoSigHash) -> Just (Set.insert nm cSet)
+      _ -> Nothing
+
 computeMonoSigHash :: Module Ann -> Map String ExprType -> Effect String
 computeMonoSigHash (Module m) arities = do
   tc <- Bin.newTypeHashCache
@@ -144,9 +180,12 @@ computeMonoSigHash (Module m) arities = do
     Bin.writeStr w' c.name
     writeArray w' (\w'' (Tuple n t) -> Bin.writeStr w'' n *> writeExprType w'' t) c.methods
   ) m.classDecls
-  let polyArities = Map.filter isPolyOrConstrained arities
+  let selfMod = unwrap m.name
+      selfPrefix = String.replaceAll (Pattern ".") (Replacement "_") selfMod <> "_"
+      polyArities = Map.filter isPolyOrConstrained arities
+      polyLocalNames = Set.fromFoldable (Array.mapMaybe (String.stripPrefix (Pattern selfPrefix)) (Array.fromFoldable (Map.keys polyArities)))
   writeMap w Bin.writeStr writeExprType polyArities
-  emitExtCallSites (unwrap m.name) w m.decls
+  emitExtCallSites selfMod polyLocalNames w m.decls
   Bin.sha256BinBytes <$> Bin.finishWriter w
 
 isPolyOrConstrained :: ExprType -> Boolean
@@ -165,8 +204,8 @@ isPolyOrConstrained = go
     TypeLam _ t -> go t
     _ -> false
 
-emitExtCallSites :: String -> Bin.BinWriter -> Array (Bind Ann) -> Effect Unit
-emitExtCallSites selfMod w decls = Array.foldM (\_ bn -> onBind bn) unit decls
+emitExtCallSites :: String -> Set String -> Bin.BinWriter -> Array (Bind Ann) -> Effect Unit
+emitExtCallSites selfMod polyLocalNames w decls = Array.foldM (\_ bn -> onBind bn) unit decls
   where
   onBind = case _ of
     NonRec (Binding _ _ e) -> onExpr e
@@ -176,13 +215,15 @@ emitExtCallSites selfMod w decls = Array.foldM (\_ bn -> onBind bn) unit decls
     Nothing -> Bin.writeStr w ""
   onExpr = case _ of
     ExprVar ann (Qualified (Just (ModuleName mn)) (Ident id_))
-      | mn /= selfMod -> Bin.writeStr w (mn <> "." <> id_) *> onAnn ann
+      | mn /= selfMod || Set.member id_ polyLocalNames -> Bin.writeStr w (mn <> "." <> id_) *> onAnn ann
+    ExprVar ann (Qualified Nothing (Ident id_))
+      | Set.member id_ polyLocalNames -> Bin.writeStr w (selfMod <> "." <> id_) *> onAnn ann
     ExprVar _ _ -> pure unit
     ExprLit _ lit -> Array.foldM (\_ e -> onExpr e) unit (Array.fromFoldable lit)
     ExprApp _ f x -> onExpr f *> onExpr x
     ExprAbs _ _ b -> onExpr b
     ExprTypeApp _ i ty -> onExpr i *> Bin.writeStr w "@" *> writeExprType w ty
-    ExprAccessor _ i _ -> onExpr i
+    ExprAccessor _ i field -> onExpr i *> Bin.writeStr w ("." <> field)
     ExprUpdate _ b ps -> onExpr b *> Array.foldM (\_ (Prop _ v) -> onExpr v) unit ps
     ExprConstructor _ _ _ _ -> pure unit
     ExprLet _ bs b -> Array.foldM (\_ bn -> onBind bn) unit bs *> onExpr b

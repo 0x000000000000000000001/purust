@@ -13,6 +13,8 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.List (List(..), (:))
+import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -184,7 +186,7 @@ data WorkItem
 computeValueReachability :: String -> Array ModuleReachabilitySummary -> ReachabilityResult
 computeValueReachability mainModule summaries =
   let
-    byName = Map.fromFoldable (map (\s -> Tuple s.name s) summaries)
+    byName = Map.fromFoldable (map (\s -> Tuple s.name { sum: s, foreignSet: Set.fromFoldable s.foreignNames }) summaries)
     keyToName = Map.fromFoldable (map (\s -> Tuple (modKeyOf s.name) s.name) summaries)
     resolveModKey mk = fromMaybe (String.replaceAll (Pattern "_") (Replacement ".") mk) (Map.lookup mk keyToName)
     specEntries = Array.mapMaybe (\s ->
@@ -192,10 +194,10 @@ computeValueReachability mainModule summaries =
       then Just (WorkBinding s.name "spec")
       else Nothing
     ) summaries
-    initialQueue = case Map.lookup mainModule byName of
+    initialQueue = List.fromFoldable $ case Map.lookup mainModule byName of
       Nothing -> map (\s -> WorkModuleWhole s.name) summaries
-      Just mainSum ->
-        if Map.member "main" mainSum.declRefs || Array.elem "main" mainSum.foreignNames then
+      Just { sum: mainSum, foreignSet } ->
+        if Map.member "main" mainSum.declRefs || Set.member "main" foreignSet then
           [ WorkBinding mainModule "main" ]
         else
           let roots = if Array.null mainSum.exports
@@ -222,80 +224,82 @@ computeValueReachability mainModule summaries =
       in if Set.member sym cur then Tuple st false
          else Tuple (st { reachableModules = Set.insert m st.reachableModules, visitedHelpers = Map.insert m (Set.insert sym cur) st.visitedHelpers }) true
 
+    pushRefs q refs = foldl (\acc r -> WorkBinding r.mod r.ident : acc) q refs
+
     enqueueSpecIfNeeded st m q =
       if m == "Test.Spec.Discovery" && not st.specAdded then
-        { st: st { specAdded = true }, q: q <> specEntries }
+        { st: st { specAdded = true }, q: foldl (flip Cons) q specEntries }
       else { st, q }
 
     stepFfiExport st m ffiSum targetName q =
       if not ffiSum.canSplit then
         let st1 = if ffiSum.wholeThreaded then st { ffiThreadedMods = Set.insert m st.ffiThreadedMods } else st
-            extra = map (\mk -> WorkModuleWhole (resolveModKey mk)) ffiSum.wholeCrates
-        in { st: st1, q: q <> extra }
+            q1 = foldl (\acc mk -> WorkModuleWhole (resolveModKey mk) : acc) q ffiSum.wholeCrates
+        in { st: st1, q: q1 }
       else
         let san = sanitizeIdentPure targetName
             matched = Array.filter (\e -> e.name == targetName || e.name == san || e.fullName == targetName) ffiSum.exports
         in foldl (\acc exp ->
           let st1 = if exp.threaded then acc.st { ffiThreadedMods = Set.insert m acc.st.ffiThreadedMods } else acc.st
-              crateItems = map (\mk ->
+              q1 = foldl (\qAcc mk ->
                 let dm = resolveModKey mk
                     syms = Array.mapMaybe (\hr -> if hr.modKey == mk then Just hr.sym else Nothing) exp.helperRefs
-                in if Array.null syms then [ WorkModuleWhole dm ]
-                   else map (WorkFfiHelper dm) syms
-              ) exp.crates
-          in { st: st1, q: acc.q <> Array.concat crateItems }
+                in if Array.null syms then WorkModuleWhole dm : qAcc
+                   else foldl (\qa sym -> WorkFfiHelper dm sym : qa) qAcc syms
+              ) acc.q exp.crates
+          in { st: st1, q: q1 }
         ) { st, q } matched
 
-    bfs st queue = case Array.uncons queue of
-      Nothing -> st
-      Just { head, tail } -> case head of
+    walk st = case _ of
+      Nil -> st
+      Cons head tail -> case head of
         WorkBinding m id_ ->
           let Tuple st0 isNew = addBinding st m id_
-          in if not isNew then bfs st0 tail
+          in if not isNew then walk st0 tail
              else
                let sp = enqueueSpecIfNeeded st0 m tail
                in case Map.lookup m byName of
-                 Nothing -> bfs sp.st sp.q
-                 Just s ->
+                 Nothing -> walk sp.st sp.q
+                 Just { sum: s, foreignSet } ->
                    let
-                     fromDecl = case Map.lookup id_ s.declRefs of
-                       Just refs -> map (\r -> WorkBinding r.mod r.ident) refs
-                       Nothing -> []
-                     isForeign = Array.elem id_ s.foreignNames
-                   in if isForeign then
-                        let res = stepFfiExport sp.st m s.ffiSummary id_ (sp.q <> fromDecl)
-                        in bfs res.st res.q
+                     q1 = case Map.lookup id_ s.declRefs of
+                       Just refs -> pushRefs sp.q refs
+                       Nothing -> sp.q
+                   in if Set.member id_ foreignSet then
+                        let res = stepFfiExport sp.st m s.ffiSummary id_ q1
+                        in walk res.st res.q
                       else
-                        bfs sp.st (sp.q <> fromDecl)
+                        walk sp.st q1
         WorkFfiHelper m sym ->
           let Tuple st0 isNew = addHelper st m sym
-          in if not isNew then bfs st0 tail
+          in if not isNew then walk st0 tail
              else
                let sp = enqueueSpecIfNeeded st0 m tail
                in case Map.lookup m byName of
-                 Nothing -> bfs sp.st sp.q
-                 Just s ->
+                 Nothing -> walk sp.st sp.q
+                 Just { sum: s } ->
                    let modPrefix = modKeyOf m <> "_"
                        shortSym = fromMaybe sym (String.stripPrefix (Pattern modPrefix) sym)
-                       fromDecl = case Map.lookup shortSym s.declRefs of
-                         Just refs -> map (\r -> WorkBinding r.mod r.ident) refs
-                         Nothing -> []
-                       res = stepFfiExport sp.st m s.ffiSummary sym (sp.q <> fromDecl)
-                   in bfs res.st res.q
+                       q1 = case Map.lookup shortSym s.declRefs of
+                         Just refs -> pushRefs sp.q refs
+                         Nothing -> sp.q
+                       res = stepFfiExport sp.st m s.ffiSummary sym q1
+                   in walk res.st res.q
         WorkModuleWhole m ->
-          if Set.member m st.visitedWhole then bfs st tail
+          if Set.member m st.visitedWhole then walk st tail
           else
             let st0 = st { reachableModules = Set.insert m st.reachableModules, visitedWhole = Set.insert m st.visitedWhole }
                 sp = enqueueSpecIfNeeded st0 m tail
             in case Map.lookup m byName of
-              Nothing -> bfs sp.st sp.q
-              Just s ->
-                let allIds = Array.fromFoldable (Map.keys s.declRefs) <> s.foreignNames
-                    st1 = if s.ffiSummary.wholeThreaded then sp.st { ffiThreadedMods = Set.insert m sp.st.ffiThreadedMods } else sp.st
-                    crateItems = map (\mk -> WorkModuleWhole (resolveModKey mk)) s.ffiSummary.wholeCrates
-                in bfs st1 (sp.q <> map (WorkBinding m) allIds <> crateItems)
+              Nothing -> walk sp.st sp.q
+              Just { sum: s } ->
+                let st1 = if s.ffiSummary.wholeThreaded then sp.st { ffiThreadedMods = Set.insert m sp.st.ffiThreadedMods } else sp.st
+                    q1 = foldl (\acc k -> WorkBinding m k : acc) sp.q (Map.keys s.declRefs)
+                    q2 = foldl (\acc fn -> WorkBinding m fn : acc) q1 s.foreignNames
+                    q3 = foldl (\acc mk -> WorkModuleWhole (resolveModKey mk) : acc) q2 s.ffiSummary.wholeCrates
+                in walk st1 q3
 
-    finalSt = bfs initState initialQueue
+    finalSt = walk initState initialQueue
     orderedMods = Set.toUnfoldable finalSt.reachableModules :: Array String
     byRuntimeMod = Array.find (\nm -> Set.member nm threadedRuntimeModules) orderedMods
     threadedReason = case byRuntimeMod of
@@ -308,3 +312,4 @@ computeValueReachability mainModule summaries =
     , reachableFfiHelpers: finalSt.visitedHelpers
     , threadedReason
     }
+

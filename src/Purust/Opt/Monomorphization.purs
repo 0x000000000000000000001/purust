@@ -14,12 +14,14 @@ module Purust.Opt.Monomorphization
   , monomorphizeLocalConstrained
   , monomorphizeLocalConstrainedWithInfo
   , monomorphizeModules
+  , rewriteCallerModule
   ) where
 
 import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldMap, foldl)
+import Data.Identity (Identity(..))
 import Data.List (List)
 import Data.List as List
 import Data.Map (Map)
@@ -31,10 +33,10 @@ import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Comment(..), Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Comment(..), Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Literal(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn.Usage (invalidateSourceUsageModule)
 import PureScript.Backend.Optimizer.FfiSupport (hashString)
-import PureScript.Backend.Optimizer.Monomorphize (Instantiation, collectInstantiations, getExprAnn, isStatic, monomorphize, transitiveCollect)
+import PureScript.Backend.Optimizer.Monomorphize (Instantiation, collectInstantiations, getExprAnn, isStatic, monomorphize, monomorphizeWith, specializationIndexLookup, transitiveCollectWith)
 import Purust.Frontend.MuHost as MuHost
 import Purust.Opt.AdtMonomorph (eligiblePolyAdtKeys)
 import Purust.Dependencies as Dependencies
@@ -105,7 +107,15 @@ monomorphizeLocalConstrained :: Map String ExprType -> List (Module Ann) -> List
 monomorphizeLocalConstrained globalTypes inputModules =
   (monomorphizeLocalConstrainedWithInfo globalTypes inputModules).modules
 
-monomorphizeLocalConstrainedWithInfo :: Map String ExprType -> List (Module Ann) -> { modules :: List (Module Ann), modifiedMods :: Set String, crossMonoSpecsByMod :: Map String (Array String) }
+monomorphizeLocalConstrainedWithInfo
+  :: Map String ExprType
+  -> List (Module Ann)
+  -> { modules :: List (Module Ann)
+     , modifiedMods :: Set String
+     , instantiatedMods :: Set String
+     , crossMonoSpecsByMod :: Map String (Array String)
+     , monoSpecIndex :: Map String (Set String)
+     }
 monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
   let
     foreignGlobals = collectForeignGlobals inputModules
@@ -136,31 +146,37 @@ monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
     globalAstMap = buildGlobalAstMap inputModules
     eligibleAstMap = Map.filter (not <<< isCtorBinding) (Map.filterKeys isEligible globalAstMap)
   in
-    if Map.isEmpty eligibleAstMap then { modules: inputModules, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
+    if Map.isEmpty eligibleAstMap then
+      { modules: inputModules, modifiedMods: Set.empty, instantiatedMods: Set.empty, crossMonoSpecsByMod: Map.empty, monoSpecIndex: Map.empty }
     else
       let
         modulesArr = List.toUnfoldable inputModules :: Array (Module Ann)
         mergeInstMap = Map.unionWith (Map.unionWith (\a b -> a { callers = Set.union a.callers b.callers }))
         perModInsts = MuHost.parMap (\mod -> collectInstantiations eligibleAstMap Map.empty mod) modulesArr
         rawInstantiations = Array.foldl mergeInstMap Map.empty perModInsts
-        -- Keep same-module instantiations for poly-ADT bindings, and both
-        -- same-module and cross-module instantiations for non-stdlib
-        -- typeclass-constrained bindings (e.g. Deferred/Monad helpers).
-        rawEligible = Map.mapMaybeWithKey (\qualifiedName typeMap ->
-          let defMod = definingModule qualifiedName
-              allowCross = isConstrainedName qualifiedName
-              kept = Map.filter (\info ->
-                not (Set.isEmpty info.callers)
-                  && (allowCross || Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String))
-              ) typeMap
-          in if Map.isEmpty kept then Nothing else Just kept
-        ) rawInstantiations
-        transInstantiations = transitiveCollect eligibleAstMap rawEligible
         knownModules = Array.foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modulesArr
         directImports = Array.foldl (\acc (Module m) ->
           Map.insert (unwrap m.name) (Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)) acc
         ) Map.empty modulesArr
         ancestorsMap = Dependencies.transitiveImports directImports
+        keepEligible qualifiedName typeMap =
+          let defMod = definingModule qualifiedName
+              isConstrained = isConstrainedName qualifiedName
+              allowed = Set.insert defMod (fromMaybe Set.empty (Map.lookup defMod ancestorsMap))
+              kept = Map.filterWithKey (\_ info ->
+                let sameModOnly = allArray (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
+                in not (Set.isEmpty info.callers)
+                  && (isConstrained || (sameModOnly && allArray (not <<< isStatic) info.normalArgs && allArray (not <<< containsFuncType) (Array.fromFoldable (Map.values info.subst))))
+                  && acyclicWithAllowed knownModules allowed info
+              ) typeMap
+              hasCrossCaller = not (allArray (\info -> allArray (_ == defMod) (Set.toUnfoldable info.callers :: Array String)) (Array.fromFoldable (Map.values kept)))
+          in if Map.isEmpty kept || (hasCrossCaller && Map.size kept > 4) then Nothing else Just kept
+        -- Drop cyclic, non-eligible poly-ADT, and already over-cap cross-module
+        -- instantiations before transitive expansion: transitiveCollect is
+        -- monotonic in both instantiation count and caller sets, so any entry
+        -- rejected here cannot survive keepEligible after expansion.
+        rawEligible = Map.mapMaybeWithKey keepEligible rawInstantiations
+        transInstantiations = transitiveCollectPar eligibleAstMap rawEligible
         originalNames = Set.unions
           [ Map.keys globalAstMap
           , foreignGlobals
@@ -169,17 +185,6 @@ monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
               in Array.foldl (\a decl -> Array.foldl (\a2 ctor -> Set.insert (modName <> "." <> ctor.name) a2) a decl.constructors) acc m.dataDecls
             ) Set.empty modulesArr
           ]
-        keepEligible qualifiedName typeMap =
-          let defMod = definingModule qualifiedName
-              isConstrained = isConstrainedName qualifiedName
-              kept = Map.filterWithKey (\_ info ->
-                let sameModOnly = Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
-                in not (Set.isEmpty info.callers)
-                  && (isConstrained || (sameModOnly && Array.all (not <<< isStatic) info.normalArgs && Array.all (not <<< containsFuncType) (Array.fromFoldable (Map.values info.subst))))
-                  && acyclicInstantiation knownModules ancestorsMap qualifiedName info
-              ) typeMap
-              hasCrossCaller = Array.any (\info -> Array.any (_ /= defMod) (Set.toUnfoldable info.callers :: Array String)) (Array.fromFoldable (Map.values kept))
-          in if Map.isEmpty kept || (hasCrossCaller && Map.size kept > 4) then Nothing else Just kept
         rawKeptInsts = Map.mapMaybeWithKey keepEligible (Map.filterKeys (\k -> Map.member k eligibleAstMap) transInstantiations)
         instantiations = pruneDanglingSpecializations originalNames rawKeptInsts
         instantiatedMods = Set.fromFoldable (map definingModule (Array.fromFoldable (Map.keys instantiations)))
@@ -205,9 +210,11 @@ monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
         affectedMods = Set.union instantiatedMods callerMods
         constrainedOrigs = Set.fromFoldable (Array.filter isConstrainedName (Array.fromFoldable (Map.keys instantiations)))
       in
-        if Map.isEmpty instantiations then { modules: inputModules, modifiedMods: Set.empty, crossMonoSpecsByMod: Map.empty }
+        if Map.isEmpty instantiations then
+          { modules: inputModules, modifiedMods: Set.empty, instantiatedMods: Set.empty, crossMonoSpecsByMod: Map.empty, monoSpecIndex: Map.empty }
         else
           let
+            monoSpecIndex = map Map.keys instantiations
             rewritten = List.fromFoldable $ MuHost.parMap (\mod@(Module m) ->
               let modName = unwrap m.name
               in if Set.member modName affectedMods
@@ -222,7 +229,17 @@ monomorphizeLocalConstrainedWithInfo globalTypes inputModules =
                       in Module (m' { exports = finalExports, comments = m'.comments <> extraComments })
                 else mod
             ) modulesArr
-          in { modules: rewritten, modifiedMods: affectedMods, crossMonoSpecsByMod }
+          in { modules: rewritten, modifiedMods: affectedMods, instantiatedMods, crossMonoSpecsByMod, monoSpecIndex }
+
+-- | Rewrite cross-module specialization call sites inside a caller-only module
+-- | (one that defines no specialized clones) using the persisted global
+-- | specialization index, preserving original exports.
+rewriteCallerModule :: Map String (Set String) -> Module Ann -> Module Ann
+rewriteCallerModule specIndex mod@(Module m)
+  | Map.isEmpty specIndex = mod
+  | otherwise =
+      case monomorphizeWith Map.empty (specializationIndexLookup specIndex) Map.empty (invalidateSourceUsageModule mod) of
+        Module m' -> Module (m' { exports = m.exports })
 
 singleUseConstrainedInlineComments
   :: ModuleName
@@ -406,7 +423,7 @@ monomorphizeModules globalTypes inputModules =
     globalAstMap = Map.filterKeys (not <<< flip Set.member intrinsicGlobals) (buildGlobalAstMap modules)
     rawInstantiations = foldl (collectInstantiations globalAstMap) Map.empty modules
     foreignGlobals = Set.union intrinsicGlobals (collectForeignGlobals modules)
-    transitiveInstantiations = transitiveCollect globalAstMap rawInstantiations
+    transitiveInstantiations = transitiveCollectPar globalAstMap rawInstantiations
     knownModules = foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modules
     directImports = foldl (\acc (Module m) ->
       Map.insert (unwrap m.name) (Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)) acc
@@ -493,95 +510,110 @@ definingModule :: String -> String
 definingModule qualifiedName =
   String.joinWith "." (Array.dropEnd 1 (String.split (Pattern ".") qualifiedName))
 
-acyclicInstantiation :: Set String -> Map String (Set String) -> String -> Instantiation -> Boolean
-acyclicInstantiation knownModules ancestorsMap qualifiedName info =
+transitiveCollectPar :: GlobalAstMap -> Map String (Map String Instantiation) -> Map String (Map String Instantiation)
+transitiveCollectPar astMap initialMap
+  | Map.isEmpty initialMap = initialMap
+  | otherwise = unwrap (transitiveCollectWith (\jobs -> Identity (MuHost.parMap (\j -> j unit) jobs)) astMap initialMap)
+
+allArray :: forall a. (a -> Boolean) -> Array a -> Boolean
+allArray pred arr = go 0 (Array.length arr)
+  where
+  go idx len
+    | idx >= len = true
+    | otherwise = case Array.index arr idx of
+        Just x -> if pred x then go (idx + 1) len else false
+        Nothing -> true
+
+acyclicWithAllowed :: Set String -> Set String -> Instantiation -> Boolean
+acyclicWithAllowed knownModules allowed info =
   let
-    defMod = definingModule qualifiedName
-    allowed = Set.insert defMod (fromMaybe Set.empty (Map.lookup defMod ancestorsMap))
-    refs = Set.intersection knownModules (instantiationModules info)
+    modAllowed mn = not (Set.member mn knownModules) || Set.member mn allowed
   in
-    Set.subset refs allowed
+    typeAllowed modAllowed info.instType
+      && allArray (typeAllowed modAllowed) (Array.fromFoldable (Map.values info.subst))
+      && allArray (exprAllowed modAllowed) info.dictArgs
+      && allArray (exprAllowed modAllowed) info.normalArgs
 
-instantiationModules :: Instantiation -> Set String
-instantiationModules info = Set.unions
-  [ typeModules info.instType
-  , foldMap exprModules info.dictArgs
-  , foldMap exprModules info.normalArgs
-  , foldMap typeModules (Map.values info.subst)
-  ]
+fqnAllowed :: (String -> Boolean) -> Array String -> Boolean
+fqnAllowed modAllowed fqn =
+  if Array.length fqn >= 2 then modAllowed (String.joinWith "." (Array.dropEnd 1 fqn))
+  else true
 
-annModules :: Ann -> Set String
-annModules (Ann ann) = case ann.type of
-  Just ty -> typeModules ty
-  Nothing -> Set.empty
+annAllowed :: (String -> Boolean) -> Ann -> Boolean
+annAllowed modAllowed (Ann ann) = maybe true (typeAllowed modAllowed) ann.type
 
-typeModules :: ExprType -> Set String
-typeModules = case _ of
-  ADT _ fqn args ->
-    let own = if Array.length fqn >= 2
-                then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn))
-                else Set.empty
-    in Set.union own (foldMap typeModules args)
-  Func args ret -> Set.union (foldMap typeModules args) (typeModules ret)
-  Array t -> typeModules t
-  Record row -> typeModules row
-  Row props tail -> Set.union (foldMap (\(Tuple _ v) -> typeModules v) props) (fromMaybe Set.empty (map typeModules tail))
-  TypeApp c args -> Set.union (typeModules c) (foldMap typeModules args)
-  ForAll _ body -> typeModules body
-  TypeLam _ body -> typeModules body
-  ConstrainedType constraints body ->
-    let cMods = foldMap (\(Tuple fqn args) ->
-          let own = if Array.length fqn >= 2
-                      then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn))
-                      else Set.empty
-          in Set.union own (foldMap typeModules args)) constraints
-    in Set.union cMods (typeModules body)
-  _ -> Set.empty
+qualAllowed :: forall a. (String -> Boolean) -> Qualified a -> Boolean
+qualAllowed modAllowed = case _ of
+  Qualified (Just (ModuleName mn)) _ -> modAllowed mn
+  Qualified Nothing _ -> true
 
-qualModule :: forall a. Qualified a -> Set String
-qualModule (Qualified (Just (ModuleName mn)) _) = Set.singleton mn
-qualModule (Qualified Nothing _) = Set.empty
+litAllowed :: forall a. (a -> Boolean) -> Literal a -> Boolean
+litAllowed check = case _ of
+  LitArray xs -> allArray check xs
+  LitRecord ps -> allArray (\(Prop _ v) -> check v) ps
+  _ -> true
 
-exprModules :: Expr Ann -> Set String
-exprModules = case _ of
-  ExprVar ann q -> Set.union (annModules ann) (qualModule q)
-  ExprLit ann lit -> Set.union (annModules ann) (foldMap exprModules lit)
-  ExprConstructor ann _ _ _ -> annModules ann
-  ExprAccessor ann base _ -> Set.union (annModules ann) (exprModules base)
-  ExprUpdate ann base props -> Set.union (annModules ann) (Set.union (exprModules base) (foldMap (\(Prop _ v) -> exprModules v) props))
-  ExprAbs ann _ body -> Set.union (annModules ann) (exprModules body)
-  ExprApp ann fn arg -> Set.union (annModules ann) (Set.union (exprModules fn) (exprModules arg))
-  ExprCase ann scrutinees alts ->
-    Set.unions [ annModules ann, foldMap exprModules scrutinees, foldMap altModules alts ]
-  ExprLet ann binds body ->
-    Set.unions [ annModules ann, foldMap bindModules binds, exprModules body ]
-  ExprTypeApp ann inner ty -> Set.unions [ annModules ann, exprModules inner, typeModules ty ]
+typeAllowed :: (String -> Boolean) -> ExprType -> Boolean
+typeAllowed modAllowed = go
+  where
+  go = case _ of
+    ADT _ fqn args -> fqnAllowed modAllowed fqn && allArray go args
+    Func args ret -> allArray go args && go ret
+    Array t -> go t
+    Record row -> go row
+    Row props tail -> allArray (\(Tuple _ v) -> go v) props && maybe true go tail
+    TypeApp c args -> go c && allArray go args
+    ForAll _ body -> go body
+    TypeLam _ body -> go body
+    ConstrainedType constraints body ->
+      allArray (\(Tuple fqn args) -> fqnAllowed modAllowed fqn && allArray go args) constraints && go body
+    _ -> true
 
-bindModules :: Bind Ann -> Set String
-bindModules = case _ of
-  NonRec (Binding ann _ e) -> Set.union (annModules ann) (exprModules e)
-  Rec bs -> foldMap (\(Binding ann _ e) -> Set.union (annModules ann) (exprModules e)) bs
+exprAllowed :: (String -> Boolean) -> Expr Ann -> Boolean
+exprAllowed modAllowed = go
+  where
+  go = case _ of
+    ExprVar ann q -> qualAllowed modAllowed q && annAllowed modAllowed ann
+    ExprLit ann lit -> annAllowed modAllowed ann && litAllowed go lit
+    ExprConstructor ann _ _ _ -> annAllowed modAllowed ann
+    ExprAccessor ann base _ -> annAllowed modAllowed ann && go base
+    ExprUpdate ann base props -> annAllowed modAllowed ann && go base && allArray (\(Prop _ v) -> go v) props
+    ExprAbs ann _ body -> annAllowed modAllowed ann && go body
+    ExprApp ann fn arg -> annAllowed modAllowed ann && go fn && go arg
+    ExprCase ann scrutinees alts -> annAllowed modAllowed ann && allArray go scrutinees && allArray (altAllowed modAllowed) alts
+    ExprLet ann binds body -> annAllowed modAllowed ann && allArray (bindAllowed modAllowed) binds && go body
+    ExprTypeApp ann inner ty -> typeAllowed modAllowed ty && annAllowed modAllowed ann && go inner
 
-altModules :: CaseAlternative Ann -> Set String
-altModules (CaseAlternative binders guard) =
-  Set.union (foldMap binderModules binders) (case guard of
-    Unconditional e -> exprModules e
-    Guarded gs -> foldMap (\(Guard c b) -> Set.union (exprModules c) (exprModules b)) gs)
+bindAllowed :: (String -> Boolean) -> Bind Ann -> Boolean
+bindAllowed modAllowed = case _ of
+  NonRec (Binding ann _ e) -> annAllowed modAllowed ann && exprAllowed modAllowed e
+  Rec bs -> allArray (\(Binding ann _ e) -> annAllowed modAllowed ann && exprAllowed modAllowed e) bs
 
-binderModules :: Binder Ann -> Set String
-binderModules = case _ of
-  BinderNull ann -> annModules ann
-  BinderVar ann _ -> annModules ann
-  BinderNamed ann _ b -> Set.union (annModules ann) (binderModules b)
-  BinderLit ann lit -> Set.union (annModules ann) (foldMap binderModules lit)
-  BinderConstructor ann qTy qCtor args ->
-    Set.unions [ annModules ann, qualModule qTy, qualModule qCtor, foldMap binderModules args ]
+altAllowed :: (String -> Boolean) -> CaseAlternative Ann -> Boolean
+altAllowed modAllowed (CaseAlternative binders guard) =
+  allArray (binderAllowed modAllowed) binders && case guard of
+    Unconditional e -> exprAllowed modAllowed e
+    Guarded gs -> allArray (\(Guard c b) -> exprAllowed modAllowed c && exprAllowed modAllowed b) gs
+
+binderAllowed :: (String -> Boolean) -> Binder Ann -> Boolean
+binderAllowed modAllowed = go
+  where
+  go = case _ of
+    BinderNull ann -> annAllowed modAllowed ann
+    BinderVar ann _ -> annAllowed modAllowed ann
+    BinderNamed ann _ b -> annAllowed modAllowed ann && go b
+    BinderLit ann lit -> annAllowed modAllowed ann && litAllowed go lit
+    BinderConstructor ann qTy qCtor args ->
+      qualAllowed modAllowed qTy && qualAllowed modAllowed qCtor && annAllowed modAllowed ann && allArray go args
 
 -- The outer key is the qualified global; inner keys mangle the instantiated
 -- type, so the module test must use the outer one.
 keepGlobal :: Set String -> Map String (Set String) -> String -> Map String Instantiation -> Maybe (Map String Instantiation)
 keepGlobal knownModules ancestorsMap qualifiedName typeMap =
-  let kept = Map.filterWithKey (\_ info -> acyclicInstantiation knownModules ancestorsMap qualifiedName info) typeMap
+  let
+    defMod = definingModule qualifiedName
+    allowed = Set.insert defMod (fromMaybe Set.empty (Map.lookup defMod ancestorsMap))
+    kept = Map.filterWithKey (\_ info -> acyclicWithAllowed knownModules allowed info) typeMap
   in if Map.isEmpty kept then Nothing else Just kept
 
 buildGlobalAstMap :: List (Module Ann) -> GlobalAstMap

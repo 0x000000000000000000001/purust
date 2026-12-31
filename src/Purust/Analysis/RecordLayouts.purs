@@ -86,6 +86,7 @@ import Purust.Analysis.RecordLayoutKinds
   , TypedRecordLayouts(..)
   , fieldKindAlign
   , fieldKindByteSize
+  , indexFfiTokens
   , maxEmbeddedRecordDepth
   , maxEmbeddedRecordFieldBytes
   , maxInlineValueRecordBytes
@@ -128,6 +129,9 @@ computeTypedRecordLayoutsWith
   -> TypedRecordLayouts
 computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf classStructs allFfiContent modules =
   let
+    ffiTokens = indexFfiTokens allFfiContent
+    ffiMentionsStruct s = Set.member s ffiTokens.structIdents
+    ffiMentionsPath p = Set.member p ffiTokens.doubleColonPaths
     recordFieldObs structName field obs st =
       if Set.member structName st.blockedStructs then st
       else case Map.lookup structName st.closedFields of
@@ -477,7 +481,7 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
 
     baseLayouts =
       Map.mapMaybeWithKey (\sName fieldMap ->
-        if Set.member sName finalState.blockedStructs || String.contains (Pattern sName) allFfiContent then
+        if Set.member sName finalState.blockedStructs || ffiMentionsStruct sName then
           Nothing
         else
           let
@@ -489,7 +493,7 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
       ) finalState.closedFields
 
     addSpecialized acc (Tuple baseName variants) =
-      if Set.member baseName finalState.blockedStructs || String.contains (Pattern baseName) allFfiContent then
+      if Set.member baseName finalState.blockedStructs || ffiMentionsStruct baseName then
         acc
       else
         let
@@ -509,7 +513,7 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
     -- records (<= maxEmbeddedRecordFieldBytes) as direct struct fields.
     copyStructMetrics :: Map String (Map String RecordFieldKind) -> String -> Maybe { bytes :: Int, align :: Int }
     copyStructMetrics layouts sn =
-      if Set.member sn finalState.blockedStructs || String.contains (Pattern sn) allFfiContent || sn == "Record_a" then
+      if Set.member sn finalState.blockedStructs || ffiMentionsStruct sn || sn == "Record_a" then
         Nothing
       else do
         fm <- Map.lookup sn layouts
@@ -545,7 +549,7 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
       | otherwise =
           let
             stepEntry acc (Tuple sName obsMap) =
-              if Set.member sName finalState.blockedStructs || String.contains (Pattern sName) allFfiContent then acc
+              if Set.member sName finalState.blockedStructs || ffiMentionsStruct sName then acc
               else
                 let
                   curFm = fromMaybe Map.empty (Map.lookup sName acc)
@@ -597,13 +601,13 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
       Set.member childSn knownStructNames
         && childSn /= "Record_a"
         && not (Set.member childSn finalState.blockedStructs)
-        && not (String.contains (Pattern childSn) allFfiContent)
+        && not (ffiMentionsStruct childSn)
         && not (Set.member childSn specializedBaseStructs)
         && not (isInlineChild childSn)
 
     refLayouts =
       Map.mapMaybeWithKey (\sName obsMap ->
-        if Set.member sName finalState.blockedStructs || String.contains (Pattern sName) allFfiContent then
+        if Set.member sName finalState.blockedStructs || ffiMentionsStruct sName then
           Nothing
         else
           let
@@ -638,11 +642,12 @@ computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf cl
           importerFfis = fromMaybe [] (Map.lookup dotted importerFfisByMod)
       in Array.foldl (\a d ->
         let en = sanitizeIdentPure d.name
-            mentionedQualified = String.contains (Pattern ("Purs_" <> mn <> "::" <> en)) allFfiContent
-            mentionedOwn = not (String.null ownFfi) && String.contains (Pattern en) ownFfi
-            mentionedImporter = Array.any (String.contains (Pattern en)) importerFfis
-            mentionedCtorPath = Array.any (\c -> String.contains (Pattern (en <> "::" <> sanitizeIdentPure c.name)) allFfiContent) d.constructors
-        in if mentionedQualified || mentionedOwn || mentionedImporter || mentionedCtorPath then Set.insert (mn <> "::" <> en) a else a
+            isBlocked =
+              ffiMentionsPath ("Purs_" <> mn <> "::" <> en)
+                || (not (String.null ownFfi) && String.contains (Pattern en) ownFfi)
+                || Array.any (String.contains (Pattern en)) importerFfis
+                || Array.any (\c -> ffiMentionsPath (en <> "::" <> sanitizeIdentPure c.name)) d.constructors
+        in if isBlocked then Set.insert (mn <> "::" <> en) a else a
       ) acc m.dataDecls
     ) Set.empty modules
 

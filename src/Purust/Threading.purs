@@ -27,6 +27,8 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.List (List(..), (:))
+import Data.List as List
 import Data.Map as Map
 import Data.Maybe (Maybe(..), maybe)
 import Data.Set as Set
@@ -178,19 +180,21 @@ collectReachablePre
   -> Set.Set String
   -> Array String
   -> Set.Set String
-collectReachablePre byName visited queue = case Array.uncons queue of
-  Nothing -> visited
-  Just { head, tail } ->
-    case Map.lookup head byName of
-      Nothing -> collectReachablePre byName visited tail
-      Just info ->
-        let
-          step acc dep =
-            if Set.member dep acc.vis then acc
-            else { vis: Set.insert dep acc.vis, q: Array.snoc acc.q dep }
-          next = foldl step { vis: visited, q: tail } info.imports
-        in
-          collectReachablePre byName next.vis next.q
+collectReachablePre byName visited0 queue0 = go visited0 (List.fromFoldable queue0)
+  where
+  go visited = case _ of
+    Nil -> visited
+    Cons head tail ->
+      case Map.lookup head byName of
+        Nothing -> go visited tail
+        Just info ->
+          let
+            step acc dep =
+              if Set.member dep acc.vis then acc
+              else { vis: Set.insert dep acc.vis, q: dep : acc.q }
+            next = foldl step { vis: visited, q: tail } info.imports
+          in
+            go next.vis next.q
 
 ffiRequiresThreaded :: String -> Boolean
 ffiRequiresThreaded src
