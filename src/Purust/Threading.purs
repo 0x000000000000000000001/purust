@@ -17,6 +17,7 @@ module Purust.Threading
   , threadedRuntimeModKeys
   , analyzeFfiSummary
   , pruneFfiForSingleThreaded
+  , pruneFfiForSingleThreadedKeeping
   , detectThreadedReason
   , detectThreadedReasonFromPrecomputed
   , ffiRequiresThreaded
@@ -71,7 +72,11 @@ type PrunedFfiResult =
   }
 
 foreign import analyzeFfiSummary :: String -> String -> FfiThreadingSummary
-foreign import pruneFfiForSingleThreaded :: String -> String -> Array String -> PrunedFfiResult
+foreign import pruneFfiForSingleThreadedKeeping :: String -> String -> Array String -> Array String -> PrunedFfiResult
+
+pruneFfiForSingleThreaded :: String -> String -> Array String -> PrunedFfiResult
+pruneFfiForSingleThreaded modPrefix ffiContent threadedModKeys =
+  pruneFfiForSingleThreadedKeeping modPrefix ffiContent threadedModKeys []
 
 type CoreUsageFilter =
   { structs :: Set.Set String

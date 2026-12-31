@@ -65,7 +65,7 @@ import Purust.IdiomaticFfi (adaptFfi)
 import Purust.Metrics as Metrics
 import Purust.ModuleValues (eligibleValues)
 import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
-import Purust.Threading (pruneFfiForSingleThreaded, rustModules, threadedRuntimeModKeys)
+import Purust.Threading (pruneFfiForSingleThreadedKeeping, rustModules, threadedRuntimeModKeys)
 import Purust.Workspace (GeneratedModule)
 
 type ModuleInput =
@@ -94,6 +94,7 @@ type EmitEnv =
   , globalUncurriedFns :: Set.Set String
   , ffiDirectEffFns :: Map.Map String DirectEffFnInfo
   , ffiPborrowFns :: Map.Map String (Set.Set Int)
+  , keepSingleThreadedFfiByMod :: Map.Map String (Array String)
   , logProgress :: String -> Effect Unit
   }
 
@@ -393,9 +394,10 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
       in "pub fn " <> modPrefix <> sanitizeIdent (unwrap name) <> "(" <> String.joinWith ", " parameters <> ") -> " <> retTyStr <> " { " <> defaultRet <> " }\n"
   ffiContentRaw <- case ffiPathMb of
     Just _ -> do
-      let prunedRes =
+      let keepExports = maybe [] identity (Map.lookup dotted env.keepSingleThreadedFfiByMod)
+          prunedRes =
             if env.threaded then { pruned: false, code: input.ffiContent, omittedExports: [] }
-            else pruneFfiForSingleThreaded modPrefix input.ffiContent threadedRuntimeModKeys
+            else pruneFfiForSingleThreadedKeeping modPrefix input.ffiContent threadedRuntimeModKeys keepExports
           omittedSet = Set.fromFoldable prunedRes.omittedExports
           effectiveForeignArr =
             if prunedRes.pruned && not (Set.isEmpty omittedSet) then

@@ -145,7 +145,7 @@ codegenBindingGroupSplit emitExpr options valueEnums _ modNameStr allZeroArity r
             if Array.length allArgTypes > 0 then
               emitFuncBinding emitExpr options.threaded group.recursive (Set.member identName mutRecNames) renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr allArgTypes
             else
-              emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive identName inferredType expr innerExpr
+              emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr
           bodyCodeWithLoop =
             if isSelfRecursive && emitted.isFunc && not emitted.alreadyWrappedLoop then
               "    " <> tcoLoopHead identName emitted.bodyCode <> "\n        break " <> emitted.bodyCode <> ";\n    }"
@@ -538,8 +538,8 @@ emitFuncBinding emitExpr threaded isGroupRecursive isMutRec renames valueEnums m
 emitValueOrRawAbsBinding
   :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
   -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Boolean
-  -> String -> ExprType -> NeutralExpr -> NeutralExpr -> EmittedBinding
-emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive identName inferredType expr innerExpr =
+  -> String -> String -> ExprType -> NeutralExpr -> NeutralExpr -> EmittedBinding
+emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr =
   case innerExpr of
     NeutralExpr (Abs params body) ->
       let paramsArr = map (\(Tuple mbId _) -> case mbId of
@@ -557,15 +557,20 @@ emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reu
           genResult = genAbs emitExpr renames valueEnums modNameStr allZeroArity reuseContext mbLoop mergedArities globalClassFields Map.empty Set.empty deduped inferredType body
       in { paramsCode: pCode, retCode, bodyCode: genResult, isFunc: true, alreadyWrappedLoop: false, borrowCompanion: Nothing, hoCompanion: "", privateCompanions: [], effCompanion: "" }
     _ ->
-      let eqCompanionAndBody = buildEqCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields identName
-          bodyCodeFinalVal = case eqCompanionAndBody of
-            Just eqR -> eqR.body
-            Nothing -> case tryEmitAdaptedAbs emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields Map.empty Set.empty inferredType expr of
-              Just adapted -> adapted
-              Nothing ->
-                let bodyCodeRaw = emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields Map.empty Set.empty false expr
-                    bodyType = inferTypeExpr modNameStr mergedArities globalClassFields Map.empty expr
-                in boxUnbox renames valueEnums globalClassFields modNameStr inferredType bodyType bodyCodeRaw
+      let mapValOverride = if reuseContext.hasStandardMap then MapIntrinsics.overrideMapValueBinding globalClassFields rawIdentName else Nothing
+          eqCompanionAndBody = case mapValOverride of
+            Just _ -> Nothing
+            Nothing -> buildEqCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields identName
+          bodyCodeFinalVal = case mapValOverride of
+            Just mv -> mv
+            Nothing -> case eqCompanionAndBody of
+              Just eqR -> eqR.body
+              Nothing -> case tryEmitAdaptedAbs emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields Map.empty Set.empty inferredType expr of
+                Just adapted -> adapted
+                Nothing ->
+                  let bodyCodeRaw = emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields Map.empty Set.empty false expr
+                      bodyType = inferTypeExpr modNameStr mergedArities globalClassFields Map.empty expr
+                  in boxUnbox renames valueEnums globalClassFields modNameStr inferredType bodyType bodyCodeRaw
       in
         { paramsCode: ""
         , retCode: codegenExprTypeWithValueEnums valueEnums modNameStr true inferredType

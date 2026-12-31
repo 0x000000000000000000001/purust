@@ -775,7 +775,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                     else
                                       let nonTailLoop = map (\l -> l { tco = false }) workerLoop
                                       in renderPureBodyWith asciiHoist.reuse nonTailLoop
-                         in (if not isEff && Array.length items == 1 && not (Array.null it.lrInfo.argTypes) && exprSizeWithin (if allowEscaping then 90 else 25) it.innerExpr then "#[inline]\n    " else "") <> "fn " <> fnName <> fnLtDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> fnBodyCode <> "\n    }"
+                         in (if not isEff && Array.length items == 1 && hasSelfTail && not (Array.null it.lrInfo.argTypes) && exprSizeWithin (if allowEscaping then 90 else 25) it.innerExpr then "#[inline]\n    " else "") <> "fn " <> fnName <> fnLtDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> fnBodyCode <> "\n    }"
                    fnsCode = String.joinWith "\n    " (map emitFn items)
                    bodyAlive = Set.union alive groupCapturesSet
                    bodyCodeRaw =

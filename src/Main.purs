@@ -58,7 +58,7 @@ import Purust.Metrics as Metrics
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained, monomorphizeModules)
 import Purust.Parallel as Parallel
-import Purust.Threading.Reachability (computeValueReachability, extractModuleReachabilitySummary)
+import Purust.Threading.Reachability (computeSingleThreadedKeepByMod, computeValueReachability, extractModuleReachabilitySummary)
 import Purust.Version (purustVersion)
 import Purust.Workspace (GeneratedModule, emitWorkspace)
 
@@ -394,6 +394,9 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
       if purlogDemand.enabled then map (pruneModuleWithDemand purlogDemand) finalModules
       else finalModules
     threaded = threadedFlag || (not singleThreadedFlag && isJust autoThreadedReason)
+    keepSingleThreadedFfiByMod =
+      if not singleThreadedFlag then Map.empty
+      else computeSingleThreadedKeepByMod mainModule reachSummaries
     ffiDirectInfos = if devMode then [] else Array.catMaybes (MuHost.parMap (\(Module m) ->
       let dotted = unwrap m.name
           modName = String.replaceAll (Pattern ".") (Replacement "_") dotted
@@ -422,7 +425,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
   let emitEnv =
         { devMode, threaded, tracePhases, profileBuild, jsonSchemas, jsonLayouts, jsonArrays, autoPar, autoGpu, explainRouting
         , fieldRenameMap, activeKnownRecordShapes, typedRecordLayouts
-        , globalValueEnums, globalArities, globalClassFields, globalUncurriedFns, ffiDirectEffFns, ffiPborrowFns, logProgress
+        , globalValueEnums, globalArities, globalClassFields, globalUncurriedFns, ffiDirectEffFns, ffiPborrowFns, keepSingleThreadedFfiByMod, logProgress
         }
   prunedFinalRef <- liftEffect $ Ref.new finalModules
   Metrics.measureVerbose "optimize + generate" \_ -> do

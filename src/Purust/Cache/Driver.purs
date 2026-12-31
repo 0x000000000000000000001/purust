@@ -61,7 +61,7 @@ import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
 import Purust.Opt.Monomorphization (addModuleTypes, buildGlobalTypes, monomorphizeLocalConstrainedWithInfo, rewriteCallerModule)
 import Purust.Parallel as Parallel
 import Purust.Threading (scanPurustCoreUsageRaw)
-import Purust.Threading.Reachability (computeValueReachability)
+import Purust.Threading.Reachability (computeSingleThreadedKeepByMod, computeValueReachability, serializeSingleThreadedKeep)
 import Purust.Workspace (WorkspaceModule(..), emitWorkspaceIncremental)
 
 type PreparedData =
@@ -85,6 +85,7 @@ type PreparedData =
   , ffiDirectByMod :: Map String { effs :: Array CachedFfiDirectEff, pborrows :: Map String (Set Int) }
   , threaded :: Boolean
   , autoThreadedReason :: Maybe String
+  , singleThreadedKeepByMod :: Map String (Array String)
   , globalLayoutHash :: String
   , purlogDemand :: PurlogDemandResult
   }
@@ -246,6 +247,7 @@ runCachedAttempt mbWarmRef opts pruneToMain lazy logProgress tRunStart tFeStart 
       , globalUncurriedFns: prep.globalUncurriedFns
       , ffiDirectEffFns
       , ffiPborrowFns
+      , keepSingleThreadedFfiByMod: prep.singleThreadedKeepByMod
       , logProgress
       }
     lookupOrReadInput :: Module Ann -> Effect ModuleInput
@@ -747,6 +749,7 @@ finalizePrepared opts usePurlog usedFastPath precomputedThreaded freshModules fr
       else computePurlogDemand opts.mainModule allReachSummaries
     effectiveMonoSigByMod' = tagMonoSigMap purlogDemand effectiveMonoSigByMod
     threaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust autoThreadedReason)
+    singleThreadedKeepByMod = if opts.singleThreadedFlag then computeSingleThreadedKeepByMod opts.mainModule allReachSummaries else Map.empty
     ffiDirectByMod =
       if opts.devMode then Map.empty
       else Map.fromFoldable $ Array.mapMaybe (\name ->
@@ -766,7 +769,8 @@ finalizePrepared opts usePurlog usedFastPath precomputedThreaded freshModules fr
             in Just (Tuple name info)
           Nothing -> map (\e -> Tuple name { effs: e.meta.ffiDirectEffs, pborrows: e.meta.ffiPborrowFns }) (Map.lookup name rawLoaded)
       ) orderedNames
-    globalLayoutHash = hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayouts
+    globalLayoutHash0 = hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayouts
+    globalLayoutHash = if Map.isEmpty singleThreadedKeepByMod then globalLayoutHash0 else Bin.sha256Utf8 (globalLayoutHash0 <> "\nkeep-st-ffi:" <> serializeSingleThreadedKeep singleThreadedKeepByMod)
   in
     { usedFastPath
     , freshModules
@@ -788,6 +792,7 @@ finalizePrepared opts usePurlog usedFastPath precomputedThreaded freshModules fr
     , ffiDirectByMod
     , threaded
     , autoThreadedReason
+    , singleThreadedKeepByMod
     , globalLayoutHash
     , purlogDemand
     }
