@@ -13,12 +13,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Bounded process-sticky promotions and Loom compatibility (`runtime/perceus_ptr/src/threaded.rs`)**:
   - Raised `CROSS_STICKY_HITS` from `1` to `8` and added a global atomic promotion cap (`STICKY_PROMOTIONS`, default `8_192`, configurable via `PURUST_STICKY_MAX_PROMOTIONS`) in `perceus_ptr/src/threaded.rs` so multi-threaded batch binaries keep transient pipeline allocations reclaimable and stay within their default RAM budget.
   - Fixed `is_process_sticky()` under `#[cfg(loom)]` so Loom concurrency checks compile cleanly.
+- **`--single-threaded` FFI pruning hardening (`Purust.Threading`, `Purust.Threading.Reachability`, `Purust.Cache.Driver`, `Purust.EmitModule`)**:
+  - Added `pruneFfiForSingleThreadedKeeping` and `computeSingleThreadedKeepByMod` so reachable foreign exports and helpers are preserved instead of stubbed with `unimplemented!()`, retained safe trait `use` imports (preventing `E0599` errors), and hashed kept FFI sets into `globalLayoutHash` (`tests/codegen/threading-autodetect.mjs`).
 
 ### Performance
 
 - **Linear-time prepare/reachability and caller-only Release `fast_path` (`Purust.Cache.Driver`, `Purust.Threading.Reachability`, `Purust.Opt.Monomorphization`)**:
   - Eliminated `O(N^2)` prepare and reachability bottlenecks across `computeValueReachability`, `transitiveDepOwners`, and `collectReachablePre`, removed the duplicate reachability pass, split `RecordLayoutKinds`, optimized monomorphization, and enabled caller-only Release `fast_path` compilation, cutting Release incremental and cold compilation latency on large workspaces.
   - Added regression coverage in `tests/codegen/prepare-linear-and-fast-path.mjs` and `tests/codegen/threading-autodetect.mjs`.
+- **Native `Data.Map.Internal` dictionary overrides and stack-frame hygiene (`Purust.CodeGen.Bindings`, `Purust.MapIntrinsics.CowMaps`, `Purust.MapIntrinsics.StrBTree`, `Purust.CodeGen.Expr.LetRecGroup`)**:
+  - Wired native `Data.Map.Internal` dictionary overrides (`functorMap`, `functorWithIndexMap`, `foldableMap`, `foldableWithIndexMap`) via `MapIntrinsics.overrideMapValueBinding` so `map`, `foldl`, `foldr`, and `foldMap` execute natively without falling back to AVL traversal.
+  - Outlined B-tree root leaf and internal constructors with `#[cold] #[inline(never)]` in `CowMaps` and `StrBTree`, and gated `#[inline]` in `LetRecGroup` on `hasSelfTail` for stack-frame hygiene (`tests/codegen/map-dict-overrides-and-stack-hygiene.mjs`).
 
 ### CI & Quality
 
