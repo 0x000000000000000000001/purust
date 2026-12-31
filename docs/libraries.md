@@ -31,7 +31,7 @@ Clone the needed `purust-*` repositories beside your project and point `workspac
 ## Available `purust-*` ports
 
 <!-- purust:libraries-catalog:start -->
-Pinned revisions for `v1.6.1` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.6.1/bootstrap-sources.json) (57 ports):
+Pinned revisions for `v1.6.2` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.6.2/bootstrap-sources.json) (57 ports):
 
 <details>
 <summary>Copy-pasteable <code>workspace.extraPackages</code> snippet (all 57 ports)</summary>

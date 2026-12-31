@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-31
+
+### Fixed
+
+- **Bounded process-sticky promotions and Loom compatibility (`runtime/perceus_ptr/src/threaded.rs`)**:
+  - Raised `CROSS_STICKY_HITS` from `1` to `8` and added a global atomic promotion cap (`STICKY_PROMOTIONS`, default `8_192`, configurable via `PURUST_STICKY_MAX_PROMOTIONS`) in `perceus_ptr/src/threaded.rs` so multi-threaded batch binaries keep transient pipeline allocations reclaimable and stay within their default RAM budget.
+  - Fixed `is_process_sticky()` under `#[cfg(loom)]` so Loom concurrency checks compile cleanly.
+
+### Performance
+
+- **Linear-time prepare/reachability and caller-only Release `fast_path` (`Purust.Cache.Driver`, `Purust.Threading.Reachability`, `Purust.Opt.Monomorphization`)**:
+  - Eliminated `O(N^2)` prepare and reachability bottlenecks across `computeValueReachability`, `transitiveDepOwners`, and `collectReachablePre`, removed the duplicate reachability pass, split `RecordLayoutKinds`, optimized monomorphization, and enabled caller-only Release `fast_path` compilation, cutting Release incremental and cold compilation latency on large workspaces.
+  - Added regression coverage in `tests/codegen/prepare-linear-and-fast-path.mjs` and `tests/codegen/threading-autodetect.mjs`.
+
+### CI & Quality
+
+- Refreshed `tools/ci-benchmark-baseline.json` and extended `tools/ci-benchmark-guard.mjs` (with unit coverage in `tools/ci/benchmark-guard.test.mjs`) to verify cold/warm `prepare_ms` budgets and native Release `fast_path` incremental compilation.
+
 ## [1.6.1] - 2026-12-30
 
 ### Fixed
