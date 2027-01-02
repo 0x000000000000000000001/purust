@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  Written in PureScript · Self-hosted · <strong>Official compiler of</strong>
+  Written in PureScript · Compiles itself · <strong>Official compiler of</strong>
   <a href="https://github.com/0x000000000000000000001/gopurs"><code>gopurs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/purjs"><code>purjs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/phpurs"><code>phpurs</code></a> ·
@@ -31,7 +31,7 @@
 
 ---
 
-`purust` is a **self-hosted native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
+`purust` is a **native binary that compiles itself** (self-hosted), embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
 [`purescript-backend-optimizer`](https://github.com/aristanetworks/purescript-backend-optimizer), and typed Rust codegen.
 It emits a standalone Cargo workspace and invokes your **Rust 1.85+ / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
 Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
