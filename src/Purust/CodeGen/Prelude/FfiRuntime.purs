@@ -387,14 +387,18 @@ ffiRuntimeSource =
   "        let prev = GLOBAL_HOST.write().unwrap().replace(host);\n" <>
   "        GlobalHostGuard(prev)\n" <>
   "    }\n\n" <>
-  "    fn current_host() -> Arc<dyn AffHost> {\n" <>
+  "    fn try_current_host() -> Option<Arc<dyn AffHost>> {\n" <>
   "        if let Some(host) = LOCAL_HOST.with(|slot| slot.borrow().clone()) {\n" <>
-  "            return host;\n" <>
+  "            return Some(host);\n" <>
   "        }\n" <>
-  "        if let Some(host) = GLOBAL_HOST.read().unwrap().clone() {\n" <>
-  "            return host;\n" <>
-  "        }\n" <>
-  "        panic!(\"purust_core::aff requires the multi-threaded Aff runtime (Effect.Aff)\")\n" <>
+  "        GLOBAL_HOST.read().unwrap().clone()\n" <>
+  "    }\n\n" <>
+  "    pub fn has_host() -> bool {\n" <>
+  "        try_current_host().is_some()\n" <>
+  "    }\n\n" <>
+  "    fn current_host() -> Arc<dyn AffHost> {\n" <>
+  "        try_current_host()\n" <>
+  "            .expect(\"purust_core::aff requires the multi-threaded Aff runtime (Effect.Aff)\")\n" <>
   "    }\n\n" <>
   "    struct MapBoxFuture<T, Map> {\n" <>
   "        fut: Pin<Box<dyn Future<Output = T> + Send>>,\n" <>
@@ -533,6 +537,20 @@ ffiRuntimeSource =
   "                },\n" <>
   "            )))\n" <>
   "        })))\n" <>
+  "    }\n\n" <>
+  "    pub fn try_spawn_background<Fut, E>(future: Fut) -> bool\n" <>
+  "    where\n" <>
+  "        Fut: Future<Output = Result<(), E>> + Send + 'static,\n" <>
+  "        E: std::fmt::Display + Send + 'static,\n" <>
+  "    {\n" <>
+  "        let Some(host) = try_current_host() else {\n" <>
+  "            return false;\n" <>
+  "        };\n" <>
+  "        host.spawn_background(Box::pin(MapBoxFuture {\n" <>
+  "            fut: Box::pin(future),\n" <>
+  "            map: Some(|res: Result<(), E>| res.map_err(|err| Arc::new(PurustExceptionError::new(err)))),\n" <>
+  "        }));\n" <>
+  "        true\n" <>
   "    }\n\n" <>
   "    pub fn spawn_background<Fut, E>(future: Fut)\n" <>
   "    where\n" <>

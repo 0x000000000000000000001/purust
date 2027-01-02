@@ -537,21 +537,23 @@ computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap knownBorrowsSeed
 computeModuleExportedValBorrowFns
   :: ValueEnums
   -> Map.Map String ExprType
+  -> Map.Map String (Set.Set Int)
   -> Set.Set String
   -> Module Ann
   -> BackendModule
   -> Map.Map String (Set.Set Int)
-computeModuleExportedValBorrowFns valueEnums globalArities blockedExported (Module coreFnMod) backendMod =
-  computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExported (Set.fromFoldable coreFnMod.exports) backendMod
+computeModuleExportedValBorrowFns valueEnums globalArities knownBorrowsSeed blockedExported (Module coreFnMod) backendMod =
+  computeModuleExportedValBorrowFnsWithExports valueEnums globalArities knownBorrowsSeed blockedExported (Set.fromFoldable coreFnMod.exports) backendMod
 
 computeModuleExportedValBorrowFnsWithExports
   :: ValueEnums
   -> Map.Map String ExprType
+  -> Map.Map String (Set.Set Int)
   -> Set.Set String
   -> Set.Set Ident
   -> BackendModule
   -> Map.Map String (Set.Set Int)
-computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExported exportedIdents backendMod =
+computeModuleExportedValBorrowFnsWithExports valueEnums globalArities knownBorrowsSeed blockedExported exportedIdents backendMod =
   let modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
       isStdMod =
         modNameStr == "Data_Map_Internal" || modNameStr == "Data_Map"
@@ -559,7 +561,25 @@ computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExp
           || modNameStr == "Data_Array" || modNameStr == "Data_String_CodeUnits"
           || modNameStr == "Data_String_CodePoints" || modNameStr == "Data_String_Common"
       exportedNames = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
-      isSimpleCrossArg ty = case unwrapType ty of
+      adtModOf path = case Array.init path of
+        Just segs | not (Array.null segs) -> Just (String.joinWith "_" segs)
+        _ -> Nothing
+      isNonRecCrossAdtArg ty = case unwrapType ty of
+        ADT _ path _ -> case adtModOf path of
+          Just m -> m /= modNameStr && m /= "Data_List_Types"
+          Nothing -> false
+        _ -> false
+      isNonRecCrossAdtRet ty = case unwrapType ty of
+        ADT _ path _ -> case adtModOf path of
+          Just m ->
+            m /= modNameStr
+              && m /= "Data_List_Types"
+              && m /= "Data_Maybe"
+              && m /= "Data_Tuple"
+              && m /= "Data_Either"
+          Nothing -> false
+        _ -> false
+      isSimpleCrossArg isRec ty = case unwrapType ty of
         Int -> true
         Number -> true
         Boolean -> true
@@ -567,10 +587,12 @@ computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExp
         String -> true
         Unit -> true
         Any -> true
+        TypeVar _ -> true
+        Record _ -> true
         Array _ -> true
         ADT "Map" [ "Data", "Map", "Internal", "Map" ] _ -> true
-        _ -> false
-      isSimpleCrossRet ty = case unwrapType ty of
+        _ -> not isRec && isNonRecCrossAdtArg ty
+      isSimpleCrossRet isRec ty = case unwrapType ty of
         Int -> true
         Number -> true
         Boolean -> true
@@ -578,8 +600,9 @@ computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExp
         String -> true
         Unit -> true
         Any -> true
+        TypeVar _ -> true
         Array _ -> true
-        _ -> false
+        _ -> not isRec && isNonRecCrossAdtRet ty
       isMapArg ty = case unwrapType ty of
         ADT "Map" [ "Data", "Map", "Internal", "Map" ] _ -> true
         _ -> false
@@ -597,8 +620,8 @@ computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExp
                 || Set.member identName blockedExported
                 || Array.null argTypes
                 || isEffectNode innerExpr
-                || not (Array.all isSimpleCrossArg argTypes)
-                || not (isSimpleCrossRet retType)
+                || not (Array.all (isSimpleCrossArg g.recursive) argTypes)
+                || not (isSimpleCrossRet g.recursive retType)
                 || (g.recursive && Array.any isMapArg argTypes)
              then Nothing
              else Just identName
@@ -612,7 +635,7 @@ computeModuleExportedValBorrowFnsWithExports valueEnums globalArities blockedExp
       ) backendMod.bindings
   in if isStdMod || Set.isEmpty eligExported then Map.empty
      else
-       let computed = computeValBorrowFnsWithExports valueEnums modNameStr globalArities Map.empty eligExported (Set.union blockedExported nonEligExported) backendMod.bindings
+       let computed = computeValBorrowFnsWithExports valueEnums modNameStr globalArities knownBorrowsSeed eligExported (Set.union blockedExported nonEligExported) backendMod.bindings
        in Map.filterWithKey (\k _ -> Set.member k eligExported) computed
 
 -- | Compute local `valBorrowFns` for a module, ensuring every exported entry
@@ -622,14 +645,15 @@ computeSyncedLocalValBorrowFns
   -> String
   -> Map.Map String ExprType
   -> Map.Map String (Set.Set Int)
+  -> Map.Map String (Set.Set Int)
   -> Set.Set Ident
   -> Set.Set String
   -> Set.Set String
   -> BackendModule
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map.Map String (Set.Set Int)
-computeSyncedLocalValBorrowFns valueEnums modNameStr aritiesMap knownBorrowsSeed exportedIdents localExcluded exportBlocked backendMod namedGroups =
-  let exportedMap = computeModuleExportedValBorrowFnsWithExports valueEnums aritiesMap exportBlocked exportedIdents backendMod
+computeSyncedLocalValBorrowFns valueEnums modNameStr aritiesMap exportKnownBorrowsSeed knownBorrowsSeed exportedIdents localExcluded exportBlocked backendMod namedGroups =
+  let exportedMap = computeModuleExportedValBorrowFnsWithExports valueEnums aritiesMap exportKnownBorrowsSeed exportBlocked exportedIdents backendMod
       rawLocal = computeValBorrowFnsWithExports valueEnums modNameStr aritiesMap knownBorrowsSeed Set.empty localExcluded namedGroups
       privateLocal = Map.filterWithKey (\k _ -> not (Map.member k exportedMap)) rawLocal
       safeExported = Map.filterWithKey (\k _ -> not (Set.member k localExcluded)) exportedMap

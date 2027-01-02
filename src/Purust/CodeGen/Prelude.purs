@@ -413,9 +413,8 @@ codegenPreludeWithTypedLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "        if self.is_copy_value() { return unsafe { std::ptr::read(self) }; }\n" <>
   "        if let Some(ptr) = self.perceus_raw() {\n" <>
   "            unsafe {\n" <>
-  "                let h = perceus_ptr::load_header_raw_u32(ptr);\n" <>
-  "                if h < perceus_ptr::STICKY_HEADER_THRESHOLD {\n" <>
-  "                    perceus_ptr::inc_non_immortal_raw_u32(ptr, h);\n" <>
+  "                if perceus_ptr::inc_raw_u32_promoted(ptr) {\n" <>
+  "                    self.freeze_children_cold();\n" <>
   "                }\n" <>
   "                return std::ptr::read(self);\n" <>
   "            }\n" <>
@@ -503,14 +502,66 @@ codegenPreludeWithTypedLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "        }\n" <>
   "        Self::drop_slow(self);\n" <>
   "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn drop_vec_fast(mut v: Vec<UnknownType>) {\n" <>
+  "        let len = v.len();\n" <>
+  "        if len == 0 { return; }\n" <>
+  "        struct VecDropGuard { ptr: *mut UnknownType, idx: usize, len: usize, cap: usize }\n" <>
+  "        impl Drop for VecDropGuard {\n" <>
+  "            fn drop(&mut self) {\n" <>
+  "                while self.idx < self.len {\n" <>
+  "                    let i = self.idx;\n" <>
+  "                    self.idx = i + 1;\n" <>
+  "                    unsafe { std::ptr::read(self.ptr.add(i)).drop_fast(); }\n" <>
+  "                }\n" <>
+  "                unsafe { let _ = Vec::from_raw_parts(self.ptr, 0, self.cap); }\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        let ptr = v.as_mut_ptr();\n" <>
+  "        let cap = v.capacity();\n" <>
+  "        std::mem::forget(v);\n" <>
+  "        let mut guard = VecDropGuard { ptr, idx: 0, len, cap };\n" <>
+  "        while guard.idx < len {\n" <>
+  "            let i = guard.idx;\n" <>
+  "            guard.idx = i + 1;\n" <>
+  "            unsafe { std::ptr::read(ptr.add(i)).drop_fast(); }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn drop_array_perceus_fast(p: perceus_ptr::PerceusPtr<Vec<UnknownType>>) {\n" <>
+  "        let raw = p.into_raw();\n" <>
+  "        if !unsafe { perceus_ptr::dec_shared_raw_u32(raw) } {\n" <>
+  "            unsafe { Self::drop_array_raw_unique_fast(raw); }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    pub unsafe fn drop_array_raw_unique_fast(raw: *mut u8) {\n" <>
+  "        let v = std::mem::take(unsafe { &mut *(raw.add(perceus_ptr::PerceusPtr::<Vec<UnknownType>>::data_offset() as usize) as *mut Vec<UnknownType>) });\n" <>
+  "        unsafe { perceus_ptr::PerceusPtr::<Vec<UnknownType>>::drop_unique_raw(raw); }\n" <>
+  "        Self::drop_vec_fast(v);\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn freeze_children_cold(&self) {\n" <>
+  "        match self {\n" <>
+  "            Value::FastPerceus(p) => p.freeze_children_cold(),\n" <>
+  "            Value::Record(p) => p.freeze_children_cold(),\n" <>
+  "            Value::Array(arr) => { for v in arr.iter() { v.freeze_immortal(); } }\n" <>
+  "            Value::DynamicRecord(p) => (**p).freeze_immortal(),\n" <>
+  "            Value::Record_a(p) => (**p).freeze_immortal(),\n" <>
+  "            Value::TypedFunc(p) => (**p).freeze_immortal(),\n" <>
+  "            _ => {}\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn drop_unique_perceus_slow(self) {\n" <>
   "        let this = std::mem::ManuallyDrop::new(self);\n" <>
   "        match &*this {\n" <>
   "            Value::FastPerceus(p) => unsafe { (p.vtable.drop_unique_raw)(p.as_raw_u8()); },\n" <>
-  "            Value::Record(p) => unsafe { (p.vtable.drop_unique_rc)(p.as_raw_u8()); },\n" <>
-  "            Value::Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<UnknownType>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::Record(p) => unsafe { (p.vtable.drop_unique_rc)(p.as_raw_u8(), p.vtable); },\n" <>
+  "            Value::Array(p) => unsafe { Self::drop_array_raw_unique_fast(p.as_raw_u8()); },\n" <>
   "            Value::TypedFunc(p) => unsafe { perceus_ptr::PerceusPtr::<TypedFuncBox>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Thunk(p) => unsafe { perceus_ptr::PerceusPtr::<Thunk>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Record_a(p) => unsafe { perceus_ptr::PerceusPtr::<Record_a>::drop_unique_raw(p.as_raw_u8()); },\n" <>

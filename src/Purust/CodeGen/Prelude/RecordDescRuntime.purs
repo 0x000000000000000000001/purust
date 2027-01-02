@@ -123,6 +123,54 @@ recordDescRuntimeSource hasValueEnums =
   "        unsafe { __purust_desc_freeze(base, r.vtable.fields_desc); }\n" <>
   "    }\n" <>
   "}\n\n" <>
+  "#[inline(never)]\n" <>
+  "unsafe fn __purust_v_freeze_children_desc(r: &PurustRecord) {\n" <>
+  "    let base = unsafe { r.ptr.0.add(r.vtable.data_offset as usize) };\n" <>
+  "    unsafe { __purust_desc_freeze(base, r.vtable.fields_desc); }\n" <>
+  "}\n\n" <>
+  "#[cold] #[inline(never)]\n" <>
+  "pub unsafe fn __purust_v_drop_copy_box(raw: *mut u8, vt: &'static RecordVTable) {\n" <>
+  "    unsafe { perceus_ptr::dealloc_raw_box(raw, vt.box_layout); }\n" <>
+  "}\n\n" <>
+  "#[cold] #[inline(never)]\n" <>
+  "pub unsafe fn __purust_v_drop_desc_all(raw: *mut u8, vt: &'static RecordVTable) {\n" <>
+  "    struct DeallocRawGuard(*mut u8, std::alloc::Layout);\n" <>
+  "    impl Drop for DeallocRawGuard {\n" <>
+  "        fn drop(&mut self) {\n" <>
+  "            unsafe { perceus_ptr::dealloc_raw_box(self.0, self.1); }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    let _guard = DeallocRawGuard(raw, vt.box_layout);\n" <>
+  "    let base = unsafe { raw.add(vt.data_offset as usize) };\n" <>
+  "    for d in vt.fields_desc {\n" <>
+  "        let fp = unsafe { base.add(d.offset as usize) };\n" <>
+  "        match d.tag {\n" <>
+  "            RecordFieldTag::Value => {\n" <>
+  "                if let Some(v) = unsafe { std::ptr::read(fp as *const Option<Value>) } {\n" <>
+  "                    v.drop_fast();\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            RecordFieldTag::String => {\n" <>
+  "                unsafe { std::ptr::drop_in_place(fp as *mut PursString); }\n" <>
+  "            }\n" <>
+  "            RecordFieldTag::Perceus => {\n" <>
+  "                unsafe { std::ptr::drop_in_place(fp as *mut Option<PurustPerceus>); }\n" <>
+  "            }\n" <>
+  "            RecordFieldTag::BoxedRecord(cvt) => {\n" <>
+  "                let child_raw = unsafe { *(fp as *const *mut u8) };\n" <>
+  "                if !child_raw.is_null() && !unsafe { perceus_ptr::dec_shared_raw_u32(child_raw) } {\n" <>
+  "                    unsafe { (cvt.drop_unique_rc)(child_raw, cvt); }\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            RecordFieldTag::BoxedArray => {\n" <>
+  "                if let Some(p) = unsafe { std::ptr::read(fp as *const Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>) } {\n" <>
+  "                    Value::drop_array_perceus_fast(p);\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            _ => {}\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n" <>
   "#[inline(always)]\n" <>
   "unsafe fn __purust_ensure_unique_fast(r: &mut PurustRecord) {\n" <>
   "    if !unsafe { perceus_ptr::is_unique_raw_u32(r.ptr.0) } {\n" <>
@@ -196,7 +244,7 @@ recordDescRuntimeSource hasValueEnums =
   "            let old_raw = unsafe { *slot };\n" <>
   "            unsafe { *slot = new_raw; }\n" <>
   "            if !old_raw.is_null() && !unsafe { perceus_ptr::dec_shared_raw_u32(old_raw) } {\n" <>
-  "                unsafe { (vt.drop_unique_rc)(old_raw); }\n" <>
+  "                unsafe { (vt.drop_unique_rc)(old_raw, vt); }\n" <>
   "            }\n" <>
   "            Ok(())\n" <>
   "        }\n" <>
@@ -247,12 +295,14 @@ recordDescRuntimeSource hasValueEnums =
   "    }\n" <>
   "}\n\n" <>
   "pub struct RecordVTable {\n" <>
-  "    pub drop_unique_rc: unsafe fn(*mut u8),\n" <>
+  "    pub drop_unique_rc: unsafe fn(*mut u8, &'static RecordVTable),\n" <>
   "    pub ensure_unique_raw: unsafe fn(&mut *mut u8),\n" <>
+  "    pub box_layout: std::alloc::Layout,\n" <>
   "    pub data_offset: u16,\n" <>
   "    pub fields_desc: &'static [RecordFieldDesc],\n" <>
   "    pub fids: &'static [u16],\n" <>
   "    pub freeze_raw: unsafe fn(&PurustRecord),\n" <>
+  "    pub freeze_children_raw: unsafe fn(&PurustRecord),\n" <>
   "    pub borrow: for<'a> unsafe fn(&'a PurustRecord, &str) -> Option<std::borrow::Cow<'a, Value>>,\n" <>
   "    pub borrow_id: for<'a> unsafe fn(&'a PurustRecord, u16) -> Option<std::borrow::Cow<'a, Value>>,\n" <>
   "    pub set_or_widen: unsafe fn(&mut PurustRecord, &str, Value) -> Option<Value>,\n" <>
@@ -381,11 +431,24 @@ recordDescRuntimeSource hasValueEnums =
   "    pub fn freeze_record_immortal(&self) {\n" <>
   "        unsafe { (self.vtable.freeze_raw)(self) }\n" <>
   "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    pub fn freeze_children_cold(&self) {\n" <>
+  "        unsafe { (self.vtable.freeze_children_raw)(self) }\n" <>
+  "    }\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn drop_non_immortal(&mut self, cur: u32) {\n" <>
+  "        if !unsafe { perceus_ptr::dec_non_immortal_raw_u32_inline(self.ptr.0, cur) } {\n" <>
+  "            unsafe { (self.vtable.drop_unique_rc)(self.ptr.0, self.vtable); }\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "}\n\n" <>
   "impl Clone for PurustRecord {\n" <>
-  "    #[inline]\n" <>
+  "    #[inline(always)]\n" <>
   "    fn clone(&self) -> Self {\n" <>
-  "        unsafe { perceus_ptr::inc_raw_u32(self.ptr.0); }\n" <>
+  "        if unsafe { perceus_ptr::inc_raw_u32_promoted(self.ptr.0) } {\n" <>
+  "            self.freeze_children_cold();\n" <>
+  "        }\n" <>
   "        Self { ptr: SyncRecordPtr(self.ptr.0), vtable: self.vtable }\n" <>
   "    }\n" <>
   "}\n\n"

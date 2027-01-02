@@ -221,6 +221,9 @@ onlyBorrowedRefValUseInEff currentMod reuseContext newMbLoop inEffectBlock name 
           || (case Map.lookup cn reuseContext.valBorrowFns of
             Just vIdxs -> Set.member idx vIdxs
             Nothing -> false)
+          || (case Map.lookup cn reuseContext.ffiPborrowFns of
+            Just pIdxs -> Set.member idx pIdxs
+            Nothing -> false)
           || (case Map.lookup cn reuseContext.adtBorrowFns of
             Just ab -> not ab.rcBorrow && ab.paramIdx == idx
             Nothing -> false)

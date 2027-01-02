@@ -206,6 +206,21 @@ pursStringRuntimeSource =
   "    #[inline(always)] pub fn needs_drop(&self) -> bool { self.is_shared_slice() || self.is_large() }\n" <>
   "    #[inline(always)] pub fn raw_perceus_ptr(&self) -> *mut u8 { unsafe { self.head.heap_ptr.0 } }\n" <>
   "    #[inline(always)] fn static_ptr(&self) -> *const u8 { unsafe { self.head.static_ptr.0 } }\n" <>
+  "    #[inline(always)] pub fn prefix8_be(&self) -> u64 {\n" <>
+  "        if self.is_inline() { return u64::from_be_bytes(unsafe { self.head.inline }); }\n" <>
+  "        let b = self.as_str().as_bytes();\n" <>
+  "        if b.len() >= 8 { return u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]); }\n" <>
+  "        let mut buf = [0u8; 8]; buf[..b.len()].copy_from_slice(b); u64::from_be_bytes(buf)\n" <>
+  "    }\n" <>
+  "    #[inline(always)] pub fn pack_str7_be(&self) -> u64 {\n" <>
+  "        if self.is_inline() {\n" <>
+  "            let len = (self.tag_byte() & 0x0F) as u64;\n" <>
+  "            return if len > 7 { 0 } else { u64::from_be_bytes(unsafe { self.head.inline }) | (len + 1) };\n" <>
+  "        }\n" <>
+  "        let b = self.as_str().as_bytes();\n" <>
+  "        if b.len() > 7 { return 0; }\n" <>
+  "        let mut buf = [0u8; 8]; buf[..b.len()].copy_from_slice(b); buf[7] = (b.len() as u8) + 1; u64::from_be_bytes(buf)\n" <>
+  "    }\n" <>
   "    #[cold] #[inline(never)] fn slice_bytes_owned_shared(&self, new_start: usize, len: usize) -> Self {\n" <>
   "        Self::from_std_string(unsafe { self.buf_ref().data.get_unchecked(new_start..new_start + len) }.to_owned())\n" <>
   "    }\n" <>

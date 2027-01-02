@@ -30,7 +30,7 @@ try {
   const borrowedScalar = /purust record: (?:borrowed|direct) scalar/;
   for (const name of ['readRoot', 'readMiddle', 'readDeep', 'readNumber', 'readBoolean', 'readChar', 'readCollision',
     'notFlag', 'negateTally', 'negateRatio', 'numberPlus', 'numberBefore', 'charBefore', 'andThen', 'orElse', 'branchRead']) {
-    assert.match(bodies.get(name), borrowedScalar, `Borrow the scalar path in ${name}`);
+    assert.match(bodies.get(`${name}__vborrow`) ?? bodies.get(name), borrowedScalar, `Borrow the scalar path in ${name}`);
   }
   for (const name of ['ownedMiddle', 'ownedLeaf', 'ownedString', 'ownedFunction', 'callerOpaque', 'orderedOpaque']) {
     assert.doesNotMatch(bodies.get(name), borrowedScalar, `Keep the owned path in ${name}`);

@@ -1,5 +1,6 @@
--- | Multi-parameter read-only `Rc<T>` (including `Map`) and `PursString` borrow
--- | specialization analysis propagated bottom-up across modules (`__pborrow`).
+-- | Multi-parameter read-only `Rc<T>` (including `Map`), `PursString`, and
+-- | `Value` (`Record`/`Array`/`TypeVar`) borrow specialization analysis
+-- | propagated bottom-up across modules (`__pborrow`).
 module Purust.CodeGen.Loop.RcPborrow
   ( computeRcPborrowFns
   , computeModuleRcPborrowFns
@@ -23,10 +24,10 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, varyingLoopParams)
-import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall)
+import Purust.CodeGen.Ir.Core (dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall)
 import Purust.CodeGen.Ir.Simplify (tryCurriedEffectWorker)
 import Purust.CodeGen.Loop.BorrowFns (computeStrBorrowFns)
-import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 
@@ -60,6 +61,14 @@ isReadOnlyMapKeyFn fnNm =
     || fnNm == "Data_Map_Internal_lookupLT"
     || fnNm == "Data_Map_Internal_lookupGT"
     || fnNm == "Data_Set_member"
+
+readOnlyArrayParamIdx :: String -> Int -> Maybe Int
+readOnlyArrayParamIdx fnNm nArgs = case fnNm, nArgs of
+  "Data_Array_length", 1 -> Just 0
+  "Data_Array_unsafeIndexImpl", 2 -> Just 0
+  "Data_Array_indexImpl", 4 -> Just 2
+  "Data_Array_slice", 3 -> Just 2
+  _, _ -> Nothing
 
 -- | Bottom-up fixpoint for pure functions whose `Rc<T>` (including `Map` and ADTs)
 -- | or `PursString` parameters are strictly read-only (borrowed by `__pborrow`
@@ -113,13 +122,11 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
                innerExpr = case expr of
                  NeutralExpr (Typed _ inner) -> inner
                  _ -> expr
-               hasRecStrArg = g.recursive && Array.any (\t -> unwrapType t == String) argTypes
            in if rawNm == "main"
                  || Set.member identName excluded
                  || Array.null argTypes
                  || isEffectOrSTType retType
                  || isFuncRet retType
-                 || hasRecStrArg
                  || isEffectNode innerExpr
               then Nothing
               else case extractAbsParams (Array.length argTypes) innerExpr of
@@ -140,20 +147,22 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
                                 isRc = String.indexOf (Pattern "std::rc::Rc<") repr == Just 0 && SCU.takeRight 1 repr == ">"
                                 isMap = isRc && isStandardMapReprIn aritiesMap modNameStr repr
                                 isPursStr = repr == "purust_core::PursString"
+                                isVal = repr == "crate::UnknownType"
                             in if pSan /= "_"
-                                  && (isRc || isPursStr)
+                                  && (isRc || isPursStr || isVal)
                                   && not (Set.member pSan tailVarying)
                                   && exprMentionsVar pSan body
                                   && localVarName (stripCodegenWrappers body) /= Just pSan
                                   && not (isRc && repr == retRepr && constructsRepr repr body)
-                               then Just { paramIdx: i, pSan, isMap, isPursStr }
+                               then Just { paramIdx: i, pSan, isMap, isPursStr, isVal }
                                else Nothing
                           ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
                       in if isCurriedEff
                             || Array.null rcParams
+                            || not (Array.any (not <<< _.isVal) rcParams)
                             || (isSelfRec && String.indexOf (Pattern "std::rc::Rc<crate::") retRepr == Just 0 && constructsRepr retRepr body)
                             || (isSelfRec && isScalarRet retType && case rcParams of
-                                  [ rp ] -> not rp.isMap && not rp.isPursStr
+                                  [ rp ] -> not rp.isMap && not rp.isPursStr && not rp.isVal
                                   _ -> false)
                          then Nothing
                          else Just { ident, identName, isSelfRec, body, rcParams }
@@ -165,18 +174,46 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
       localVarName a == Just pName || case stripCodegenWrappers a of
         NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) -> localVarName base == Just pName
         _ -> false
-    onlyPborrowUse pborrowMap mbSelf pName pIdx isMap isPursStr = go
+    rootOf e = case stripCodegenWrappers e of
+      NeutralExpr (Accessor b (GetProp _)) -> rootOf b
+      _ -> localVarName e
+    stripLeadingAbs = goA []
+      where
+      goA acc e = case stripCodegenWrappers e of
+        NeutralExpr (Abs ps body) ->
+          let pNames = map (\(Tuple mbId lvl) -> identOf mbId lvl) (NonEmptyArray.toArray ps)
+          in goA (acc <> pNames) body
+        NeutralExpr (UncurriedAbs ps body) ->
+          let pNames = map (\(Tuple mbId lvl) -> identOf mbId lvl) ps
+          in goA (acc <> pNames) body
+        other -> Tuple acc other
+    matchDirectLetRec bs b = case NonEmptyArray.toArray bs of
+      [ Tuple (Ident n) val ] ->
+        let nSan = sanitizeIdent n
+        in if not (Set.member nSan (freeVariables val)) then Just { nSan, params: [], lrBody: val }
+           else
+             let Tuple params lrBody = stripLeadingAbs val
+                 ar = Array.length params
+             in if ar > 0 && directSelfCallsOnly nSan ar lrBody && directSelfCallsOnly nSan ar b
+                  then Just { nSan, params, lrBody }
+                  else Nothing
+      _ -> Nothing
+    onlyPborrowUse pborrowMap mbSelf pName pIdx isMap isPursStr isVal = go
       where
       checkCall fn args =
         let nArgs = Array.length args
         in case directCallName modNameStr fn of
           Just fnNm | calleeArity fnNm == nArgs ->
             if Just fnNm == mbSelf then
-              Array.all (\(Tuple j a) -> (j == pIdx && localVarName a == Just pName) || go a) (Array.mapWithIndex Tuple args)
+              Array.all (\(Tuple j a) -> (j == pIdx && (if isVal || isPursStr then localVarName a == Just pName else isDirectOrFieldOf pName a)) || go a) (Array.mapWithIndex Tuple args)
             else if isMap && isReadOnlyMapFn fnNm && nArgs >= 1 then
               Array.all (\(Tuple j a) -> (j == nArgs - 1 && localVarName a == Just pName) || go a) (Array.mapWithIndex Tuple args)
             else if isPursStr && isReadOnlyMapKeyFn fnNm && nArgs >= 2 then
               Array.all (\(Tuple j a) -> (j == nArgs - 2 && localVarName a == Just pName) || go a) (Array.mapWithIndex Tuple args)
+            else if isVal && isJust (readOnlyArrayParamIdx fnNm nArgs) then
+              case readOnlyArrayParamIdx fnNm nArgs of
+                Just arrIdx -> Array.all (\(Tuple j a) -> (j == arrIdx && localVarName a == Just pName) || go a) (Array.mapWithIndex Tuple args)
+                Nothing -> go fn && Array.all go args
             else
               let allowed = fromMaybe Set.empty (Map.lookup fnNm pborrowMap)
               in if Set.isEmpty allowed then go fn && Array.all go args
@@ -185,8 +222,13 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
       go e@(NeutralExpr syn) = if isEffectNode e then not (exprMentionsVar pName e) else case syn of
         Typed _ inner -> go inner
         Syn.TypeApp inner _ -> go inner
-        PrimOp (Op1 (OpIsTag _) a) | not isPursStr && localVarName a == Just pName -> true
-        Accessor base (GetCtorField _ _ _ _ _ _) | not isPursStr && localVarName base == Just pName -> true
+        Update base _ | isVal && rootOf base == Just pName -> false
+        PrimOp (Op1 (OpIsTag _) a) | not isPursStr && not isVal && localVarName a == Just pName -> true
+        Accessor base (GetCtorField _ _ _ _ _ _) | not isPursStr && not isVal && localVarName base == Just pName -> true
+        Accessor base (GetProp _) | isVal && localVarName base == Just pName -> true
+        Accessor base (GetIndex _) | isVal && localVarName base == Just pName -> true
+        PrimOp (Op1 OpArrayLength a) | isVal && localVarName a == Just pName -> true
+        PrimOp (Op2 OpArrayIndex a b) | isVal && localVarName a == Just pName -> go b
         PrimOp (Op2 (OpStringOrd _) l r) | isPursStr ->
           (localVarName l == Just pName || go l) && (localVarName r == Just pName || go r)
         App fn as -> checkCall fn (NonEmptyArray.toArray as)
@@ -199,9 +241,13 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
         LetRec _ bs b ->
           let bsArr = NonEmptyArray.toArray bs
               shadowed = Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == pName) bsArr
-          in Array.all (\(Tuple _ v) -> not (exprMentionsVar pName v)) bsArr && (shadowed || go b)
+          in case (if isPursStr then Nothing else matchDirectLetRec bs b) of
+            Just lr ->
+              let shadowedLr = lr.nSan == pName || Array.elem pName lr.params
+              in (shadowedLr || go lr.lrBody) && (lr.nSan == pName || go b)
+            Nothing -> Array.all (\(Tuple _ v) -> not (exprMentionsVar pName v)) bsArr && (shadowed || go b)
         _ -> Array.all go (exprChildren e)
-    hasPborrowUse pborrowMap pName isMap isPursStr = go
+    hasPborrowUse pborrowMap pName isMap isPursStr isVal = go
       where
       checkCall fn args =
         let nArgs = Array.length args
@@ -211,24 +257,36 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
               maybe false (\a -> localVarName a == Just pName) (Array.index args (nArgs - 1))
             else if isPursStr && isReadOnlyMapKeyFn fnNm && nArgs >= 2 then
               maybe false (\a -> localVarName a == Just pName) (Array.index args (nArgs - 2))
+            else if isVal && isJust (readOnlyArrayParamIdx fnNm nArgs) then
+              case readOnlyArrayParamIdx fnNm nArgs of
+                Just arrIdx -> maybe false (\a -> localVarName a == Just pName) (Array.index args arrIdx)
+                Nothing -> false
             else case Map.lookup fnNm pborrowMap of
               Just idxs ->
-                Array.any (\(Tuple j a) -> Set.member j idxs && isDirectOrFieldOf pName a) (Array.mapWithIndex Tuple args)
+                Array.any (\(Tuple j a) -> Set.member j idxs && (if isVal then localVarName a == Just pName else isDirectOrFieldOf pName a)) (Array.mapWithIndex Tuple args)
               Nothing -> false
           _ -> false)
         || go fn || Array.any go args
       go e@(NeutralExpr syn) = if isEffectNode e then false else case syn of
         Typed _ inner -> go inner
         Syn.TypeApp inner _ -> go inner
-        PrimOp (Op1 (OpIsTag _) a) | not isPursStr && localVarName a == Just pName -> true
-        Accessor base (GetCtorField _ _ _ _ _ _) | not isPursStr && localVarName base == Just pName -> true
+        PrimOp (Op1 (OpIsTag _) a) | not isPursStr && not isVal && localVarName a == Just pName -> true
+        Accessor base (GetCtorField _ _ _ _ _ _) | not isPursStr && not isVal && localVarName base == Just pName -> true
+        Accessor base (GetProp _) | isVal && localVarName base == Just pName -> true
+        Accessor base (GetIndex _) | isVal && localVarName base == Just pName -> true
+        PrimOp (Op1 OpArrayLength a) | isVal && localVarName a == Just pName -> true
+        PrimOp (Op2 OpArrayIndex a _) | isVal && localVarName a == Just pName -> true
         App fn as -> checkCall fn (NonEmptyArray.toArray as)
         UncurriedApp fn args -> checkCall fn args
         Let mbId lvl v b -> go v || (identOf mbId lvl /= pName && go b)
         Abs _ _ -> false
         UncurriedAbs _ _ -> false
         UncurriedEffectAbs _ _ -> false
-        LetRec _ _ _ -> false
+        LetRec _ bs b -> case (if isPursStr then Nothing else matchDirectLetRec bs b) of
+          Just lr ->
+            let shadowedLr = lr.nSan == pName || Array.elem pName lr.params
+            in (not shadowedLr && go lr.lrBody) || (lr.nSan /= pName && go b)
+          Nothing -> false
         _ -> Array.any go (exprChildren e)
     initRes = Map.fromFoldable (map (\c -> Tuple c.identName (Set.fromFoldable (map _.paramIdx c.rcParams))) candidates)
     step curRes =
@@ -238,14 +296,13 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
           Nothing -> acc
           Just curIdxs ->
             let mbSelf = if c.isSelfRec then Just c.identName else Nothing
-                kept = Set.fromFoldable $ Array.mapMaybe (\rp ->
-                  if Set.member rp.paramIdx curIdxs
-                       && hasPborrowUse pborrowMap rp.pSan rp.isMap rp.isPursStr c.body
-                       && onlyPborrowUse pborrowMap mbSelf rp.pSan rp.paramIdx rp.isMap rp.isPursStr c.body
-                    then Just rp.paramIdx
-                    else Nothing
+                keptParams = Array.filter (\rp ->
+                  Set.member rp.paramIdx curIdxs
+                    && hasPborrowUse pborrowMap rp.pSan rp.isMap rp.isPursStr rp.isVal c.body
+                    && onlyPborrowUse pborrowMap mbSelf rp.pSan rp.paramIdx rp.isMap rp.isPursStr rp.isVal c.body
                 ) c.rcParams
-            in if Set.isEmpty kept then acc else Map.insert c.identName kept acc
+                kept = Set.fromFoldable (map _.paramIdx keptParams)
+            in if Set.isEmpty kept || not (Array.any (not <<< _.isVal) keptParams) then acc else Map.insert c.identName kept acc
       ) Map.empty candidates
     fixpoint n cur
       | n <= 0 = cur
@@ -277,6 +334,10 @@ computeModuleRcPborrowWithExports valueEnums aritiesMap globalClassFields extern
           || modNameStr == "Data_Map"
           || modNameStr == "Data_List_Types"
           || modNameStr == "Data_List"
+          || modNameStr == "Data_Array"
+          || modNameStr == "Data_String_CodeUnits"
+          || modNameStr == "Data_String_CodePoints"
+          || modNameStr == "Data_String_Common"
       rawStrBorrowKeys =
         Map.keys (computeStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns exportedIdents backendMod.bindings)
   in if skipMod then Map.empty

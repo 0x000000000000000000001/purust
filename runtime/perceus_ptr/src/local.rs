@@ -910,6 +910,24 @@ pub unsafe fn dec_non_immortal_raw_u32(ptr: *mut u8, cur: u32) -> bool {
 /// # Safety
 /// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
 #[inline(always)]
+pub unsafe fn inc_raw_u32_promoted(ptr: *mut u8) -> bool {
+    unsafe { inc_raw_u32(ptr); }
+    false
+}
+
+/// Deallocate a raw `PerceusBox` pointer whose payload has already been dropped in place.
+///
+/// # Safety
+/// `raw` must be a uniquely owned non-arena `PerceusBox` allocation with layout `layout`,
+/// and its payload must already have been dropped.
+#[inline(always)]
+pub unsafe fn dealloc_raw_box(raw: *mut u8, layout: Layout) {
+    unsafe { dealloc(raw, layout); }
+}
+
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
 pub unsafe fn inc_raw_u32(ptr: *mut u8) {
     unsafe {
         let count_cell = &*(ptr as *const Cell<u32>);
@@ -1205,6 +1223,12 @@ impl<T> PerceusPtr<T> {
     #[inline(always)]
     pub const fn data_offset() -> u16 {
         std::mem::offset_of!(PerceusBox<T>, data) as u16
+    }
+
+    /// Allocation layout of `PerceusBox<T>` for direct descriptor-driven deallocation.
+    #[inline(always)]
+    pub const fn box_layout() -> Layout {
+        Layout::new::<PerceusBox<T>>()
     }
 
     /// Borrow `T` from a raw pointer produced by `into_raw`.

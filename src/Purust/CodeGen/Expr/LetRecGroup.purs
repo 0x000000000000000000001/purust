@@ -452,8 +452,9 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                        Just gNm | Just rSet <- Map.lookup gNm curRefByFn ->
                          Array.all (\(Tuple j a) -> (Set.member j rSet && localVarName a == Just pName) || goR a) (Array.mapWithIndex Tuple args)
                        _ -> case directCallName currentMod fn of
-                         Just fqn | Just vSet <- Map.lookup fqn reuseContext.valBorrowFns ->
-                           Array.all (\(Tuple j a) -> (Set.member j vSet && localVarName a == Just pName) || goR a) (Array.mapWithIndex Tuple args)
+                         Just fqn -> case maybe (Map.lookup fqn reuseContext.ffiPborrowFns) Just (Map.lookup fqn reuseContext.valBorrowFns) of
+                           Just vSet -> Array.all (\(Tuple j a) -> (Set.member j vSet && localVarName a == Just pName) || goR a) (Array.mapWithIndex Tuple args)
+                           Nothing -> isReadOnlyArrCall fn args
                          _ -> isReadOnlyArrCall fn args
                      goR e@(NeutralExpr syn') =
                        if not (Set.member pName (freeVariables e)) then true

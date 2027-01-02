@@ -210,10 +210,11 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "}\n\n" <>
       recordDescRuntimeSource (valueEnumTableCount > 0) <>
       "impl Drop for PurustRecord {\n" <>
-      "    #[inline]\n" <>
+      "    #[inline(always)]\n" <>
       "    fn drop(&mut self) {\n" <>
-      "        if !unsafe { perceus_ptr::dec_shared_raw_u32(self.ptr.0) } {\n" <>
-      "            unsafe { (self.vtable.drop_unique_rc)(self.ptr.0); }\n" <>
+      "        let cur = unsafe { perceus_ptr::load_header_raw_u32(self.ptr.0) };\n" <>
+      "        if cur < perceus_ptr::STICKY_HEADER_THRESHOLD {\n" <>
+      "            self.drop_non_immortal(cur);\n" <>
       "        }\n" <>
       "    }\n" <>
       "}\n\n"
@@ -315,17 +316,24 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             Just u -> u.arenaRecords && not (Set.member structName u.mutatedStructs)
             Nothing -> false
           recordAllocFn = if useArenaRecord then "perceus_ptr::PerceusPtr::new_arena" else "perceus_ptr::PerceusPtr::new"
+          descDropUniqueFn =
+            if allCopy then
+              "__purust_v_drop_copy_box"
+            else
+              "__purust_v_drop_desc_all"
           vtableDecl =
             if inlineRec then ""
             else if useDesc then
               descDecl <>
               "static " <> vtableName <> ": RecordVTable = RecordVTable {\n" <>
-              "    drop_unique_rc: perceus_ptr::PerceusPtr::<" <> structName <> ">::drop_unique_raw,\n" <>
+              "    drop_unique_rc: " <> descDropUniqueFn <> ",\n" <>
               "    ensure_unique_raw: perceus_ptr::PerceusPtr::<" <> structName <> ">::ensure_unique_raw,\n" <>
+              "    box_layout: perceus_ptr::PerceusPtr::<" <> structName <> ">::box_layout(),\n" <>
               "    data_offset: perceus_ptr::PerceusPtr::<" <> structName <> ">::data_offset(),\n" <>
               "    fields_desc: &" <> descStaticName <> ",\n" <>
               "    fids: " <> (if allDistinctFids then "&" <> fidsStaticName else "&[]") <> ",\n" <>
               "    freeze_raw: __purust_v_freeze_desc,\n" <>
+              "    freeze_children_raw: __purust_v_freeze_children_desc,\n" <>
               "    borrow: __purust_v_borrow_desc,\n" <>
               "    borrow_id: __purust_v_borrow_id,\n" <>
               "    set_or_widen: __purust_v_set_or_widen_desc,\n" <>
@@ -334,12 +342,14 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "};\n"
             else
               "static " <> vtableName <> ": RecordVTable = RecordVTable {\n" <>
-              "    drop_unique_rc: perceus_ptr::PerceusPtr::<" <> structName <> ">::drop_unique_raw,\n" <>
+              "    drop_unique_rc: |raw: *mut u8, _vt: &'static RecordVTable| unsafe { perceus_ptr::PerceusPtr::<" <> structName <> ">::drop_unique_raw(raw); },\n" <>
               "    ensure_unique_raw: perceus_ptr::PerceusPtr::<" <> structName <> ">::ensure_unique_raw,\n" <>
+              "    box_layout: perceus_ptr::PerceusPtr::<" <> structName <> ">::box_layout(),\n" <>
               "    data_offset: perceus_ptr::PerceusPtr::<" <> structName <> ">::data_offset(),\n" <>
               "    fields_desc: &[],\n" <>
               "    fids: &[],\n" <>
               "    freeze_raw: |r: &PurustRecord| unsafe { if perceus_ptr::mark_immortal_raw_u32(r.ptr.0) { perceus_ptr::PerceusPtr::<" <> structName <> ">::ref_from_raw(r.ptr.0).freeze_immortal(); } },\n" <>
+              "    freeze_children_raw: |r: &PurustRecord| unsafe { perceus_ptr::PerceusPtr::<" <> structName <> ">::ref_from_raw(r.ptr.0).freeze_immortal(); },\n" <>
               "    borrow: " <> structName <> "::__purust_v_borrow,\n" <>
               "    borrow_id: " <> structName <> "::__purust_v_borrow_id,\n" <>
               "    set_or_widen: " <> structName <> "::__purust_set_or_widen,\n" <>

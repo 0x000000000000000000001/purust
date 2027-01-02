@@ -174,7 +174,8 @@ cachedToDirectEffMap arr =
 computeModuleCross :: EmitEnv -> CrossModState -> Module Ann -> BackendModule -> CrossModState
 computeModuleCross env cur coreFnMod backendMod =
   let modBor = computeModuleStrBorrowFns env.globalArities env.globalClassFields cur.strBorrow coreFnMod backendMod
-      modRcPbor = computeModuleRcPborrowFns env.globalValueEnums env.globalArities env.globalClassFields (Map.union env.ffiPborrowFns cur.rcPborrow) cur.strBorrow coreFnMod backendMod
+      extBorrows = Map.union cur.valBorrow (Map.union env.ffiPborrowFns cur.rcPborrow)
+      modRcPbor = computeModuleRcPborrowFns env.globalValueEnums env.globalArities env.globalClassFields extBorrows cur.strBorrow coreFnMod backendMod
       modUnb = computeModuleUnboxedRetFns env.fieldRenameMap env.globalValueEnums env.globalArities env.globalClassFields modRcPbor cur.unboxedRet coreFnMod backendMod
       modPhan = computeModulePhantomFunctors backendMod
       extEffs = Map.union env.ffiDirectEffFns cur.directEffs
@@ -183,7 +184,7 @@ computeModuleCross env cur coreFnMod backendMod =
       modStW = computeModuleExportedSTWorkers env.globalValueEnums env.globalArities env.globalClassFields extEffs cur.stWorkers modBor modRcPbor modUnb modEff coreFnMod backendMod
       modStrInto = computeModuleExportedStringInto env.globalValueEnums env.globalArities modBor modRcPbor coreFnMod backendMod
       modSbW = computeModuleExportedSTStringBuilderWorkers env.globalValueEnums env.globalArities env.globalClassFields extEffs cur.stWorkers cur.strBuilderWorkers modBor modRcPbor modUnb modEff coreFnMod backendMod
-      modValBor = computeModuleExportedValBorrowFns env.globalValueEnums env.globalArities (Set.unions [ Map.keys modBor, Map.keys modRcPbor, Map.keys modUnb, Map.keys modEff, Map.keys modStrInto ]) coreFnMod backendMod
+      modValBor = computeModuleExportedValBorrowFns env.globalValueEnums env.globalArities extBorrows (Set.unions [ Map.keys modBor, Map.keys modRcPbor, Map.keys modUnb, Map.keys modEff, Map.keys modStrInto ]) coreFnMod backendMod
   in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport, stWorkers: modStW, stringInto: modStrInto, strBuilderWorkers: modSbW, valBorrow: modValBor }
 
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean

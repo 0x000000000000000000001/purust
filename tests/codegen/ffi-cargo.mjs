@@ -167,7 +167,7 @@ test('resolveWorkspaceCargo uses built-in stdlib catalog, respects user override
     { modKey: 'Data_UUID', ffiPath: new Just('src/Data/UUID.rs'), crates: ['uuid'] },
     { modKey: 'Effect_Aff', ffiPath: new Just('src/Effect/Aff.rs'), crates: ['tokio'] },
   ]));
-  assert.match(stdResolved.workspaceDepsToml, /tokio = \{ version = "1\.53\.1", features = \["rt-multi-thread", "time", "sync", "macros"\] \}/);
+  assert.match(stdResolved.workspaceDepsToml, /tokio = \{ version = "1\.53\.1", features = \["rt-multi-thread", "time", "sync", "macros", "net", "io-util"\] \}/);
   assert.match(stdResolved.workspaceDepsToml, /uuid = \{ version = "1\.26\.1", features = \["v3", "v4", "v5"\] \}/);
   assert.equal(renderCrateWorkspaceDeps(stdResolved.cargoKeyByIdent)(['uuid']), 'uuid = { workspace = true }\n');
 
@@ -190,7 +190,7 @@ serde_json = "=1.0.150"
   ]));
   assert.match(overrideResolved.workspaceDepsToml, /serde_json = "=1\.0\.150"/);
   assert.match(overrideResolved.workspaceDepsToml, /uuid = "=1\.29\.3"/);
-  assert.match(overrideResolved.workspaceDepsToml, /tokio = \{ version = "=1\.54\.1", features = \["fs", "rt-multi-thread", "time", "sync", "macros"\] \}/);
+  assert.match(overrideResolved.workspaceDepsToml, /tokio = \{ version = "=1\.54\.1", features = \["fs", "rt-multi-thread", "time", "sync", "macros", "net", "io-util"\] \}/);
 
   // 3. Missing dependency diagnostic
   const missingErr = unwrapLeft(resolveWorkspaceCargo(emptyCargoCatalog)(false)([

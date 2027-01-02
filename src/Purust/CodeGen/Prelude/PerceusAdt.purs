@@ -105,6 +105,7 @@ perceusAdtRuntimeSource =
   "    pub type_id: std::any::TypeId,\n" <>
   "    pub drop_unique_raw: unsafe fn(*mut u8),\n" <>
   "    pub freeze_raw: unsafe fn(*mut u8),\n" <>
+  "    pub freeze_children_raw: unsafe fn(*mut u8),\n" <>
   "}\n\n" <>
   "#[repr(transparent)]\n" <>
   "struct SyncPerceusPtr(*mut u8);\n" <>
@@ -126,6 +127,7 @@ perceusAdtRuntimeSource =
   "                type_id: std::any::TypeId::of::<T>(),\n" <>
   "                drop_unique_raw: perceus_ptr::PerceusPtr::<T>::drop_unique_raw,\n" <>
   "                freeze_raw: |p: *mut u8| unsafe { if perceus_ptr::mark_immortal_raw_u32(p) { perceus_ptr::PerceusPtr::<T>::ref_from_raw(p).freeze_immortal(); } },\n" <>
+  "                freeze_children_raw: |p: *mut u8| unsafe { perceus_ptr::PerceusPtr::<T>::ref_from_raw(p).freeze_immortal(); },\n" <>
   "            }\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -166,19 +168,33 @@ perceusAdtRuntimeSource =
   "            }\n" <>
   "        } else { None }\n" <>
   "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    pub fn freeze_children_cold(&self) {\n" <>
+  "        unsafe { (self.vtable.freeze_children_raw)(self.ptr.0); }\n" <>
+  "    }\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn drop_non_immortal(&mut self, cur: u32) {\n" <>
+  "        if !unsafe { perceus_ptr::dec_non_immortal_raw_u32_inline(self.ptr.0, cur) } {\n" <>
+  "            unsafe { (self.vtable.drop_unique_raw)(self.ptr.0); }\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "}\n\n" <>
   "impl Clone for PurustPerceus {\n" <>
   "    #[inline(always)]\n" <>
   "    fn clone(&self) -> Self {\n" <>
-  "        unsafe { perceus_ptr::inc_raw_u32(self.ptr.0); }\n" <>
+  "        if unsafe { perceus_ptr::inc_raw_u32_promoted(self.ptr.0) } {\n" <>
+  "            self.freeze_children_cold();\n" <>
+  "        }\n" <>
   "        Self { ptr: SyncPerceusPtr(self.ptr.0), vtable: self.vtable, _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
   "}\n\n" <>
   "impl Drop for PurustPerceus {\n" <>
   "    #[inline(always)]\n" <>
   "    fn drop(&mut self) {\n" <>
-  "        if !unsafe { perceus_ptr::dec_shared_raw_u32(self.ptr.0) } {\n" <>
-  "            unsafe { (self.vtable.drop_unique_raw)(self.ptr.0); }\n" <>
+  "        let cur = unsafe { perceus_ptr::load_header_raw_u32(self.ptr.0) };\n" <>
+  "        if cur < perceus_ptr::STICKY_HEADER_THRESHOLD {\n" <>
+  "            self.drop_non_immortal(cur);\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n\n" <>

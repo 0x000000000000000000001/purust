@@ -549,7 +549,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                                in retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_insert_str(__mk_k, " <> vCode <> ", " <> mCode <> ") }")
                         _ ->
                           if unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound key) == String then
-                            retMap ("{ let __mk_kp: purust_core::PursString = " <> emitBoxed String restAfterKey key <> "; " <> mapPrefix <> "__purust_map_insert_purs_str(&__mk_kp, " <> vCode <> ", " <> mCode <> ") }")
+                            retMap (mapPrefix <> "__purust_map_insert_purs_str_owned(" <> emitBoxed String restAfterKey key <> ", " <> vCode <> ", " <> mCode <> ")")
                           else
                             let Tuple kBind kRef = emitBorrowedStr restAfterKey key
                             in retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_insert_str(__mk_k, " <> vCode <> ", " <> mCode <> ") }")

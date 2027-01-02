@@ -17,7 +17,8 @@
   <a href="https://github.com/0x000000000000000000001/gopurs"><code>gopurs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/purjs"><code>purjs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/phpurs"><code>phpurs</code></a> ·
-  <a href="https://github.com/0x000000000000000000001/typurs"><code>typurs</code></a>
+  <a href="https://github.com/0x000000000000000000001/typurs"><code>typurs</code></a><br>
+  Polyglot <code>@Rust</code> target in 🐙 <a href="https://github.com/0x000000000000000000001/octopurs"><code>octopurs</code></a>
 </p>
 
 <p align="center">
@@ -155,7 +156,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ![Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)](docs/assets/bench-runtime-ratio-js.svg?v=68c5ee58)
 
-<sub>Source table: [151 benchmarks](https://github.com/0x000000000000000000001/polypurs#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/polypurs#c-reference) · [Parallelism](https://github.com/0x000000000000000000001/polypurs#extended-results) · [Applications](https://github.com/0x000000000000000000001/polypurs#application-results) · [Rewrites](https://github.com/0x000000000000000000001/polypurs#rewrite-benchmark-results)</sub>
+<sub>Source table: [151 benchmarks](https://github.com/0x000000000000000000001/polypurs#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/polypurs#c-reference) · [Parallelism](https://github.com/0x000000000000000000001/polypurs#extended-results) · [HTTP Server](https://github.com/0x000000000000000000001/polypurs#http-server-benchmark-results) · [Applications](https://github.com/0x000000000000000000001/polypurs#application-results) · [Rewrites](https://github.com/0x000000000000000000001/polypurs#rewrite-benchmark-results)</sub>
 
 ### Compilation
 
@@ -187,7 +188,7 @@ PureScript's type system pairs naturally with Rust's ownership model and Cargo e
 
 - **Faster than C (`-O3`)**: faster than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI across the full benchmark suite.
 - **Zero-GC standalone binaries**: deterministic reference counting with in-place ADT reuse and unboxed data layouts, producing self-contained native executables with zero runtime dependencies.
-- **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with native `Drop`/`abort` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/polypurs#extended-results)).
+- **True multicore parallelism behind `Aff` and `Node.HTTP`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff`, `Node.Net`, or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with native `Drop`/`abort` cancellation and direct multicore worker dispatch ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/polypurs#extended-results) · [`HTTP Server` benchmark](https://github.com/0x000000000000000000001/polypurs#http-server-benchmark-results)).
 - **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates from a standard root `Cargo.toml` (with official `purust-*` libraries requiring zero config).
 - **Exact PureScript semantics**: wrapping 32-bit `Int`, UTF-16 `String`/`Char`, and lazy, replayable `Effect` and `ST` evaluation.
 - **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust 1.85+ / Cargo.

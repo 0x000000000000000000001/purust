@@ -131,7 +131,7 @@ mergeTokioRequiredFeatures spec =
   if Array.elem "full" spec.features then spec
   else
     let
-      required = [ "rt-multi-thread", "time", "sync", "macros" ]
+      required = [ "rt-multi-thread", "time", "sync", "macros", "net", "io-util" ]
       existing = Set.fromFoldable spec.features
       missing = Array.filter (\f -> not (Set.member f existing)) required
     in spec { features = spec.features <> missing }

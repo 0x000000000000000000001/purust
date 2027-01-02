@@ -17,16 +17,22 @@ pursStringTraitsSource =
   "        unsafe { std::ptr::read(self) }\n" <>
   "    }\n" <>
   "}\n" <>
+  "impl PursString {\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn drop_heap(&mut self) {\n" <>
+  "        let ptr = self.raw_perceus_ptr();\n" <>
+  "        unsafe {\n" <>
+  "            if !perceus_ptr::dec_shared_raw_u32(ptr) {\n" <>
+  "                perceus_ptr::PerceusPtr::<PursStrBuf>::drop_unique_raw(ptr);\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n" <>
   "impl std::ops::Drop for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn drop(&mut self) {\n" <>
   "        if self.needs_drop() {\n" <>
-  "            let ptr = self.raw_perceus_ptr();\n" <>
-  "            unsafe {\n" <>
-  "                if !perceus_ptr::dec_shared_raw_u32(ptr) {\n" <>
-  "                    perceus_ptr::PerceusPtr::<PursStrBuf>::drop_unique_raw(ptr);\n" <>
-  "                }\n" <>
-  "            }\n" <>
+  "            self.drop_heap();\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n" <>
@@ -292,16 +298,12 @@ pursStringTraitsSource =
   "            if slen < 8 || klen < 8 {\n" <>
   "                return slen.cmp(&klen);\n" <>
   "            }\n" <>
-  "            let a1 = u64::from_be(unsafe { std::ptr::read_unaligned((self as *const Self as *const u8).add(8) as *const u64) }) & !0xFFu64;\n" <>
-  "            let b1 = if klen >= 15 {\n" <>
-  "                u64::from_be_bytes(unsafe { [*kb.get_unchecked(8), *kb.get_unchecked(9), *kb.get_unchecked(10), *kb.get_unchecked(11), *kb.get_unchecked(12), *kb.get_unchecked(13), *kb.get_unchecked(14), 0] })\n" <>
-  "            } else {\n" <>
-  "                let mut tb = [0u8; 8];\n" <>
-  "                unsafe { std::ptr::copy_nonoverlapping(kb.as_ptr().add(8), tb.as_mut_ptr(), klen - 8); }\n" <>
-  "                u64::from_be_bytes(tb)\n" <>
-  "            };\n" <>
-  "            if a1 != b1 {\n" <>
-  "                return if a1 < b1 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };\n" <>
+  "            let min_len = if slen < klen { slen } else { klen };\n" <>
+  "            if min_len > 8 {\n" <>
+  "                let off = min_len - 8;\n" <>
+  "                let ta = u64::from_be_bytes(unsafe { std::ptr::read_unaligned((self as *const Self as *const u8).add(off) as *const [u8; 8]) });\n" <>
+  "                let tb = u64::from_be_bytes(unsafe { std::ptr::read_unaligned(kb.as_ptr().add(off) as *const [u8; 8]) });\n" <>
+  "                if ta != tb { return if ta < tb { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }; }\n" <>
   "            }\n" <>
   "            return slen.cmp(&klen);\n" <>
   "        }\n" <>

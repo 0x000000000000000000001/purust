@@ -417,6 +417,7 @@ const STICKY_THRESHOLD: u32 = 0x8000_0000;
 const STICKY_SENTINEL: u32 = 0xC000_0000;
 const REF_MASK: u32 = 0x000F_FFFF;
 const OVERFLOW_GUARD_BIT: u32 = 0x0008_0000;
+#[cfg(not(loom))]
 const TID_MASK: u32 = 0x01F0_0000;
 #[cfg(not(loom))]
 const HITS_SHIFT: u32 = 25;
@@ -433,7 +434,7 @@ const CROSS_STICKY_HITS: u32 = 8;
 /// epoch, preventing multi-threaded batch binaries from pinning unbounded heap
 /// subgraphs when transient data crosses many worker threads.
 #[cfg(not(loom))]
-const CROSS_STICKY_DEFAULT_MAX_PROMOTIONS: usize = 8_192;
+const CROSS_STICKY_DEFAULT_MAX_PROMOTIONS: usize = 262_144;
 #[cfg(not(loom))]
 const CROSS_STICKY_HARD_CEILING_PROMOTIONS: usize = 1_048_576;
 
@@ -476,6 +477,7 @@ pub fn is_process_sticky() -> bool {
     }
 }
 
+#[cfg(not(loom))]
 #[inline(always)]
 fn stack_tid_bits() -> u32 {
     #[cfg(any(miri, loom))]
@@ -1322,24 +1324,53 @@ pub unsafe fn load_header_raw_u32(ptr: *mut u8) -> u32 {
 }
 
 #[inline(always)]
-pub unsafe fn inc_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) {
+pub unsafe fn inc_non_immortal_raw_u32_promoted_inline(ptr: *mut u8, cur: u32) -> bool {
     unsafe {
         let count = &*(ptr as *const AtomicU32);
-        let my_tid = stack_tid_bits();
         if cur >= SHARED_BIT {
             let prev = count.fetch_add(1, Ordering::Relaxed);
-            if (((prev ^ my_tid) & TID_MASK) | (prev & OVERFLOW_GUARD_BIT)) != 0 {
-                try_cross_thread_sticky(count, my_tid);
+            #[cfg(not(loom))]
+            {
+                if PROCESS_STICKY.load(Ordering::Relaxed) {
+                    let my_tid = stack_tid_bits();
+                    if (((prev ^ my_tid) & TID_MASK) | (prev & OVERFLOW_GUARD_BIT)) != 0 {
+                        return try_cross_thread_sticky(count, my_tid);
+                    }
+                    return false;
+                }
             }
-            return;
+            if (prev & OVERFLOW_GUARD_BIT) != 0 {
+                saturate_overflow_slow(count);
+            }
+            return false;
         }
-        if count
-            .compare_exchange(1, SHARED_BIT | my_tid | 2, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-        {
-            inc_first_clone_slow(count);
-        }
+        inc_first_clone_entry(count);
+        false
     }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn inc_first_clone_entry(count: &AtomicU32) {
+    #[cfg(not(loom))]
+    let my_tid = if PROCESS_STICKY.load(Ordering::Relaxed) {
+        stack_tid_bits()
+    } else {
+        0
+    };
+    #[cfg(loom)]
+    let my_tid = 0;
+    if count
+        .compare_exchange(1, SHARED_BIT | my_tid | 2, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        unsafe { inc_first_clone_slow(count); }
+    }
+}
+
+#[inline(always)]
+pub unsafe fn inc_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) {
+    let _ = unsafe { inc_non_immortal_raw_u32_promoted_inline(ptr, cur) };
 }
 
 /// Out-of-line increment for a non-immortal (`cur < STICKY_HEADER_THRESHOLD`) raw `PerceusPtr`.
@@ -1400,6 +1431,14 @@ pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
 
 #[cold]
 #[inline(never)]
+unsafe fn saturate_overflow_slow(count: &AtomicU32) {
+    if count.load(Ordering::Relaxed) < STICKY_THRESHOLD {
+        count.swap(STICKY_SENTINEL, Ordering::AcqRel);
+    }
+}
+
+#[cold]
+#[inline(never)]
 unsafe fn inc_first_clone_slow(count: &AtomicU32) {
     if count.load(Ordering::Relaxed) < STICKY_THRESHOLD {
         let prev = count.fetch_add(1, Ordering::Relaxed);
@@ -1428,31 +1467,32 @@ fn try_claim_sticky_slot(max_promotions: usize) -> Option<usize> {
     }
 }
 
+#[cfg(not(loom))]
 #[cold]
 #[inline(never)]
-unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) {
+unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) -> bool {
     let cur = count.load(Ordering::Relaxed);
     if cur >= STICKY_THRESHOLD {
-        return;
+        return false;
     }
     if (cur & OVERFLOW_GUARD_BIT) != 0 {
         count.swap(STICKY_SENTINEL, Ordering::AcqRel);
-        return;
+        return false;
     }
     #[cfg(loom)]
     {
         let _ = my_tid_bits;
-        return;
+        return false;
     }
     #[cfg(not(loom))]
     {
         if !PROCESS_STICKY.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         let max_promotions = sticky_max_promotions();
         if max_promotions == 0 {
             PROCESS_STICKY.store(false, Ordering::Relaxed);
-            return;
+            return false;
         }
         let mut claimed_total: Option<usize> = None;
         let mut promoted = false;
@@ -1485,6 +1525,7 @@ unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) {
                 if new_total >= max_promotions {
                     PROCESS_STICKY.store(false, Ordering::Relaxed);
                 }
+                return true;
             } else {
                 // Lost the promotion race (e.g. another thread already promoted or hit
                 // OVERFLOW_GUARD_BIT): refund the claimed slot without underflow.
@@ -1494,6 +1535,24 @@ unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) {
                 });
             }
         }
+        false
+    }
+}
+
+/// Increment the atomic refcount of a raw `PerceusPtr` header pointer directly,
+/// returning `true` iff this call promoted the allocation to `STICKY_SENTINEL`
+/// via cross-thread sticky tracking.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn inc_raw_u32_promoted(ptr: *mut u8) -> bool {
+    unsafe {
+        let cur = (*(ptr as *const AtomicU32)).load(Ordering::Relaxed);
+        if cur >= STICKY_THRESHOLD {
+            return false;
+        }
+        inc_non_immortal_raw_u32_promoted_inline(ptr, cur)
     }
 }
 
@@ -1508,13 +1567,17 @@ unsafe fn try_cross_thread_sticky(count: &AtomicU32, my_tid_bits: u32) {
 /// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
 #[inline(always)]
 pub unsafe fn inc_raw_u32(ptr: *mut u8) {
-    unsafe {
-        let cur = (*(ptr as *const AtomicU32)).load(Ordering::Relaxed);
-        if cur >= STICKY_THRESHOLD {
-            return;
-        }
-        inc_non_immortal_raw_u32(ptr, cur);
-    }
+    let _ = unsafe { inc_raw_u32_promoted(ptr) };
+}
+
+/// Deallocate a raw `PerceusBox` pointer whose payload has already been dropped in place.
+///
+/// # Safety
+/// `raw` must be a uniquely owned non-arena `PerceusBox` allocation with layout `layout`,
+/// and its payload must already have been dropped.
+#[inline(always)]
+pub unsafe fn dealloc_raw_box(raw: *mut u8, layout: Layout) {
+    unsafe { dealloc(raw, layout); }
 }
 
 /// Decrement the atomic refcount of a raw `PerceusPtr` header pointer.
@@ -1912,6 +1975,12 @@ impl<T> PerceusPtr<T> {
     #[inline(always)]
     pub const fn data_offset() -> u16 {
         std::mem::offset_of!(PerceusBox<T>, data) as u16
+    }
+
+    /// Allocation layout of `PerceusBox<T>` for direct descriptor-driven deallocation.
+    #[inline(always)]
+    pub const fn box_layout() -> Layout {
+        Layout::new::<PerceusBox<T>>()
     }
 
     #[inline(always)]
@@ -3594,5 +3663,150 @@ mod tests {
             seen.insert(h.join().unwrap());
         }
         assert!(seen.len() >= 2, "distinct worker threads must produce distinct stack_tid_bits tags");
+    }
+
+    #[test]
+    fn test_post_cap_cross_thread_fast_path_preserves_multitype_soundness() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        #[derive(Clone)]
+        enum Payload {
+            Num(f64),
+            Rec { tag: i64, flag: bool, name: String },
+        }
+
+        let max_cap = sticky_max_promotions();
+        let drops = Arc::new(AtomicUsize::new(0));
+        {
+            let _proc = PhaseArena::enter_process();
+            // Create a pre-cap shared object that carries creator TID_MASK bits, then
+            // exhaust the sticky cap so PROCESS_STICKY flips false while creator TID remains.
+            let pre_cap = PerceusPtr::new((
+                Payload::Rec {
+                    tag: 7,
+                    flag: true,
+                    name: String::from("pre-cap"),
+                },
+                DropTracker(drops.clone()),
+            ));
+            let pre_keep = pre_cap.clone();
+            let pre_tid = pre_cap.raw_count() & TID_MASK;
+
+            STICKY_PROMOTIONS.store(max_cap, Ordering::SeqCst);
+            PROCESS_STICKY.store(false, Ordering::SeqCst);
+
+            let post_num = PerceusPtr::new((Payload::Num(-0.0), DropTracker(drops.clone())));
+            let post_nan = PerceusPtr::new((Payload::Num(f64::NAN), DropTracker(drops.clone())));
+            let post_keep = post_num.clone();
+            assert_eq!(post_num.raw_count() & TID_MASK, 0, "post-cap first clone skips TID tagging");
+
+            let iters = if cfg!(miri) { 12_usize } else { 400_usize };
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let p1 = pre_cap.clone();
+                let p2 = post_num.clone();
+                let p3 = post_nan.clone();
+                handles.push(
+                    thread::Builder::new()
+                        .stack_size(if cfg!(miri) { 2 * 1024 * 1024 } else { 16 * 1024 * 1024 })
+                        .spawn(move || {
+                            for _ in 0..iters {
+                                let c1 = p1.clone();
+                                let c2 = p2.clone();
+                                let c3 = p3.clone();
+                                match &c1.0 {
+                                    Payload::Rec { tag, flag, name } => {
+                                        assert_eq!(*tag, 7);
+                                        assert!(*flag);
+                                        assert_eq!(name, "pre-cap");
+                                    }
+                                    _ => unreachable!(),
+                                }
+                                match c2.0 {
+                                    Payload::Num(x) => assert!(x == 0.0 && x.is_sign_negative()),
+                                    _ => unreachable!(),
+                                }
+                                match c3.0 {
+                                    Payload::Num(x) => assert!(x.is_nan()),
+                                    _ => unreachable!(),
+                                }
+                                drop(c3);
+                                drop(c2);
+                                drop(c1);
+                            }
+                        })
+                        .unwrap(),
+                );
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            assert!(!pre_cap.is_immortal());
+            assert_eq!(pre_cap.raw_count() & TID_MASK, pre_tid, "post-cap fast path must not mutate TID_MASK");
+            assert!(!post_num.is_immortal());
+            assert!(!post_nan.is_immortal());
+            drop(pre_keep);
+            drop(pre_cap);
+            drop(post_keep);
+            drop(post_num);
+            drop(post_nan);
+            assert_eq!(drops.load(Ordering::SeqCst), 3);
+            PhaseArena::exit_process();
+        }
+    }
+
+    #[test]
+    fn test_inc_raw_u32_promoted_fires_once_and_dealloc_raw_box() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let raw_promoted: *mut u8;
+        {
+            let _proc = PhaseArena::enter_process();
+            let p = PerceusPtr::new((String::from("sticky-child"), -0.0_f64, DropTracker(drops.clone())));
+            let keep = p.clone();
+            raw_promoted = p.as_raw_u8();
+            let worker = DistinctTidWorker::<(String, f64, DropTracker)>::spawn();
+            worker.run_handoffs(&p, CROSS_STICKY_HITS as usize);
+            assert!(!p.is_immortal());
+            // Next cross-thread clone via inc_raw_u32_promoted must return true exactly once.
+            let raw_addr = raw_promoted as usize;
+            let main_tid = stack_tid_bits();
+            let mut promoted_hits = 0usize;
+            for _ in 0..8 {
+                let h = std::thread::spawn(move || {
+                    let t = stack_tid_bits();
+                    if t == main_tid {
+                        return None;
+                    }
+                    let did = unsafe { inc_raw_u32_promoted(raw_addr as *mut u8) };
+                    let _ = unsafe { dec_shared_raw_u32(raw_addr as *mut u8) };
+                    Some(did)
+                });
+                if let Some(did) = h.join().unwrap() {
+                    if did {
+                        promoted_hits += 1;
+                    }
+                }
+            }
+            assert!(promoted_hits <= 1);
+            if p.is_immortal() {
+                assert_eq!(promoted_hits, 1);
+                // Subsequent calls on immortal pointer must return false.
+                assert!(!unsafe { inc_raw_u32_promoted(raw_promoted) });
+            }
+            drop(worker);
+            drop(keep);
+            drop(p);
+            PhaseArena::exit_process();
+        }
+        // Reclaim promoted allocation via direct manual payload drop + dealloc_raw_box.
+        if drops.load(Ordering::SeqCst) == 0 {
+            unsafe {
+                let data_ptr = raw_promoted.add(PerceusPtr::<(String, f64, DropTracker)>::data_offset() as usize)
+                    as *mut (String, f64, DropTracker);
+                std::ptr::drop_in_place(data_ptr);
+                dealloc_raw_box(raw_promoted, PerceusPtr::<(String, f64, DropTracker)>::box_layout());
+            }
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 }

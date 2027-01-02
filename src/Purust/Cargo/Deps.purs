@@ -88,7 +88,7 @@ stdlibCargoDeps = Map.fromFoldable $ map (\s -> Tuple (normalizeRustIdent s.carg
   , (emptyDepSpec "ryu-js") { version = Just "1.0.3" }
   , (emptyDepSpec "tokio")
       { version = Just "1.53.1"
-      , features = [ "rt-multi-thread", "time", "sync", "macros" ]
+      , features = [ "rt-multi-thread", "time", "sync", "macros", "net", "io-util" ]
       }
   , (emptyDepSpec "uuid")
       { version = Just "1.26.1"
