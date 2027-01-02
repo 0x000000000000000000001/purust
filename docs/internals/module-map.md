@@ -409,6 +409,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.MapIntrinsics.CowMapOps`<br>`src/Purust/MapIntrinsics/CowMapOps.purs` | Emit | Emits fast Int, (Int, Int), and polymorphic Map dispatch helpers with AVL interop. |
 | `Purust.MapIntrinsics.CowMapMinMax`<br>`src/Purust/MapIntrinsics/CowMapMinMax.purs` | Emit | Emits `findMin`, `findMax`, and delete-min/max helpers for persistent CoW maps. |
 | `Purust.MapIntrinsics.CowMapStrOps`<br>`src/Purust/MapIntrinsics/CowMapStrOps.purs` | Emit | Emits specialized string-keyed CoW map lookup, insert, update, and fold helpers with borrowed `&str` probes. |
+| `Purust.MapIntrinsics.CowMapStrShared`<br>`src/Purust/MapIntrinsics/CowMapStrShared.purs` | Emit | Emits shared flat string-map insert helpers and owned-key `PursString` map insertion. |
 | `Purust.MapIntrinsics.DenseIntWin`<br>`src/Purust/MapIntrinsics/DenseIntWin.purs` | Emit | Emits dense contiguous integer window storage backing compact integer-keyed CoW maps. |
 | `Purust.MapIntrinsics.PairIntFlat`<br>`src/Purust/MapIntrinsics/PairIntFlat.purs` | Emit | Emits flat open-addressed `(Int, Int)` hash-table helpers for unboxed composite integer pair keys. |
 | `Purust.Opt.MapCowHelpers`<br>`src/Purust/Opt/MapCowHelpers.purs` | Emit | Standard `Map` ADT guards plus inlined `Map.size`, `Map.isEmpty`, and `Map.map` IR matchers. |
